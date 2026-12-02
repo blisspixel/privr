@@ -55,20 +55,88 @@ struct RollbackReport {
     restored_changes: usize,
 }
 
-pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
-    let root = match cli.command {
-        Some(Command::List { .. } | Command::Explain { .. }) => {
-            crate::journal::resolve_transactions_dir()
-        }
-        _ => crate::journal::transactions_dir(),
-    };
-    match root {
-        Ok(root) => run_with_journal_dir(cli, out, err, &root),
-        Err(error) => {
-            let _ = writeln!(err, "privr: {error}");
-            5
+#[derive(Clone, Copy)]
+enum JournalAccess<'a> {
+    Available(&'a std::path::Path),
+    Unavailable(&'a std::io::Error),
+    Unused,
+}
+
+impl<'a> JournalAccess<'a> {
+    fn require(self, err: &mut impl Write) -> Option<&'a std::path::Path> {
+        match self {
+            Self::Available(root) => Some(root),
+            Self::Unavailable(error) => {
+                let _ = writeln!(err, "privr: {}", crate::journal::local_storage_error(error));
+                None
+            }
+            Self::Unused => {
+                let _ = writeln!(err, "privr: journal storage was not validated");
+                None
+            }
         }
     }
+
+    fn write_report(self, out: &mut impl Write, report: &impl Serialize) {
+        #[derive(Serialize)]
+        struct WarnedReport<'a, T> {
+            #[serde(flatten)]
+            report: &'a T,
+            journal_warning: crate::journal::StorageWarning,
+        }
+        let written = match self {
+            Self::Unavailable(error) => serde_json::to_writer_pretty(
+                &mut *out,
+                &WarnedReport {
+                    report,
+                    journal_warning: crate::journal::storage_warning(error),
+                },
+            ),
+            _ => serde_json::to_writer_pretty(&mut *out, report),
+        };
+        if written.is_ok() {
+            let _ = writeln!(out);
+        }
+    }
+}
+
+pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
+    if matches!(
+        cli.command,
+        Some(Command::List { .. } | Command::Explain { .. } | Command::Mcp { .. })
+    ) {
+        return dispatch(cli, out, err, JournalAccess::Unused, None);
+    }
+
+    let root = crate::journal::transactions_dir();
+    let journal = match &root {
+        Ok(root) => JournalAccess::Available(root),
+        Err(error) => {
+            let journal = JournalAccess::Unavailable(error);
+            if cli.strict_journal {
+                journal.require(err);
+                return 5;
+            }
+            if matches!(
+                cli.command,
+                None | Some(
+                    Command::Check { .. }
+                        | Command::Plan { .. }
+                        | Command::Recommend { .. }
+                        | Command::Simulate { .. }
+                        | Command::Doctor
+                )
+            ) {
+                let _ = writeln!(
+                    err,
+                    "privr: warning: {} Journal-dependent commands will refuse while storage is unavailable.",
+                    crate::journal::local_storage_error(error)
+                );
+            }
+            journal
+        }
+    };
+    dispatch(cli, out, err, journal, None)
 }
 
 fn explicit_elevation_required(
@@ -353,6 +421,7 @@ fn zero_applied_changes_line(
     }
 }
 
+#[cfg(test)]
 fn run_with_journal_dir(
     cli: Cli,
     out: &mut impl Write,
@@ -362,6 +431,7 @@ fn run_with_journal_dir(
     run_with_check_context(cli, out, err, journal_dir, None)
 }
 
+#[cfg(test)]
 fn run_with_check_context(
     cli: Cli,
     out: &mut impl Write,
@@ -369,23 +439,43 @@ fn run_with_check_context(
     journal_dir: &std::path::Path,
     check_context: Option<&crate::catalog::Context>,
 ) -> i32 {
+    dispatch(
+        cli,
+        out,
+        err,
+        JournalAccess::Available(journal_dir),
+        check_context,
+    )
+}
+
+fn dispatch(
+    cli: Cli,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    journal: JournalAccess,
+    check_context: Option<&crate::catalog::Context>,
+) -> i32 {
     let format = cli.format;
     let ui = crate::ui::Ui::for_stdout(cli.color.into());
-    let elevated_output_path = match &cli.command {
-        Some(Command::Apply {
-            elevated_output: Some(p),
-            ..
-        }) => Some(p.clone()),
-        Some(Command::Rollback {
-            elevated_output: Some(p),
-            ..
-        }) => Some(p.clone()),
+    // Opening elevated output creates a file. Require validated storage first.
+    let elevated_output_path = match (&cli.command, journal) {
+        (
+            Some(
+                Command::Apply {
+                    elevated_output: Some(path),
+                    ..
+                }
+                | Command::Rollback {
+                    elevated_output: Some(path),
+                    ..
+                },
+            ),
+            JournalAccess::Available(_),
+        ) => Some(path.as_path()),
         _ => None,
     };
-    let mut dual_out =
-        crate::platform::elevation::DualWriter::new(out, elevated_output_path.as_deref());
-    let mut dual_err =
-        crate::platform::elevation::DualWriter::new(err, elevated_output_path.as_deref());
+    let mut dual_out = crate::platform::elevation::DualWriter::new(out, elevated_output_path);
+    let mut dual_err = crate::platform::elevation::DualWriter::new(err, elevated_output_path);
     let out = &mut dual_out;
     let err = &mut dual_err;
     let is_default_entry = cli.command.is_none();
@@ -500,8 +590,7 @@ fn run_with_check_context(
                 let comparison = crate::report::compare_reports(&prior_report, &report);
                 match format {
                     OutputFormat::Json => {
-                        let json = serde_json::to_string_pretty(&comparison).unwrap_or_default();
-                        let _ = writeln!(out, "{json}");
+                        journal.write_report(out, &comparison);
                     }
                     OutputFormat::Text => {
                         let rendered = crate::report::render_comparison(&ui, &comparison);
@@ -525,13 +614,18 @@ fn run_with_check_context(
                     // A terminal session can choose a next step. Drift keeps the
                     // preview-or-apply prompt. An incomplete check with no drift
                     // offers the saved concealed rows instead of a second probe.
+                    let can_mutate = matches!(journal, JournalAccess::Available(_));
                     if !cli.no_input
                         && is_default_entry
                         && std::io::stdin().is_terminal()
                         && std::io::stdout().is_terminal()
                     {
                         if report.summary.drift > 0 {
-                            let prompt_text = "Action? [y] apply safe fixes, [d] preview diff, [c] clean residue, [e] explain score & critical items, [q] quit (default: q): ";
+                            let prompt_text = if can_mutate {
+                                "Action? [y] apply safe fixes, [d] preview diff, [c] clean residue, [e] explain score & critical items, [q] quit (default: q): "
+                            } else {
+                                "Action? [d] preview diff, [e] explain score & critical items, [q] quit (default: q): "
+                            };
                             let _ =
                                 write!(out, "{}", ui.paint(crate::ui::style::HEADING, prompt_text));
                             let _ = out.flush();
@@ -543,7 +637,11 @@ fn run_with_check_context(
                                     let overview = crate::explain::render_overview(&ui);
                                     let _ = write!(out, "\n{overview}\n");
                                     let _ = out.flush();
-                                    let next_prompt = "Next action? [y] apply safe fixes, [d] preview diff, [c] clean residue, [q] quit (default: q): ";
+                                    let next_prompt = if can_mutate {
+                                        "Next action? [y] apply safe fixes, [d] preview diff, [c] clean residue, [q] quit (default: q): "
+                                    } else {
+                                        "Next action? [d] preview diff, [q] quit (default: q): "
+                                    };
                                     let _ = write!(
                                         out,
                                         "{}",
@@ -560,11 +658,12 @@ fn run_with_check_context(
                                     || trimmed == "a"
                                     || trimmed == "apply"
                                 {
-                                    return run_with_journal_dir(
+                                    return run(
                                         Cli {
                                             format,
                                             color: cli.color,
                                             no_input: cli.no_input,
+                                            strict_journal: cli.strict_journal,
                                             command: Some(Command::Apply {
                                                 profile,
                                                 policy: None,
@@ -583,15 +682,15 @@ fn run_with_check_context(
                                         },
                                         out,
                                         err,
-                                        journal_dir,
                                     );
                                 } else if trimmed == "c" || trimmed == "clean" || trimmed == "purge"
                                 {
-                                    return run_with_journal_dir(
+                                    return run(
                                         Cli {
                                             format,
                                             color: cli.color,
                                             no_input: cli.no_input,
+                                            strict_journal: cli.strict_journal,
                                             command: Some(Command::Clean {
                                                 polite: false,
                                                 preview: false,
@@ -605,18 +704,18 @@ fn run_with_check_context(
                                         },
                                         out,
                                         err,
-                                        journal_dir,
                                     );
                                 } else if trimmed == "d"
                                     || trimmed == "diff"
                                     || trimmed == "p"
                                     || trimmed == "plan"
                                 {
-                                    let plan_code = run_with_journal_dir(
+                                    let plan_code = dispatch(
                                         Cli {
                                             format,
                                             color: cli.color,
                                             no_input: cli.no_input,
+                                            strict_journal: cli.strict_journal,
                                             command: Some(Command::Plan {
                                                 profile,
                                                 policy: None,
@@ -628,9 +727,10 @@ fn run_with_check_context(
                                         },
                                         out,
                                         err,
-                                        journal_dir,
+                                        journal,
+                                        check_context,
                                     );
-                                    if plan_code == 0 {
+                                    if plan_code == 0 && can_mutate {
                                         let apply_prompt = format!(
                                             "Apply these changes now? [y/N] {APPROVAL_SCOPE}: "
                                         );
@@ -646,11 +746,12 @@ fn run_with_check_context(
                                             .map(|_| plan_input.clone());
                                         match interpret_confirmation(read) {
                                             Ok(true) => {
-                                                return run_with_journal_dir(
+                                                return run(
                                                     Cli {
                                                         format,
                                                         color: cli.color,
                                                         no_input: cli.no_input,
+                                                        strict_journal: cli.strict_journal,
                                                         command: Some(Command::Apply {
                                                             profile,
                                                             policy: None,
@@ -669,7 +770,6 @@ fn run_with_check_context(
                                                     },
                                                     out,
                                                     err,
-                                                    journal_dir,
                                                 );
                                             }
                                             Ok(false) => {}
@@ -685,7 +785,11 @@ fn run_with_check_context(
                                 }
                             }
                         } else if !report.complete {
-                            let prompt_text = "Action? [e] what couldn't be checked and why, [c] clean residue, [q] quit (default: q): ";
+                            let prompt_text = if can_mutate {
+                                "Action? [e] what couldn't be checked and why, [c] clean residue, [q] quit (default: q): "
+                            } else {
+                                "Action? [e] what couldn't be checked and why, [q] quit (default: q): "
+                            };
                             let _ =
                                 write!(out, "{}", ui.paint(crate::ui::style::HEADING, prompt_text));
                             let _ = out.flush();
@@ -697,11 +801,12 @@ fn run_with_check_context(
                                     let _ = out.flush();
                                 } else if trimmed == "c" || trimmed == "clean" || trimmed == "purge"
                                 {
-                                    return run_with_journal_dir(
+                                    return run(
                                         Cli {
                                             format,
                                             color: cli.color,
                                             no_input: cli.no_input,
+                                            strict_journal: cli.strict_journal,
                                             command: Some(Command::Clean {
                                                 polite: false,
                                                 preview: false,
@@ -715,11 +820,10 @@ fn run_with_check_context(
                                         },
                                         out,
                                         err,
-                                        journal_dir,
                                     );
                                 }
                             }
-                        } else {
+                        } else if can_mutate {
                             let prompt_text =
                                 "Action? [c] clean residue & caches, [q] quit (default: q): ";
                             let _ =
@@ -729,11 +833,12 @@ fn run_with_check_context(
                             if std::io::stdin().read_line(&mut input).is_ok() {
                                 let trimmed = input.trim().to_lowercase();
                                 if trimmed == "c" || trimmed == "clean" || trimmed == "purge" {
-                                    return run_with_journal_dir(
+                                    return run(
                                         Cli {
                                             format,
                                             color: cli.color,
                                             no_input: cli.no_input,
+                                            strict_journal: cli.strict_journal,
                                             command: Some(Command::Clean {
                                                 polite: false,
                                                 preview: false,
@@ -747,7 +852,6 @@ fn run_with_check_context(
                                         },
                                         out,
                                         err,
-                                        journal_dir,
                                     );
                                 }
                             }
@@ -755,9 +859,7 @@ fn run_with_check_context(
                     }
                 }
                 OutputFormat::Json => {
-                    if serde_json::to_writer_pretty(&mut *out, &report).is_ok() {
-                        let _ = writeln!(out);
-                    }
+                    journal.write_report(out, &report);
                 }
             }
             report.exit_code()
@@ -1092,9 +1194,7 @@ fn run_with_check_context(
                     }
                 }
                 OutputFormat::Json => {
-                    if serde_json::to_writer_pretty(&mut *out, &plan_report).is_ok() {
-                        let _ = writeln!(out);
-                    }
+                    journal.write_report(out, &plan_report);
                 }
             }
             0
@@ -1114,12 +1214,16 @@ fn run_with_check_context(
             elevate,
             elevated_output: _,
         } => {
+            let Some(journal_dir) = journal.require(err) else {
+                return 5;
+            };
             if dry_run {
-                return run_with_check_context(
+                return dispatch(
                     Cli {
                         format,
                         color: cli.color,
                         no_input: cli.no_input,
+                        strict_journal: cli.strict_journal,
                         command: Some(Command::Plan {
                             profile,
                             policy,
@@ -1131,7 +1235,7 @@ fn run_with_check_context(
                     },
                     out,
                     err,
-                    journal_dir,
+                    journal,
                     check_context,
                 );
             }
@@ -2112,6 +2216,9 @@ fn run_with_check_context(
             elevate,
             elevated_output: _,
         } => {
+            let Some(journal_dir) = journal.require(err) else {
+                return 5;
+            };
             let transaction_id = match transaction_id {
                 Some(id) => id,
                 None => {
@@ -2429,6 +2536,9 @@ fn run_with_check_context(
             0
         }
         Command::History { purge, yes } => {
+            let Some(journal_dir) = journal.require(err) else {
+                return 5;
+            };
             if purge {
                 use std::io::IsTerminal;
                 let is_interactive = !cli.no_input
@@ -2838,9 +2948,7 @@ Run privr explain without arguments for the posture overview, or privr list to s
                     );
                 }
                 OutputFormat::Json => {
-                    if serde_json::to_writer_pretty(&mut *out, &report).is_ok() {
-                        let _ = writeln!(out);
-                    }
+                    journal.write_report(out, &report);
                 }
             }
             0
@@ -3012,24 +3120,26 @@ Run privr explain without arguments for the posture overview, or privr list to s
                     }
                 }
                 OutputFormat::Json => {
-                    if serde_json::to_writer_pretty(&mut *out, &report).is_ok() {
-                        let _ = writeln!(out);
-                    }
+                    journal.write_report(out, &report);
                 }
             }
             0
         }
         Command::Doctor => {
             let host = crate::platform::discover();
-            let report = crate::doctor::diagnose_with_storage(&host, journal_dir);
+            let report = match journal {
+                JournalAccess::Available(root) => crate::doctor::diagnose_with_storage(&host, root),
+                JournalAccess::Unavailable(error) => {
+                    crate::doctor::diagnose_with_unavailable_storage(&host, error)
+                }
+                JournalAccess::Unused => crate::doctor::diagnose(&host),
+            };
             match format {
                 OutputFormat::Text => {
                     let _ = write!(out, "{}", report.to_text(&ui));
                 }
                 OutputFormat::Json => {
-                    if serde_json::to_writer_pretty(&mut *out, &report).is_ok() {
-                        let _ = writeln!(out);
-                    }
+                    journal.write_report(out, &report);
                 }
             }
             if report.healthy { 0 } else { 3 }
@@ -3049,6 +3159,9 @@ Run privr explain without arguments for the posture overview, or privr list to s
             accept_risks,
             trim,
         } => {
+            let Some(journal_dir) = journal.require(err) else {
+                return 5;
+            };
             let is_preview_mode = preview || dry_run;
             let mode = if polite {
                 crate::model::residue::PurgeMode::Polite
@@ -3518,6 +3631,7 @@ mod tests {
                 color: crate::cli::ColorWhen::Never,
                 format: OutputFormat::Text,
                 no_input: false,
+                strict_journal: false,
                 command,
             },
             &mut stdout,
@@ -3636,6 +3750,7 @@ mod tests {
                 color: crate::cli::ColorWhen::Never,
                 format: OutputFormat::Json,
                 no_input: false,
+                strict_journal: false,
                 command: Some(Command::Doctor),
             },
             &mut stdout,
@@ -3789,6 +3904,7 @@ mod tests {
                 color: crate::cli::ColorWhen::Never,
                 format: OutputFormat::Json,
                 no_input: false,
+                strict_journal: false,
                 command: Some(Command::List {
                     platform: None,
                     query: None,
@@ -3881,6 +3997,7 @@ mod tests {
                 color: crate::cli::ColorWhen::Never,
                 format: OutputFormat::Json,
                 no_input: false,
+                strict_journal: false,
                 command: Some(Command::Recommend {
                     workload: WorkloadPersona::Creative,
                     max_friction: None,
@@ -3934,6 +4051,7 @@ mod tests {
                 color: crate::cli::ColorWhen::Never,
                 format: OutputFormat::Json,
                 no_input: false,
+                strict_journal: false,
                 command: Some(Command::Simulate {
                     profile: Some(Profile::Strict),
                     policy: None,
@@ -4027,6 +4145,7 @@ desired = "disabled"
                 color: crate::cli::ColorWhen::Never,
                 format: OutputFormat::Json,
                 no_input: false,
+                strict_journal: false,
                 command: Some(Command::History {
                     purge: false,
                     yes: false,
@@ -4063,6 +4182,7 @@ desired = "disabled"
                 color: crate::cli::ColorWhen::Never,
                 format: OutputFormat::Text,
                 no_input: false,
+                strict_journal: false,
                 command: Some(Command::History {
                     purge: true,
                     yes: true,
@@ -4128,6 +4248,7 @@ desired = "disabled"
                 color: crate::cli::ColorWhen::Never,
                 format: OutputFormat::Text,
                 no_input: false,
+                strict_journal: false,
                 command: Some(Command::Rollback {
                     transaction_id: Some("clean-123-456".to_owned()),
                     sections: Vec::new(),
@@ -4188,6 +4309,7 @@ desired = "disabled"
                 color: crate::cli::ColorWhen::Never,
                 format: OutputFormat::Text,
                 no_input: false,
+                strict_journal: false,
                 command: Some(Command::Rollback {
                     transaction_id: None,
                     sections: Vec::new(),
@@ -4332,6 +4454,7 @@ desired = "disabled"
                     color: crate::cli::ColorWhen::Never,
                     format: OutputFormat::Text,
                     no_input: false,
+                    strict_journal: false,
                     command: Some(Command::Rollback {
                         transaction_id: Some("tx-requested".to_owned()),
                         sections: Vec::new(),
@@ -4499,6 +4622,7 @@ desired = "disabled"
                 color: crate::cli::ColorWhen::Never,
                 format: OutputFormat::Text,
                 no_input: false,
+                strict_journal: false,
                 command: Some(Command::History {
                     purge: false,
                     yes: false,
@@ -4599,6 +4723,7 @@ desired = "disabled"
                     color: crate::cli::ColorWhen::Never,
                     format: OutputFormat::Text,
                     no_input: false,
+                    strict_journal: false,
                     command: Some(cmd),
                 },
                 &mut out,
@@ -4678,6 +4803,7 @@ desired = "disabled"
                     color: crate::cli::ColorWhen::Never,
                     format,
                     no_input: true,
+                    strict_journal: false,
                     command: Some(Command::Plan {
                         profile: None,
                         policy: None,
@@ -4755,6 +4881,7 @@ desired = "disabled"
                     color: crate::cli::ColorWhen::Never,
                     format: OutputFormat::Text,
                     no_input: false,
+                    strict_journal: false,
                     command: Some(cmd),
                 },
                 &mut out,

@@ -38,6 +38,9 @@ pub struct Cli {
     /// Never prompt. Any operation that would require confirmation fails closed.
     #[arg(long = "no-input", global = true)]
     pub no_input: bool,
+    /// Refuse read-only audits when transaction journal storage is unavailable.
+    #[arg(long, global = true)]
+    pub strict_journal: bool,
     #[command(subcommand)]
     pub command: Option<Command>,
 }

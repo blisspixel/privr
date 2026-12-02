@@ -564,3 +564,179 @@ fn history_refuses_writable_primary_and_legacy_roots() {
             .stderr(predicate::str::contains("unsafe journal directory"));
     }
 }
+
+#[test]
+fn unsafe_journal_only_blocks_journal_consumers_and_strict_audits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let home = fixture.0.join("home");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let canary = home.join(".cache/pip/privr-canary");
+    seed(&canary);
+    let audit_args: &[&[&str]] = &[
+        &[],
+        &["check", "--control", "freedesktop.thumbnails.caching"],
+        &["plan", "--control", "freedesktop.thumbnails.caching"],
+        &["recommend"],
+        &["simulate"],
+    ];
+    let private_runs: Vec<_> = audit_args
+        .iter()
+        .map(|args| {
+            let output = fixture
+                .command(None, true)
+                .args(["--no-input", "--format", "json"])
+                .args(*args)
+                .output()
+                .unwrap();
+            assert!(output.stderr.is_empty());
+            assert!([0, 1, 3].contains(&output.status.code().unwrap()));
+            output
+        })
+        .collect();
+    let saved = fixture.0.join("prior.json");
+    std::fs::write(&saved, &private_runs[1].stdout).unwrap();
+    fixture
+        .command(None, true)
+        .args(["apply", "--no-input"])
+        .assert()
+        .code(2);
+
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o775)).unwrap();
+    let home_label = home.display().to_string();
+    for (args, private) in audit_args.iter().zip(&private_runs) {
+        for format in ["text", "json"] {
+            let output = fixture
+                .command(None, true)
+                .args(["--no-input", "--format", format])
+                .args(*args)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), private.status.code(), "{args:?}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(stderr.lines().count(), 1, "{stderr}");
+            assert!(stderr.contains("warning: unsafe journal directory"));
+            assert!(stderr.contains(&home_label));
+            assert!(stderr.contains("directory is group-writable"));
+            assert!(stderr.contains("Remove group and other write permission"));
+            if format == "json" {
+                let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["journal_warning"]["code"], "unsafe_permissions");
+                assert_eq!(
+                    report["journal_warning"]["condition"],
+                    "directory is group-writable"
+                );
+                assert!(!report["journal_warning"].to_string().contains(&home_label));
+                let private: serde_json::Value = serde_json::from_slice(&private.stdout).unwrap();
+                assert!(private.get("journal_warning").is_none());
+            }
+        }
+    }
+    for args in audit_args.iter().take(3) {
+        fixture
+            .command(None, true)
+            .args(["--strict-journal", "--no-input"])
+            .args(*args)
+            .assert()
+            .code(5)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains("directory is group-writable"));
+    }
+    let comparison = fixture
+        .command(None, true)
+        .args([
+            "check",
+            "--control",
+            "freedesktop.thumbnails.caching",
+            "--format",
+            "json",
+            "--compare",
+        ])
+        .arg(&saved)
+        .output()
+        .unwrap();
+    assert_eq!(comparison.status.code(), Some(3));
+    let report: serde_json::Value = serde_json::from_slice(&comparison.stdout).unwrap();
+    assert_eq!(report["journal_warning"]["code"], "unsafe_permissions");
+    assert_eq!(report["complete"], false);
+
+    let doctor = fixture
+        .command(None, true)
+        .args(["doctor", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(doctor.status.code(), Some(3));
+    let report: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert_eq!(report["healthy"], false);
+    assert_eq!(report["storage"]["writable"], false);
+    assert!(!report["storage"].to_string().contains(&home_label));
+
+    for args in [
+        &["apply", "--yes"][..],
+        &["apply", "--dry-run"],
+        &["rollback", "--yes"],
+        &["history"],
+        &["history", "--purge", "--yes"],
+        &["clean", "--yes"],
+        &["clean", "--preview"],
+    ] {
+        fixture
+            .command(None, true)
+            .args(["--no-input", "--format", "json"])
+            .args(args)
+            .assert()
+            .code(5)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains("directory is group-writable"));
+    }
+    let elevated_output = fixture.0.join("elevated-output/transcript.json");
+    for command in ["apply", "rollback"] {
+        fixture
+            .command(None, true)
+            .args([command, "--yes", "--elevated-output"])
+            .arg(&elevated_output)
+            .assert()
+            .code(5);
+    }
+    assert!(!elevated_output.parent().unwrap().exists());
+    assert_preserved(&[canary]);
+    assert!(!home.join(".local").exists());
+}
+
+#[test]
+fn mcp_reads_remain_available_and_journal_consumers_refuse_unsafe_storage() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    let home = fixture.0.join("home");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o775)).unwrap();
+    let input: String = [
+        serde_json::json!({"jsonrpc":"2.0", "id":1, "method":"tools/list"}),
+        serde_json::json!({"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{"name":"privr_history"}}),
+        serde_json::json!({"jsonrpc":"2.0", "id":3, "method":"tools/call", "params":{"name":"privr_apply","arguments":{"yes":true}}}),
+    ]
+    .into_iter()
+    .map(|request| format!("{request}\n"))
+    .collect();
+    let output = fixture
+        .command(None, true)
+        .args(["mcp", "--allow-apply"])
+        .write_stdin(input)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let response: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(response[0]["result"]["tools"].is_array());
+    assert_eq!(response.len(), 3);
+    for response in &response[1..] {
+        assert_eq!(response["result"]["isError"], true);
+        let message = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(message.contains("group-writable"));
+        assert!(!message.contains(&home.display().to_string()));
+    }
+    assert!(!home.join(".local").exists());
+}

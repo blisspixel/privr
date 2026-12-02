@@ -123,8 +123,10 @@ Mutation (blocks 0.2.0):
 
 Reporting (blocks 0.1.0):
 
-- [ ] Linux journal-root validation blocks read-only checks and plans and gives
-  a generic permission error. [Issues #85](https://github.com/blisspixel/privr/issues/85)
+- [x] Linux journal-root failures name the failing component, condition, and
+  remedy in local diagnostics. Independent audit commands continue with a
+  redacted JSON warning, and `--strict-journal` restores refusal. Journal
+  consumers retain their storage checks. [Issue #85](https://github.com/blisspixel/privr/issues/85)
   and [#87](https://github.com/blisspixel/privr/issues/87).
 - [x] Plan text identifies unresolved controls directly. CLI and MCP JSON
   expose evaluated and unresolved counts, completeness, and unresolved IDs.
@@ -248,12 +250,10 @@ smoke test. Native validation evidence controls promotion to supported status.
   [Rust release notes](https://doc.rust-lang.org/releases.html#version-11001-2026-11-27),
   [GitHub runner migration](https://blog.github.com/changelog/2026-09-17-ubuntu-26-generally-available-and-latest-migration/),
   [#83](https://github.com/blisspixel/privr/issues/83).
-- Report a typed journal-root failure and actionable remediation in local
-  diagnostics. Let commands that never read or write journals continue after
-  one warning, with structured warning information for JSON and a strict
-  journal option. Keep journal consumers fail-closed. Test private and shared
-  roots, unmapped ownership, existing legacy roots, and zero writes on refusal.
-  Keep machine-specific paths out of shareable output.
+- Journal-root validation reports typed failures and actionable local
+  diagnostics. Read-only audits continue with a warning, and journal
+  consumers and strict audits fail closed. JSON and MCP diagnostics omit
+  machine-specific paths.
   [XDG Base Directory Specification](https://specifications.freedesktop.org/basedir/latest/),
   [#85](https://github.com/blisspixel/privr/issues/85),
   [#87](https://github.com/blisspixel/privr/issues/87).
@@ -354,7 +354,7 @@ smoke test. Native validation evidence controls promotion to supported status.
 
 ### Implementation checkpoints for the open playtest issues
 
-1. **Journal diagnostics (#85).** Keep the existing ancestor acceptance rules.
+1. **Journal diagnostics (#85, implemented).** Keep the existing ancestor acceptance rules.
    Return the failing component and typed reason for owner mismatch, unsafe
    mode, non-directory or symlink, inaccessible metadata, and a missing child
    of a sticky ancestor. Reuse one formatter for remediation guidance. Show
@@ -365,7 +365,7 @@ smoke test. Native validation evidence controls promotion to supported status.
    claiming to know its host UID.
    [XDG state directory](https://specifications.freedesktop.org/basedir/latest/),
    [Linux user namespaces](https://man7.org/linux/man-pages/man7/user_namespaces.7.html).
-2. **Read-only dispatch (#87).** Make journal requirements explicit by command.
+2. **Read-only dispatch (#87, implemented).** Make journal requirements explicit by command.
    Check, plan, recommend, and simulate can report a storage warning and keep
    their normal exit status. Doctor should include unsupported storage in its
    health report. History and mutation still require validated storage. Guard

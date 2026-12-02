@@ -444,6 +444,22 @@ completeness rules.
 When drift and incomplete results coexist, `3` wins and the JSON report retains
 both counts.
 
+Starting in v0.1.17, an unsafe or unresolved journal root blocks `apply`,
+`rollback`, `clean`, and `history` with exit 5. This includes `apply --dry-run`
+and `clean --preview`. The local error names the failing component when known
+and explains how to address the condition.
+
+`check`, `plan`, `recommend`, and `simulate` continue with their normal exit
+codes and one local warning. `doctor` includes the storage failure in its
+report and exits 3. Use `--strict-journal` to make those commands refuse with
+exit 5 when journal storage fails validation. `list`, `explain`, and MCP server
+startup are independent of journal availability. MCP tools that use the
+journal validate storage when called.
+
+Supported JSON audit reports add a redacted `journal_warning` object only
+when storage validation failed. Its fields are `code`, `condition`, and
+`remedy`. This warning is separate from the posture result's completeness.
+
 ## JSON output
 
 Every report includes schema, tool, catalogue, and policy versions and digests;

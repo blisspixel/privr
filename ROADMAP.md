@@ -21,7 +21,7 @@ The decisions that constrain every milestone are recorded in
 
 ## Current state
 
-Reviewed 2026-11-04 against source and tests. This section is the single statement of
+Status and issue links reviewed 2026-12-02. This section is the single statement of
 what exists; other documents link here rather than repeating counts. Source
 maintenance tags follow `main`. They are not the 0.1.0 Windows release, they
 publish no signed binaries, and the crate is not published.
@@ -123,6 +123,13 @@ Mutation (blocks 0.2.0):
 
 Reporting (blocks 0.1.0):
 
+- [ ] Linux journal-root validation blocks read-only checks and plans and gives
+  a generic permission error. [Issues #85](https://github.com/blisspixel/privr/issues/85)
+  and [#87](https://github.com/blisspixel/privr/issues/87).
+- [ ] Plan text points to a check with a different scope, and plan JSON omits
+  completeness counts. [Issues #74](https://github.com/blisspixel/privr/issues/74)
+  and [#75](https://github.com/blisspixel/privr/issues/75).
+
 - [x] Linux first-run output hides unknown counts, reuses a Windows developer
   rationale, classifies lost core debugging as transparent, and presents an
   empty recommendation list as a clean machine (issue 20, 2026-10-12).
@@ -223,6 +230,126 @@ Linux and macOS probes (block 0.3.0 and 0.4.0), each a false-pass risk:
   active daemon with the defaults stays drift.)
 - [ ] Linux controls run without the ordered environment detection, dconf lock,
   and live-session checks that 0.4.0 requires first.
+
+## Delivery waves
+
+The waves below sequence the open issues and existing milestone gates. Accept
+each change through a focused pull request on green `main`. Publish a source
+maintenance tag from the exact passing commit after a locked build and CLI
+smoke test. Native validation evidence controls promotion to supported status.
+
+### Wave 1: Maintenance baseline and read-only reliability
+
+- Pinned in the v0.1.15 maintenance update: Rust 1.100.1 locally and Ubuntu 26.04 in CI,
+  preserving protected check names. Continue testing on current stable across all three platforms and
+  keep dependency policy and the 80 percent line-coverage gate. Ubuntu 26.04
+  was already in the v0.1.14 CI run.
+  [Rust release notes](https://doc.rust-lang.org/releases.html#version-11001-2026-11-27),
+  [GitHub runner migration](https://blog.github.com/changelog/2026-09-17-ubuntu-26-generally-available-and-latest-migration/),
+  [#83](https://github.com/blisspixel/privr/issues/83).
+- Report a typed journal-root failure and actionable remediation in local
+  diagnostics. Let commands that never read or write journals continue after
+  one warning, with structured warning information for JSON and a strict
+  journal option. Keep journal consumers fail-closed. Test private and shared
+  roots, unmapped ownership, existing legacy roots, and zero writes on refusal.
+  Keep machine-specific paths out of shareable output.
+  [XDG Base Directory Specification](https://specifications.freedesktop.org/basedir/latest/),
+  [#85](https://github.com/blisspixel/privr/issues/85),
+  [#87](https://github.com/blisspixel/privr/issues/87).
+- Build text and JSON plan completeness from the same selected evidence.
+  Report evaluated and unresolved counts and point to affected control IDs or
+  an exactly scoped follow-up. Check CLI and MCP with recorded workload and
+  explicit-profile cases, including zero evaluation and mixed drift and unknown.
+  [#74](https://github.com/blisspixel/privr/issues/74),
+  [#75](https://github.com/blisspixel/privr/issues/75).
+
+### Wave 2: Cleanup and MCP contract corrections
+
+- Derive category help, refusals, and MCP schemas from the compiled targets.
+  Give preview its own affected counts and keep actual removals distinct using
+  an explicit schema compatibility plan. Make text count grammar, examined
+  targets, and cleanup mode consistent. Test zero, singular, partial, and
+  interrupted outcomes with disposable roots.
+  [#79](https://github.com/blisspixel/privr/issues/79),
+  [#80](https://github.com/blisspixel/privr/issues/80),
+  [#81](https://github.com/blisspixel/privr/issues/81).
+- Test discovery and document the actual tool surface with and without
+  `--allow-apply`. Annotate each exported tool conservatively wherever its
+  arguments can enable mutation. Use tool results for actionable validation
+  and permission refusals and JSON-RPC errors for malformed requests and
+  unknown tools. Treat 2026-07-28 stdio as a lifecycle change: implement
+  `server/discover` and per-request metadata with wire tests for modern and
+  legacy clients, keeping the current legacy initialization path.
+  [MCP tools specification](https://modelcontextprotocol.io/specification/2026-07-28/server/tools),
+  [MCP protocol migration](https://ts.sdk.modelcontextprotocol.io/v2/migration/support-2026-07-28),
+  [#76](https://github.com/blisspixel/privr/issues/76),
+  [#77](https://github.com/blisspixel/privr/issues/77),
+  [#78](https://github.com/blisspixel/privr/issues/78).
+- Repeat the Debian playtests against the maintenance candidate with an
+  isolated home and network disabled. Record the exact commit and what was
+  exercised, then close tracker entries whose fixes were verified. Keep native
+  Windows and macOS cancellation and elevated rollback evidence separate.
+  [#82](https://github.com/blisspixel/privr/issues/82),
+  [#86](https://github.com/blisspixel/privr/issues/86).
+
+### Wave 3: Supported Windows read-only release
+
+- Complete the 0.1.0 gates. Inventory each control against the control standard
+  and replay redacted native evidence for applicable, managed, denied,
+  malformed, stale, and unsupported inputs. Cover Home, Pro, and an applicable
+  managed edition, with Windows versions and architectures declared per
+  control. Microsoft lists 26H1 as build 28000 and 26H2 as 26300, so prove
+  applicability per release family before widening a numeric review ceiling.
+  Cross-check the diagnostic-data example against Settings and current policy
+  documentation. Publish the validated read-only support matrix and verify
+  normal workflows offline.
+  [Windows release information](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information),
+  [Windows diagnostic data](https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization).
+
+### Wave 4: Verified Windows changes and scoped cleanup consent
+
+- Exit 0.2.0 only after the reviewed operation, privilege, and journal gates
+  below. Prove exact restoration for absent and present values, external-change
+  refusal, fresh-state verification, restart behavior, and interruption recovery
+  in disposable VMs. Validate the requesting-user boundary when elevation uses
+  different credentials. Ship signed and timestamped artifacts with provenance,
+  checksums, and an SBOM before distributing elevation support.
+- After the modern MCP transport and a decision 8 amendment, add elicitation
+  only for ordinary residue cleanup. Bind approval to the exact reviewed
+  preview, reject changed, forged, or replayed confirmation state, and test
+  refusal and cancellation in actual supporting hosts. Preserve the operator
+  gate and existing consent boundaries for apply, rollback, history purge,
+  and TRIM. Confirm the legacy compatibility path during the decision review.
+  [MCP elicitation specification](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation),
+  [#88](https://github.com/blisspixel/privr/issues/88).
+- Validate session-only history in fresh PSReadLine hosts and verify persisted
+  data before claiming bounded retention. Keep prediction controls separate.
+  [PSReadLine options](https://learn.microsoft.com/en-us/powershell/module/psreadline/set-psreadlineoption).
+
+### Wave 5: Native platform releases, then stable contracts
+
+- For 0.3.0, test supported macOS releases on real hosts. Use documented
+  preferences APIs and distinguish forced preferences from effective behavior.
+  Keep unobservable settings in guided review. Exercise signing and notarization
+  on the release path.
+  [Core Foundation preferences](https://developer.apple.com/documentation/corefoundation/preferences-utilities),
+  [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+- For 0.4.0, validate GNOME, KDE, Fedora, Debian, and Ubuntu in named native
+  environments. Require live session, schema, management, and service evidence
+  as applicable. Include Ubuntu 26.04 fresh and upgraded installs and the
+  system-wide Insights consent path in 26.10. Upgrades can still invoke Ubuntu
+  Report, so verify both consent paths wherever they coexist.
+  [Ubuntu 26.04 changes](https://documentation.ubuntu.com/release-notes/26.04/changes-since-previous-interim/),
+  [Ubuntu 26.10 notes](https://documentation.ubuntu.com/release-notes/26.10/).
+- For 0.5.0, promote remediation by control and admit cleanup targets only
+  after local-only scope, retention, preservation, cancellation, and performance
+  tests pass. Apply the media sanitization guidance when reviewing deletion
+  and TRIM claims. Package each supported platform after its validation gates.
+  [NIST SP 800-88 Rev. 2](https://csrc.nist.gov/pubs/sp/800/88/r2/final).
+- For 1.0.0, lock compatibility contracts and support lifecycles, exercise
+  artifact verification and release recovery, and establish named platform
+  ownership, a control budget, and human-reviewed citation and staleness
+  maintenance.
 
 ## Current milestone: researched concept
 

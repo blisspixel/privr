@@ -116,9 +116,8 @@ impl OsVersion {
     /// - An actual version `10.0.26200.1` does exceed `10.0.26100`, because at index 2, 26200 > 26100.
     /// - An actual version `10.0.22631.4000` does not exceed `10.0.26100`.
     pub fn exceeds_ceiling(&self, ceiling: &Self) -> bool {
-        for index in 0..ceiling.components.len() {
+        for (index, &theirs) in ceiling.components.iter().enumerate() {
             let mine = self.components.get(index).copied().unwrap_or(0);
-            let theirs = ceiling.components[index];
             if mine != theirs {
                 return mine > theirs;
             }

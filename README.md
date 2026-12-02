@@ -17,7 +17,7 @@ designed to be driven by an agent harness as readily as by a person.
 
 ## Status
 
-- **Windows `check`, `explain`, `list`, `doctor`, `recommend`, `simulate`, `plan`, `apply`, `history`, and `rollback` are implemented**, with 31 controls across 5 posture dimensions (verified through Windows 11 24H2 and 26H2 build 26300), rollback journaling, and native UAC elevation handling. When drift is present, a terminal offers `[y] apply safe fixes, [d] preview diff, [e] explain score & critical items, [q] quit`. An incomplete check with no drift asks what could not be checked. CLI aliases (`status`, `scan`, `diff`, `fix`, `harden`, `undo`, `log`) still work. Release blockers remain in the roadmap.
+- **Windows `check`, `explain`, `list`, `doctor`, `recommend`, `simulate`, `plan`, `apply`, `history`, and `rollback` are implemented**, with recorded Windows 11 validation, rollback journaling, and native UAC elevation handling. When drift is present, a terminal offers `[y] apply safe fixes, [d] preview diff, [e] explain score & critical items, [q] quit`. An incomplete check with no drift asks what could not be checked. CLI aliases (`status`, `scan`, `diff`, `fix`, `harden`, `undo`, `log`) still work. Release blockers remain in the roadmap.
 - **Defensive and adaptive application**: `plan` and `apply` accept `--workload` (`general`, `developer`, `creative`, `mobile`, `high-assurance`) and `--max-friction`. When run unprivileged, batch operations apply eligible user-scope controls and report deferred machine-scope controls without failure.
 - **Linux and macOS `check` are experimental** with typed elevation metadata, tested in CI across multiple platforms.
 - **Mac analytics sharing remains Unknown**. Diagnostic history cannot establish
@@ -55,7 +55,7 @@ designed to be driven by an agent harness as readily as by a person.
   confidence) and the compiled source table. It does not keep raw evidence.
   `explain` is a fresh read and says so. Plan, apply, rollback, recommend,
   simulate, and journal records stay schema 1.
-- **File-based probe replay covers Windows controls** (advertising ID, Copilot shell integration, Recall snapshots, diagnostic data, LLMNR name resolution, WPAD auto-discovery, thumbnail caching, tailored experiences, web search, and delivery optimization) across 96 synthetic observation states. Synthetic observations exercise the compiled probes and evaluator; native captures and full per-control coverage remain release blockers.
+- **File-based probe replay covers Windows controls** (advertising ID, Copilot shell integration, Recall snapshots, diagnostic data, LLMNR name resolution, WPAD auto-discovery, thumbnail caching, tailored experiences, web search, and delivery optimization) across synthetic observation states. Synthetic observations exercise the compiled probes and evaluator; native captures and full per-control coverage remain release blockers.
 - **Custom policy engine is implemented**: `check`, `plan`, and `apply` accept `--policy <FILE>` supporting schema 1 TOML and JSON formats. Policies extend built-in profiles (`baseline`, `strict`, `restrictive`), allow per-control mode and desired-state overrides, and support ISO-dated exceptions (`[[exceptions]]`). Active exceptions are distinguished from absent risk in posture reports and safely excluded from automated remediation until expiry.
 - **Agent integration (`privr mcp`) is implemented**, providing a stdio Model Context Protocol (MCP) server exposing `privr_check` (with post-update regression comparison), `privr_plan`, `privr_apply`, `privr_recommend`, `privr_simulate`, `privr_explain`, `privr_clean`, `privr_history`, and `privr_doctor` with Agent Plugins v1.0.0 packaging.
 
@@ -64,8 +64,8 @@ completion or interruption; Linux signal tests cover partial cleanup. Broader
 native target and cancellation validation remain outstanding. See the known
 issues below before using deletion workflows.
 
-The full state, including known defects, is in
-[ROADMAP.md](ROADMAP.md#current-state).
+See the [current state and known defects](ROADMAP.md#current-state) and
+[delivery waves](ROADMAP.md#delivery-waves) for release gates and issue sequencing.
 
 ![privr check on Windows 11 showing 28 controls](docs/assets/check-windows.svg)
 ![privr doctor on Windows 11 showing capability facts and storage integrity](docs/assets/doctor-windows.svg)
@@ -155,7 +155,7 @@ cited, version-aware, and honest about what it does not know.
 
 ## Install
 
-Building from source is currently the only path. Rust 1.99 or later. If Cargo
+Building from source is currently the only path. Rust 1.100 or later. If Cargo
 says a newer compiler is required, run `rustup update stable`.
 
 ```bash
@@ -228,7 +228,7 @@ privr clean (or privr purge)
 - `plan` (alias: `diff`) is read-only and shows the exact eligible change set. Running `privr plan` without arguments defaults to the daily-driver general persona and cosmetic friction ceiling.
 - `apply` (aliases: `fix`, `harden`) executes safe, verified remediation with transaction journaling, interactive plan review, section-by-section approval (`-i, --interactive-sections`), and native in-place elevation (`-e, --elevate`). Running `privr apply` without arguments is limited to Tier 0 and Tier 1 (transparent and cosmetic) daily-driver controls. Confirmation defaults to no; interactive mode offers whole-batch approval (`[y]`), section-by-section review (`[s]`), detailed diff (`[d]`), or cancelling (`[q]`). Stopping partway is treated as verified success (`stopped X sections applied, Y deferred`). A non-interactive shell must pass `--yes` after `privr plan`.
 - `history` (alias: `log`) lists previous transactions, timestamps, applied control counts, and profiles. Running `privr history --purge` (with `-y / --yes`) permanently purges and destroys transaction records from disk.
-- `rollback` (aliases: `restore`, `undo`) restores exact prior values. Running `privr undo` without arguments automatically targets the most recent transaction recorded on disk.
+- `rollback` (aliases: `restore`, `undo`) attempts to restore recorded prior values and refuses a postimage conflict. Running `privr undo` without arguments automatically targets the most recent transaction recorded on disk.
 - `clean` (alias: `purge`) removes the supported privacy residue described above. Review with `clean --preview`, then confirm interactively or use `clean --yes`. History deletion is irreversible. `--polite` reduces scope; `--category` and `--control` narrow it. `--trim` requests separate free-space maintenance, not secure erasure.
 
 The full command and exit-code contract is in [docs/CLI.md](docs/CLI.md).

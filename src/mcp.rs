@@ -1040,14 +1040,21 @@ fn handle_tools_call_with_check_context(
                     && eval.remediation == crate::model::outcome::Remediation::Automatic
             });
 
-            if elevate && !is_elevated && requires_elevation {
-                if is_inline_policy {
-                    return tool_error(
-                        "Elevated apply does not support inline policies; write the custom policy to a file and pass its path as 'policy'."
-                            .to_owned(),
-                    );
-                }
+            let requests_elevation = elevate && !is_elevated && requires_elevation;
+            if requests_elevation && is_inline_policy {
+                return tool_error(
+                    "Elevated apply does not support inline policies; write the custom policy to a file and pass its path as 'policy'."
+                        .to_owned(),
+                );
+            }
 
+            #[cfg(test)]
+            assert!(
+                check_context.is_none(),
+                "recorded MCP apply tests must stop before elevation or journal creation"
+            );
+
+            if requests_elevation {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default();
@@ -2890,9 +2897,32 @@ expires = "2029-01-01"
     #[test]
     #[cfg(windows)]
     fn privr_apply_rejects_inline_policy_when_elevation_is_required() {
-        let mut host = crate::platform::discover();
-        host.elevated = crate::model::host::Fact::Known(false);
-        let context = crate::catalog::Context::live(&host);
+        use crate::model::evidence::Evidence;
+        use crate::model::host::{Fact, HostFacts, ManagementSource, OsVersion, Platform};
+        use crate::platform::windows::registry::{Hive, Registry, Target, View, key};
+
+        let mut host = HostFacts::unknown(Platform::Windows);
+        host.version = Fact::Known(OsVersion::new(vec![10, 0, 26100], "10.0.26100"));
+        host.elevated = Fact::Known(false);
+        let target = Target::new(
+            Hive::LocalMachine,
+            r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient",
+            "EnableMulticast",
+            View::Native,
+        );
+        let registry = Registry::Recorded(
+            [(
+                key(&target),
+                Evidence::Absent {
+                    source: ManagementSource::LocalPolicy,
+                },
+            )]
+            .into(),
+        );
+        let context = crate::catalog::Context {
+            host: &host,
+            registry: &registry,
+        };
 
         let req = json!({
             "name": "privr_apply",

@@ -122,10 +122,10 @@ Running `privr explain` without arguments (or with topic keywords `score`, `post
 - recommended next commands (`privr diff`, `privr fix`).
 
 Running `privr explain storage` (or aliases `trim`, `wipe`, `sanitization`, `ssd`) details:
-- solid-state flash physics vs magnetic platters (why multi-pass overwrites wear out flash and fail to erase data due to FTL wear leveling);
-- hardware TRIM and unallocated space deallocation (zero flash wear, active Deterministic Zeroes After TRIM / DZAT);
-- high-assurance defense against chip-off physical flash acquisition;
-- ATA Secure Erase and NVMe Block Erase standards under NIST SP 800-88 Revision 1.
+- flash and magnetic storage, including the limits of file overwrites;
+- TRIM and logical deallocation, including what a read of discarded space can establish;
+- the role of encryption when an adversary has physical access;
+- the distinction between routine cleanup and verified media sanitization. [NIST SP 800-88 Rev. 2](https://csrc.nist.gov/pubs/sp/800/88/r2/final).
 
 Running `privr explain shell` (or aliases `history`, `psreadline`, `bash`, `zsh`) details:
 - physical retention mechanics of PSReadLine, GNU Readline, and Zsh history;

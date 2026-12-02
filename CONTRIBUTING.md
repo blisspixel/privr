@@ -106,7 +106,7 @@ cargo deny check
 ```
 
 The supported Rust version is the stable release pinned in `rust-toolchain.toml`
-(1.99.1) and declared as `1.99` in `Cargo.toml`. CI's stable jobs are that
+(1.100.1) and declared as `1.100` in `Cargo.toml`. CI's stable jobs are that
 check. There is no separate older-toolchain job. If Cargo says a newer compiler
 is required, run `rustup update stable`.
 

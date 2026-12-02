@@ -396,8 +396,8 @@ fn explain_storage_topic_shows_flash_mechanics_and_sanitization() {
             ))
             .stdout(predicate::str::contains("Physical Reality: Flash Storage"))
             .stdout(predicate::str::contains("Hardware TRIM"))
-            .stdout(predicate::str::contains("Chip-Off Forensics"))
-            .stdout(predicate::str::contains("NIST SP 800-88"));
+            .stdout(predicate::str::contains("Physical Access and Encryption"))
+            .stdout(predicate::str::contains("NIST SP 800-88 Rev. 2"));
     }
 }
 

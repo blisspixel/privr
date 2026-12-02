@@ -1067,6 +1067,11 @@ fn handle_tools_call_with_check_context(
                 "recorded MCP apply tests must stop before elevation or journal creation"
             );
 
+            let journal_root = match crate::journal::transactions_dir() {
+                Ok(root) => root,
+                Err(error) => return tool_error(error.to_string()),
+            };
+
             if requests_elevation {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1147,9 +1152,7 @@ fn handle_tools_call_with_check_context(
             };
 
             // Verify journal storage is writable before mutating system state.
-            if let Err(e) = crate::journal::transactions_dir()
-                .and_then(|dir| crate::journal::initialize_transaction(&dir, &journal))
-            {
+            if let Err(e) = crate::journal::initialize_transaction(&journal_root, &journal) {
                 return tool_error(format!("Failed to initialize transaction journal: {e}"));
             }
 

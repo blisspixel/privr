@@ -85,6 +85,84 @@ pub fn is_valid_transaction_id(id: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// This diagnostic is safe to include in a report or tool response.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) struct StorageWarning {
+    code: &'static str,
+    condition: &'static str,
+    remedy: &'static str,
+}
+
+#[derive(Debug)]
+struct StorageFailure {
+    path: PathBuf,
+    warning: StorageWarning,
+}
+
+impl std::fmt::Display for StorageFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "unsafe journal directory ({}). {}",
+            self.warning.condition, self.warning.remedy
+        )
+    }
+}
+
+impl std::error::Error for StorageFailure {}
+
+#[cfg(target_os = "linux")]
+const PRIVATE_ROOT: &str = "Set XDG_STATE_HOME to an absolute, private directory you own.";
+
+pub(crate) fn storage_warning(error: &std::io::Error) -> StorageWarning {
+    error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<StorageFailure>())
+        .map_or(
+            StorageWarning {
+                code: "storage_unavailable",
+                condition: "journal storage is unavailable",
+                remedy: "Select a private, accessible journal storage location.",
+            },
+            |failure| failure.warning,
+        )
+}
+
+/// Local stderr may identify the component. Debug formatting escapes control characters.
+pub(crate) fn local_storage_error(error: &std::io::Error) -> String {
+    if let Some(failure) = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<StorageFailure>())
+    {
+        format!(
+            "unsafe journal directory {:?} ({}). {}",
+            failure.path, failure.warning.condition, failure.warning.remedy
+        )
+    } else {
+        error.to_string()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn storage_failure(
+    path: &Path,
+    code: &'static str,
+    condition: &'static str,
+    remedy: &'static str,
+) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        StorageFailure {
+            path: path.to_path_buf(),
+            warning: StorageWarning {
+                code,
+                condition,
+                remedy,
+            },
+        },
+    )
+}
+
 /// The base directory where transaction journals are stored.
 pub fn transactions_dir() -> Result<PathBuf, std::io::Error> {
     let primary = resolve_transactions_dir()?;
@@ -95,7 +173,14 @@ pub fn transactions_dir() -> Result<PathBuf, std::io::Error> {
             // An absent legacy root is never created by the compatibility reader.
             match fs::symlink_metadata(&legacy) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
+                Err(_) => {
+                    return Err(storage_failure(
+                        &legacy,
+                        "metadata_unavailable",
+                        "directory metadata is inaccessible",
+                        "Restore access to the legacy journal directory or select a private XDG_DATA_HOME.",
+                    ));
+                }
                 Ok(_) => check_journal_root(&legacy, 3)?,
             }
         }
@@ -153,34 +238,82 @@ pub(crate) fn resolve_transactions_dir() -> std::io::Result<PathBuf> {
 fn check_journal_root(dir: &Path, app_components: usize) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     use std::path::Component;
-    let denied = || {
-        std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "unsafe journal directory ownership or permissions",
-        )
-    };
     let uid = nix::unistd::geteuid().as_raw();
-    let base = dir.ancestors().nth(app_components).ok_or_else(denied)?;
+    let base = dir.ancestors().nth(app_components).ok_or_else(|| {
+        storage_failure(
+            dir,
+            "invalid_path",
+            "directory path is invalid",
+            PRIVATE_ROOT,
+        )
+    })?;
+    let remedy = if app_components == 3 {
+        "Use a private, accessible XDG_DATA_HOME for legacy journal storage."
+    } else {
+        PRIVATE_ROOT
+    };
     let mut path = PathBuf::new();
     let mut sticky_parent = false;
     for component in dir.components() {
         if !matches!(component, Component::RootDir | Component::Normal(_)) {
-            return Err(denied());
+            return Err(storage_failure(
+                dir,
+                "invalid_path",
+                "directory path is invalid",
+                remedy,
+            ));
         }
         path.push(component);
         let meta = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound && !sticky_parent => continue,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(denied()),
-            Err(err) => return Err(err),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(storage_failure(
+                    &path,
+                    "missing_under_shared_directory",
+                    "a directory below a shared sticky ancestor does not exist",
+                    remedy,
+                ));
+            }
+            Err(_) => {
+                return Err(storage_failure(
+                    &path,
+                    "metadata_unavailable",
+                    "directory metadata is inaccessible",
+                    remedy,
+                ));
+            }
         };
         let user_component = path.starts_with(base);
-        let sticky_system = !user_component && meta.uid() == 0 && meta.mode() & 0o1000 != 0;
-        if !meta.is_dir()
-            || (meta.uid() != uid && (user_component || meta.uid() != 0))
-            || (meta.mode() & 0o022 != 0 && !sticky_system)
-        {
-            return Err(denied());
+        let mode = meta.mode();
+        let owner = meta.uid();
+        let sticky_system = !user_component && owner == 0 && mode & 0o1000 != 0;
+        let issue = if meta.file_type().is_symlink() {
+            Some(("symlink", "directory component is a symbolic link", remedy))
+        } else if !meta.is_dir() {
+            Some(("not_directory", "path component is not a directory", remedy))
+        } else if owner != uid && (user_component || owner != 0) {
+            Some((
+                "owner_mismatch",
+                "directory owner is not trusted in this user namespace",
+                remedy,
+            ))
+        } else if mode & 0o022 != 0 && !sticky_system {
+            let condition = if mode & 0o002 != 0 {
+                "directory is world-writable"
+            } else {
+                "directory is group-writable"
+            };
+            Some((
+                "unsafe_permissions",
+                condition,
+                "Remove group and other write permission from the directory if you own it, or select a private storage root.",
+            ))
+        } else {
+            None
+        };
+        if let Some((code, condition, remedy)) = issue {
+            return Err(storage_failure(&path, code, condition, remedy));
         }
         sticky_parent = sticky_system;
     }

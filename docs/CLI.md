@@ -291,6 +291,8 @@ as needing additional acknowledgement.
 `--preview` (or `--dry-run`) always prevents deletion, even with `--yes`.
 `--polite` reduces selection by retaining convenience-sensitive categories such
 as recent activity and thumbnails. `--control` and `--category` narrow scope.
+Run `privr clean --help` for categories and aliases available in the current
+build. The CLI and MCP report the same set when a category cannot be selected.
 The text preview shows IDs, metadata counts, and tradeoffs. JSON preview and
 execution items include an additive `trade_off` string; older items without it
 remain readable. Unknown `--control` or `--category` selectors fail with exit

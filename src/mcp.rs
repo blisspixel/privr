@@ -389,7 +389,12 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     },
                     "category": {
                         "type": "string",
-                        "description": "Filter by residue category: system, browsers, ai, dev, recent, all"
+                        "description": format!(
+                            "Filter by residue category. Comma-separated values are accepted. Valid categories: {}.",
+                            crate::catalog::residue::available_category_names(
+                                &crate::catalog::residue::compiled_residue_targets()
+                            )
+                        )
                     },
                     "control": {
                         "type": "string",

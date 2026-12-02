@@ -586,59 +586,100 @@ fn macos_targets() -> Vec<ResidueSpec> {
     ]
 }
 
-pub fn matches_category_filter(category: ResidueCategory, filter: &str) -> bool {
-    let f = filter.trim().to_lowercase();
-    match f.as_str() {
-        "all" => true,
-        "system" => matches!(
-            category,
-            ResidueCategory::TemporaryFiles
-                | ResidueCategory::CrashDumps
-                | ResidueCategory::ThumbnailCache
-                | ResidueCategory::ShaderCache
-        ),
-        "temp" | "temporary" => matches!(category, ResidueCategory::TemporaryFiles),
-        "crash" | "dumps" => matches!(category, ResidueCategory::CrashDumps),
-        "thumbnail" | "thumbnails" => matches!(category, ResidueCategory::ThumbnailCache),
-        "shader" | "shaders" => matches!(category, ResidueCategory::ShaderCache),
-        "browser" | "browsers" => matches!(category, ResidueCategory::BrowserCache),
-        "app" | "apps" => matches!(category, ResidueCategory::AppCache),
-        "ai" | "agent" | "agents" => matches!(category, ResidueCategory::AgentResidue),
-        "recent" | "activity" => matches!(category, ResidueCategory::RecentActivity),
-        "dev" | "developer" | "package" | "packages" => {
-            matches!(category, ResidueCategory::PackageCache)
-        }
-        _ => false,
+pub(crate) struct CategoryFilter {
+    pub names: &'static [&'static str],
+    /// `None` selects every compiled category.
+    pub categories: Option<&'static [ResidueCategory]>,
+}
+
+impl CategoryFilter {
+    pub fn matches(&self, category: ResidueCategory) -> bool {
+        self.categories
+            .is_none_or(|categories| categories.contains(&category))
     }
 }
 
+const CATEGORY_FILTERS: &[CategoryFilter] = {
+    use ResidueCategory::*;
+    &[
+        CategoryFilter {
+            names: &["system"],
+            categories: Some(&[TemporaryFiles, CrashDumps, ThumbnailCache, ShaderCache]),
+        },
+        CategoryFilter {
+            names: &["temp", "temporary"],
+            categories: Some(&[TemporaryFiles]),
+        },
+        CategoryFilter {
+            names: &["crash", "dumps"],
+            categories: Some(&[CrashDumps]),
+        },
+        CategoryFilter {
+            names: &["thumbnail", "thumbnails"],
+            categories: Some(&[ThumbnailCache]),
+        },
+        CategoryFilter {
+            names: &["shader", "shaders"],
+            categories: Some(&[ShaderCache]),
+        },
+        CategoryFilter {
+            names: &["browser", "browsers"],
+            categories: Some(&[BrowserCache]),
+        },
+        CategoryFilter {
+            names: &["app", "apps"],
+            categories: Some(&[AppCache]),
+        },
+        CategoryFilter {
+            names: &["ai", "agent", "agents"],
+            categories: Some(&[AgentResidue]),
+        },
+        CategoryFilter {
+            names: &["recent", "activity"],
+            categories: Some(&[RecentActivity]),
+        },
+        CategoryFilter {
+            names: &["dev", "developer", "package", "packages"],
+            categories: Some(&[PackageCache]),
+        },
+        CategoryFilter {
+            names: &["all"],
+            categories: None,
+        },
+    ]
+};
+
+fn category_filter(filter: &str) -> Option<&'static CategoryFilter> {
+    let filter = filter.trim();
+    CATEGORY_FILTERS.iter().find(|entry| {
+        entry
+            .names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(filter))
+    })
+}
+
+pub fn matches_category_filter(category: ResidueCategory, filter: &str) -> bool {
+    category_filter(filter).is_some_and(|entry| entry.matches(category))
+}
+
 pub fn is_known_category_filter(filter: &str) -> bool {
-    matches!(
-        filter.trim().to_ascii_lowercase().as_str(),
-        "all"
-            | "system"
-            | "temp"
-            | "temporary"
-            | "crash"
-            | "dumps"
-            | "thumbnail"
-            | "thumbnails"
-            | "shader"
-            | "shaders"
-            | "browser"
-            | "browsers"
-            | "app"
-            | "apps"
-            | "ai"
-            | "agent"
-            | "agents"
-            | "recent"
-            | "activity"
-            | "dev"
-            | "developer"
-            | "package"
-            | "packages"
-    )
+    category_filter(filter).is_some()
+}
+
+pub(crate) fn available_category_filters(
+    targets: &[ResidueSpec],
+) -> impl Iterator<Item = &'static CategoryFilter> {
+    CATEGORY_FILTERS
+        .iter()
+        .filter(|filter| targets.iter().any(|target| filter.matches(target.category)))
+}
+
+pub(crate) fn available_category_names(targets: &[ResidueSpec]) -> String {
+    available_category_filters(targets)
+        .flat_map(|filter| filter.names.iter().copied())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Validate `--control` and `--category` selectors against compiled residue targets.
@@ -648,17 +689,16 @@ pub fn validate_residue_selectors(
 ) -> Result<(), String> {
     let targets = compiled_residue_targets();
     for cat in category_filters {
-        if !is_known_category_filter(cat) {
+        let Some(filter) = category_filter(cat) else {
             return Err(format!(
-                "unknown residue category '{cat}'. Valid categories: system, temp, crash, thumbnails, shaders, browsers, apps, ai, recent, dev, all."
+                "unknown residue category '{cat}'. Valid categories: {}.",
+                available_category_names(&targets)
             ));
-        }
-        if !targets
-            .iter()
-            .any(|spec| matches_category_filter(spec.category, cat))
-        {
+        };
+        if !targets.iter().any(|spec| filter.matches(spec.category)) {
             return Err(format!(
-                "no residue targets on this platform match category '{cat}'."
+                "no residue targets on this platform match category '{cat}'. Valid categories: {}.",
+                available_category_names(&targets)
             ));
         }
     }

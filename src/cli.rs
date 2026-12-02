@@ -362,7 +362,7 @@ pub enum Command {
         /// Confirm permanent cleanup of the selected scope, including supported history.
         #[arg(short = 'y', long)]
         yes: bool,
-        /// Filter by residue category: system, browsers, app, ai, dev, recent. Repeatable or comma-separated.
+        /// Filter by residue category. See privr clean --help for categories and aliases.
         #[arg(short = 'c', long = "category", value_delimiter = ',')]
         categories: Vec<String>,
         /// Clean only an exact target ID or prefix. Repeatable.
@@ -387,26 +387,16 @@ fn clean_help() -> String {
          Categories: available in this build (aliases share a row)\n",
     );
     let targets = crate::catalog::residue::compiled_residue_targets();
-    for (selector, names) in [
-        ("system", "system"),
-        ("temp", "temp, temporary"),
-        ("crash", "crash, dumps"),
-        ("thumbnail", "thumbnail, thumbnails"),
-        ("shader", "shader, shaders"),
-        ("browser", "browser, browsers"),
-        ("app", "app, apps"),
-        ("ai", "ai, agent, agents"),
-        ("recent", "recent, activity"),
-        ("dev", "dev, developer, package, packages"),
-    ] {
-        let titles: Vec<_> = targets
-            .iter()
-            .filter(|target| {
-                crate::catalog::residue::matches_category_filter(target.category, selector)
-            })
-            .map(|target| target.title.as_str())
-            .collect();
-        if !titles.is_empty() {
+    for filter in crate::catalog::residue::available_category_filters(&targets) {
+        let names = filter.names.join(", ");
+        if filter.categories.is_none() {
+            help.push_str(&format!("  {names}: every category in this build\n"));
+        } else {
+            let titles: Vec<_> = targets
+                .iter()
+                .filter(|target| filter.matches(target.category))
+                .map(|target| target.title.as_str())
+                .collect();
             help.push_str(&format!("  {names}: {}\n", titles.join(", ")));
         }
     }

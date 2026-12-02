@@ -132,7 +132,7 @@ cargo deny check
 
 Platform code is compiled out on other hosts, so the cross-target Clippy runs
 (`rustup target add` if missing) are the only local check of it. `rust-toolchain.toml`
-pins the local toolchain to 1.99.1, which is the supported Rust version.
+pins the local toolchain to 1.100.1, which is the supported Rust version.
 CI lints with the latest stable toolchain, and new Clippy lints arrive with
 each release, so run `rustup update stable` first when that pin moves. CI runs
 these jobs on Windows, macOS, and Linux and remains the authority.

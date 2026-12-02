@@ -107,10 +107,7 @@ pub fn validate_date(date: &str) -> bool {
         }
         _ => return false,
     };
-    if d < 1 || d > max_days {
-        return false;
-    }
-    true
+    (1..=max_days).contains(&d)
 }
 
 /// Return the current UTC date as `(year, month, day)`.

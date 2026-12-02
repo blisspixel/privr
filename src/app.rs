@@ -2238,7 +2238,8 @@ fn dispatch(
                                     .count();
                                 let _ = writeln!(
                                     err,
-                                    "privr: no reversible transactions. {clean_count} cleanup record(s) are recorded; cleanup cannot be rolled back."
+                                    "privr: no reversible transactions. History contains {clean_count} cleanup {}; cleanup cannot be rolled back.",
+                                    crate::report::count_label(clean_count, "record", "records")
                                 );
                             }
                             return 5;
@@ -2604,17 +2605,16 @@ fn dispatch(
                                 writeln!(out, "Transaction History ({} recorded):\n", txs.len());
                             for tx in txs.iter().rev() {
                                 let block = verified_block_for(&ui, tx, None);
+                                let cleanup_mode =
+                                    tx.profile.strip_prefix("clean:").map(|mode| match mode {
+                                        "aggressive" => {
+                                            crate::model::residue::PurgeMode::Aggressive
+                                                .display_name()
+                                        }
+                                        other => other,
+                                    });
                                 if block.is_empty() {
-                                    if tx.profile.starts_with("clean:") {
-                                        let mode_name = tx
-                                            .profile
-                                            .strip_prefix("clean:")
-                                            .unwrap_or(&tx.profile);
-                                        let mode_name = if mode_name == "aggressive" {
-                                            "thorough"
-                                        } else {
-                                            mode_name
-                                        };
+                                    if let Some(mode_name) = cleanup_mode {
                                         let _ = writeln!(
                                             out,
                                             "{}  disposable residue clean ({})",
@@ -2632,12 +2632,21 @@ fn dispatch(
                                                     target.files_retained + target.files_denied;
                                                 let _ = writeln!(
                                                     out,
-                                                    "          {}: {}, {} files removed, {} bytes removed, {} not removed",
+                                                    "          {}: {}, {} {} removed, {} {} removed, {not_removed} not removed",
                                                     target.id,
                                                     target.status.as_str(),
                                                     target.files_removed,
+                                                    crate::report::count_label(
+                                                        target.files_removed,
+                                                        "file",
+                                                        "files"
+                                                    ),
                                                     target.bytes_removed,
-                                                    not_removed
+                                                    if target.bytes_removed == 1 {
+                                                        "byte"
+                                                    } else {
+                                                        "bytes"
+                                                    }
                                                 );
                                             }
                                             if cleanup.status
@@ -2671,10 +2680,13 @@ fn dispatch(
                                 } else {
                                     let _ = write!(out, "{block}");
                                 }
+                                let (label, value) = match cleanup_mode {
+                                    Some(mode) => ("mode", mode),
+                                    None => ("profile", tx.profile.as_str()),
+                                };
                                 let meta = format!(
-                                    "{}  profile: {}",
+                                    "{}  {label}: {value}",
                                     crate::report::format_timestamp_display(&tx.timestamp),
-                                    tx.profile
                                 );
                                 let _ = writeln!(
                                     out,
@@ -3223,40 +3235,8 @@ Run privr explain without arguments for the posture overview, or privr list to s
             if is_dry_run {
                 match cli.format {
                     OutputFormat::Json => {
-                        let report = crate::model::residue::PurgeReport {
-                            schema: 1,
-                            mode,
-                            dry_run: true,
-                            status: None,
-                            transaction_id: None,
-                            journal_error: None,
-                            total_files_affected: preview_items
-                                .iter()
-                                .filter(|i| i.selected)
-                                .map(|i| i.file_count)
-                                .sum(),
-                            total_bytes_affected: preview_items
-                                .iter()
-                                .filter(|i| i.selected)
-                                .map(|i| i.size_bytes)
-                                .sum(),
-                            items: preview_items
-                                .iter()
-                                .filter(|i| i.selected)
-                                .map(|i| crate::model::residue::ResiduePurgeItem {
-                                    id: i.id.clone(),
-                                    title: i.title.clone(),
-                                    category: i.category,
-                                    trade_off: i.trade_off.clone(),
-                                    files_removed: i.file_count,
-                                    bytes_reclaimed: i.size_bytes,
-                                    files_retained: 0,
-                                    files_denied: 0,
-                                    error: None,
-                                })
-                                .collect(),
-                            trim: trim_status,
-                        };
+                        let report =
+                            crate::report::purge_preview_report(mode, &preview_items, trim_status);
                         let json = serde_json::to_string_pretty(&report).unwrap_or_default();
                         let _ = writeln!(out, "{}", json);
                     }

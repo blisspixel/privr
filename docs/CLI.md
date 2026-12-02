@@ -295,7 +295,12 @@ Run `privr clean --help` for categories and aliases available in the current
 build. The CLI and MCP report the same set when a category cannot be selected.
 The text preview shows IDs, metadata counts, and tradeoffs. JSON preview and
 execution items include an additive `trade_off` string; older items without it
-remain readable. Unknown `--control` or `--category` selectors fail with exit
+remain readable. Preview items expose `files_affected` and `bytes_affected`.
+Schema 1 retains `files_removed` and `bytes_reclaimed` as compatibility
+aliases in previews. Consumers should use the affected fields when
+`dry_run` is true and the removal fields for executed cleanup. Text summaries
+count targets from which files were removed and all attempted targets.
+Unknown `--control` or `--category` selectors fail with exit
 code `2` without mutating or writing a transaction journal.
 
 Deletion cannot be rolled back. Close affected applications first: open shells

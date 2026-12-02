@@ -1043,7 +1043,11 @@ pub fn render_purge_preview(
         out.push_str(&format!("  {}\n", ui.paint(style::HEADING, group_title)));
         for item in group_items {
             let size_str = format_byte_size(item.size_bytes);
-            let count_str = format!("{} files", item.file_count);
+            let count_str = format!(
+                "{} {}",
+                item.file_count,
+                count_label(item.file_count, "file", "files")
+            );
             let scope_str = format!("{size_str:>9}  ({count_str:>10})");
 
             if item.selected {
@@ -1124,15 +1128,84 @@ pub fn render_purge_preview(
         out.push_str("Selected history and recent activity will be removed. Close affected applications first; open applications can recreate records.\n");
     }
     out.push_str(&format!(
-        "Plan: {} to clean ({}, {} files), {} retained ({}).\n",
+        "Plan: {} to clean ({}, {} {}), {} retained ({}).\n",
         selected_count,
         format_byte_size(selected_bytes),
         selected_files,
+        count_label(selected_files, "file", "files"),
         retained_count,
         format_byte_size(retained_bytes)
     ));
 
     out
+}
+
+/// Build the shared schema 1 preview. The removal names remain as legacy aliases.
+pub(crate) fn purge_preview_report(
+    mode: crate::model::residue::PurgeMode,
+    preview: &[crate::model::residue::ResiduePreviewItem],
+    trim: Option<crate::model::residue::TrimStatus>,
+) -> impl Serialize + '_ {
+    use crate::model::residue::{PurgeMode, ResidueCategory, TrimStatus};
+
+    #[derive(Serialize)]
+    struct PreviewItem<'a> {
+        id: &'a str,
+        title: &'a str,
+        category: ResidueCategory,
+        trade_off: &'a str,
+        files_affected: usize,
+        bytes_affected: u64,
+        files_removed: usize,
+        bytes_reclaimed: u64,
+        files_retained: usize,
+        files_denied: usize,
+        error: Option<&'a str>,
+    }
+
+    #[derive(Serialize)]
+    struct Preview<'a> {
+        schema: u8,
+        mode: PurgeMode,
+        dry_run: bool,
+        total_files_affected: usize,
+        total_bytes_affected: u64,
+        items: Vec<PreviewItem<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        trim: Option<TrimStatus>,
+    }
+
+    let items: Vec<_> = preview
+        .iter()
+        .filter(|item| item.selected)
+        .map(|item| PreviewItem {
+            id: &item.id,
+            title: &item.title,
+            category: item.category,
+            trade_off: &item.trade_off,
+            files_affected: item.file_count,
+            bytes_affected: item.size_bytes,
+            files_removed: item.file_count,
+            bytes_reclaimed: item.size_bytes,
+            files_retained: 0,
+            files_denied: 0,
+            error: None,
+        })
+        .collect();
+
+    Preview {
+        schema: 1,
+        mode,
+        dry_run: true,
+        total_files_affected: items.iter().map(|item| item.files_affected).sum(),
+        total_bytes_affected: items.iter().map(|item| item.bytes_affected).sum(),
+        items,
+        trim,
+    }
+}
+
+pub(crate) fn count_label<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {
+    if count == 1 { singular } else { plural }
 }
 
 /// Render the completion report for executed residue purge transactions.
@@ -1202,18 +1275,20 @@ pub fn render_purge_report(
                     ));
                 }
                 out.push_str(&format!(
-                    "    {tag} {}: {} reclaimed ({} files removed, {})\n",
+                    "    {tag} {}: {} reclaimed ({} {} removed, {})\n",
                     item.title,
                     format_byte_size(item.bytes_reclaimed),
                     item.files_removed,
+                    count_label(item.files_removed, "file", "files"),
                     reasons.join(", ")
                 ));
             } else {
                 out.push_str(&format!(
-                    "    {tag} {}: {} reclaimed ({} files removed)\n",
+                    "    {tag} {}: {} reclaimed ({} {} removed)\n",
                     item.title,
                     format_byte_size(item.bytes_reclaimed),
-                    item.files_removed
+                    item.files_removed,
+                    count_label(item.files_removed, "file", "files")
                 ));
             }
         }
@@ -1242,11 +1317,18 @@ pub fn render_purge_report(
         }
     }
 
+    let attempted = report.items.len();
+    let changed = report
+        .items
+        .iter()
+        .filter(|item| item.files_removed > 0)
+        .count();
     out.push_str(&format!(
-        "Summary: {} files removed, {} reclaimed across {} targets.\n",
+        "Summary: {} {} removed across {changed} of {attempted} attempted {}, {} reclaimed.\n",
         report.total_files_affected,
-        format_byte_size(report.total_bytes_affected),
-        report.items.iter().filter(|i| i.files_removed > 0).count()
+        count_label(report.total_files_affected, "file", "files"),
+        count_label(attempted, "target", "targets"),
+        format_byte_size(report.total_bytes_affected)
     ));
 
     if let Some(error) = &report.journal_error {
@@ -3040,7 +3122,7 @@ mod tests {
         assert!(rendered.contains(
             "In-use target: 1.00 KB reclaimed (2 files removed, 1 in-use file retained)"
         ));
-        assert!(rendered.contains("Permission-denied target: 512 B reclaimed (1 files removed, 2 files could not be removed (permission denied))"));
+        assert!(rendered.contains("Permission-denied target: 512 B reclaimed (1 file removed, 2 files could not be removed (permission denied))"));
     }
 
     #[test]

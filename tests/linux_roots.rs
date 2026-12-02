@@ -832,3 +832,106 @@ fn cleanup_category_help_validation_and_mcp_discovery_agree() {
             .exists()
     );
 }
+
+#[test]
+fn cleanup_preview_counts_and_execution_receipts_describe_the_same_fixture() {
+    use serde_json::{Value, json};
+    let fixture = Fixture::new();
+    let path = fixture.0.join("override/cache/pip/canary");
+    seed(&path);
+    let size = std::fs::metadata(&path).unwrap().len();
+    let cli_preview = fixture
+        .command(Some("absolute"), true)
+        .args([
+            "clean",
+            "--control",
+            "dev.residue.pip-cache",
+            "--preview",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success();
+    let preview: Value = serde_json::from_slice(&cli_preview.get_output().stdout).unwrap();
+    let call = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
+        "params":{"name":"privr_clean", "arguments":{"control":"dev.residue.pip-cache"}}});
+    let mcp_preview = fixture
+        .command(Some("absolute"), true)
+        .arg("mcp")
+        .write_stdin(format!("{call}\n"))
+        .assert()
+        .success();
+    let response: Value = serde_json::from_slice(&mcp_preview.get_output().stdout).unwrap();
+    assert_eq!(response["result"]["isError"], false);
+    let mcp: Value =
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(preview, mcp);
+    assert_eq!(preview["schema"], 1);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["total_files_affected"], 1);
+    assert_eq!(preview["total_bytes_affected"], size);
+    assert_eq!(preview["items"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["items"][0]["files_affected"], 1);
+    assert_eq!(preview["items"][0]["bytes_affected"], size);
+    assert_eq!(preview["items"][0]["files_removed"], 1);
+    assert_eq!(preview["items"][0]["bytes_reclaimed"], size);
+    fixture
+        .command(Some("absolute"), true)
+        .args(["clean", "--control", "dev.residue.pip-cache", "--preview"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("1 file)"));
+    assert_preserved(std::slice::from_ref(&path));
+    assert!(!fixture.0.join("override/state/privr/transactions").exists());
+
+    let actual = fixture
+        .command(Some("absolute"), true)
+        .args([
+            "clean",
+            "--control",
+            "dev.residue.pip-cache",
+            "--yes",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success();
+    let actual: Value = serde_json::from_slice(&actual.get_output().stdout).unwrap();
+    assert!(!path.exists());
+    assert_eq!(actual["dry_run"], false);
+    assert_eq!(actual["items"][0]["files_removed"], 1);
+    assert!(actual["items"][0].get("files_affected").is_none());
+    assert_eq!(actual["items"][0]["bytes_reclaimed"], size);
+
+    fixture
+        .command(Some("absolute"), true)
+        .arg("history")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("mode: thorough"))
+        .stdout(predicate::str::contains("1 file removed"))
+        .stdout(predicate::str::contains("clean:aggressive").not());
+    let history = fixture
+        .command(Some("absolute"), true)
+        .args(["history", "--format", "json"])
+        .assert()
+        .success();
+    let records: Value = serde_json::from_slice(&history.get_output().stdout).unwrap();
+    assert_eq!(records[0]["profile"], "clean:aggressive");
+
+    for expected in [
+        "0 files removed across 0 of 1 attempted target",
+        "1 file removed across 1 of 1 attempted target",
+    ] {
+        if expected.starts_with('1') {
+            seed(&path);
+        }
+        fixture
+            .command(Some("absolute"), true)
+            .args(["clean", "--control", "dev.residue.pip-cache", "--yes"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(expected));
+        assert!(!path.exists());
+    }
+}

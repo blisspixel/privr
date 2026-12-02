@@ -232,7 +232,7 @@ privr clean (or privr purge)
 - `apply` (aliases: `fix`, `harden`) executes safe, verified remediation with transaction journaling, interactive plan review, section-by-section approval (`-i, --interactive-sections`), and native in-place elevation (`-e, --elevate`). Running `privr apply` without arguments is limited to Tier 0 and Tier 1 (transparent and cosmetic) daily-driver controls. Confirmation defaults to no; interactive mode offers whole-batch approval (`[y]`), section-by-section review (`[s]`), detailed diff (`[d]`), or cancelling (`[q]`). Stopping partway is treated as verified success (`stopped X sections applied, Y deferred`). A non-interactive shell must pass `--yes` after `privr plan`.
 - `history` (alias: `log`) lists previous transactions, timestamps, applied control counts, and profiles. Running `privr history --purge` (with `-y / --yes`) permanently purges and destroys transaction records from disk.
 - `rollback` (aliases: `restore`, `undo`) attempts to restore recorded prior values and refuses a postimage conflict. Running `privr undo` without arguments automatically targets the most recent transaction recorded on disk.
-- `clean` (alias: `purge`) removes the supported privacy residue described above. Review with `clean --preview`, then confirm interactively or use `clean --yes`. History deletion is irreversible. `--polite` reduces scope; `--category` and `--control` narrow it. `--trim` requests separate free-space maintenance, not secure erasure.
+- `clean` (alias: `purge`) removes the supported privacy residue described above. JSON previews report affected files and bytes per target. Review with `clean --preview`, then confirm interactively or use `clean --yes`. History deletion is irreversible. `--polite` reduces scope; `--category` and `--control` narrow it. `--trim` requests separate free-space maintenance, not secure erasure.
 
 The full command and exit-code contract is in [docs/CLI.md](docs/CLI.md).
 
@@ -249,13 +249,13 @@ and `skills/privr/SKILL.md`).
   `privr_recommend`, `privr_simulate`, `privr_history`, and preview mode for
   `privr_clean`) over stdio, so an agent can inspect, simulate, and propose without
   being able to change anything.
-- Mutating tools (`privr_apply`, `privr_rollback`, `privr_clean` purge, and
-  `privr_history` purge) require `--allow-apply` and explicit `yes: true` confirmation,
-  and approval cannot be granted through an unconfirmed tool call.
+- Apply, rollback, cleanup execution, and history purge require
+  `--allow-apply` and a caller-supplied `yes: true` argument. See
+  [agent approval](docs/AGENT_INTERFACE.md#approval) for the current gates
+  and the release requirement.
 - Result objects are self-contained and ordered deterministically, with
   verbosity tiers so a full report fits a small context window.
-- Reports carry no stable machine identifier, so a report is safe to hand to a
-  model.
+- Check reports omit stable machine identifiers and raw probe evidence.
 
 ![Agent MCP session showing structured posture evidence](docs/assets/mcp-agent.svg)
 

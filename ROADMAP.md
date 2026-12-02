@@ -373,19 +373,23 @@ smoke test. Native validation evidence controls promotion to supported status.
    and the section approval path. Test strict mode, default entry, JSON
    comparison, both roots, and disposable canaries proving that refusal creates
    neither a journal nor a change.
-3. **Cleanup contracts (#79 to #81).** CLI help, validation, and MCP discovery
-   now share the compiled platform category list, including supported aliases.
-   Introduce affected counts for preview with a documented compatibility path
-   for existing JSON consumers. Derive examined and changed target counts from
-   the same aggregate in text and history. Prove preview leaves seeded residue
-   intact and differs from execution even when both find the same targets.
-4. **MCP contracts (#76 to #78).** Land annotations and discovery tests with the
-   current wire format first. Mark a tool as read-only only when every exposed
-   action is read-only in the server's launch mode. Then test request-envelope
-   failures separately from tool permission and parameter refusals, followed by
-   modern stdio and legacy-client interoperability. Verify #88 on a host that
-   actually renders and returns the consent form after decision 8 is amended.
-   [MCP tools specification](https://modelcontextprotocol.io/specification/2026-07-28/server/tools).
+3. **Cleanup contracts (#79 to #81, implemented).** CLI help, validation, and
+   MCP discovery share the compiled platform category list. Schema 1 previews
+   expose affected counts with compatibility aliases. Execution summaries
+   count changed and attempted targets, and history text uses the display mode.
+   Retest with disposable roots for zero, singular, and interrupted cleanup.
+4. **MCP contracts (#76 to #78).** The documented discovery surface reflects
+   both launch modes. Verify the gates when adding annotations. Tool annotations arrived in 2025-03-26, and the
+   server currently advertises 2024-11-05. Negotiate a supported handshake
+   revision before relying on annotations. Mark a tool read-only only when
+   every exposed action is read-only in that launch mode. Test malformed
+   envelopes separately from tool permission and parameter refusals. Handle
+   2026-07-28 discovery and per-request metadata as a separate protocol change.
+   Verify #88 in a host that renders and returns the consent form after
+   decision 8 is amended.
+   [Handshake lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle),
+   [Tool annotations](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/),
+   [Modern protocol versioning](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning).
 5. **Tracker closure (#82 and #86).** Record the exact tested tag, Debian
    version, privilege and session facts, and expected exit or output for every
    child issue. Run with isolated roots. Keep destructive and elevated cases

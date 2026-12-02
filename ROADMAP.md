@@ -126,9 +126,10 @@ Reporting (blocks 0.1.0):
 - [ ] Linux journal-root validation blocks read-only checks and plans and gives
   a generic permission error. [Issues #85](https://github.com/blisspixel/privr/issues/85)
   and [#87](https://github.com/blisspixel/privr/issues/87).
-- [ ] Plan text points to a check with a different scope, and plan JSON omits
-  completeness counts. [Issues #74](https://github.com/blisspixel/privr/issues/74)
-  and [#75](https://github.com/blisspixel/privr/issues/75).
+- [x] Plan text identifies unresolved controls directly. CLI and MCP JSON
+  expose evaluated and unresolved counts, completeness, and unresolved IDs.
+  [Issue #74](https://github.com/blisspixel/privr/issues/74) and
+  [#75](https://github.com/blisspixel/privr/issues/75).
 
 - [x] Linux first-run output hides unknown counts, reuses a Windows developer
   rationale, classifies lost core debugging as transparent, and presents an
@@ -256,10 +257,10 @@ smoke test. Native validation evidence controls promotion to supported status.
   [XDG Base Directory Specification](https://specifications.freedesktop.org/basedir/latest/),
   [#85](https://github.com/blisspixel/privr/issues/85),
   [#87](https://github.com/blisspixel/privr/issues/87).
-- Build text and JSON plan completeness from the same selected evidence.
-  Report evaluated and unresolved counts and point to affected control IDs or
-  an exactly scoped follow-up. Check CLI and MCP with recorded workload and
-  explicit-profile cases, including zero evaluation and mixed drift and unknown.
+- CLI and MCP plan reports now include completeness from the selected evidence.
+  Recorded Linux evidence validates unresolved-only and mixed scopes. Text names
+  unresolved control IDs, and zero planned changes can coexist with drift
+  accepted by an active exception.
   [#74](https://github.com/blisspixel/privr/issues/74),
   [#75](https://github.com/blisspixel/privr/issues/75).
 
@@ -350,6 +351,45 @@ smoke test. Native validation evidence controls promotion to supported status.
   artifact verification and release recovery, and establish named platform
   ownership, a control budget, and human-reviewed citation and staleness
   maintenance.
+
+### Implementation checkpoints for the open playtest issues
+
+1. **Journal diagnostics (#85).** Keep the existing ancestor acceptance rules.
+   Return the failing component and typed reason for owner mismatch, unsafe
+   mode, non-directory or symlink, inaccessible metadata, and a missing child
+   of a sticky ancestor. Reuse one formatter for remediation guidance. Show
+   escaped paths in local stderr and use redacted identifiers in JSON and MCP.
+   Preserve permission failures for an existing legacy journal as well as the
+   current root. Linux may surface an unmapped owner's overflow UID. Compare
+   ownership in the process's namespace and report the mismatch without
+   claiming to know its host UID.
+   [XDG state directory](https://specifications.freedesktop.org/basedir/latest/),
+   [Linux user namespaces](https://man7.org/linux/man-pages/man7/user_namespaces.7.html).
+2. **Read-only dispatch (#87).** Make journal requirements explicit by command.
+   Check, plan, recommend, and simulate can report a storage warning and keep
+   their normal exit status. Doctor should include unsupported storage in its
+   health report. History and mutation still require validated storage. Guard
+   every interactive transition from check to apply, including default entry
+   and the section approval path. Test strict mode, default entry, JSON
+   comparison, both roots, and disposable canaries proving that refusal creates
+   neither a journal nor a change.
+3. **Cleanup contracts (#79 to #81).** First reuse the platform category list
+   in help, validation, and MCP discovery, including supported aliases.
+   Introduce affected counts for preview with a documented compatibility path
+   for existing JSON consumers. Derive examined and changed target counts from
+   the same aggregate in text and history. Prove preview leaves seeded residue
+   intact and differs from execution even when both find the same targets.
+4. **MCP contracts (#76 to #78).** Land annotations and discovery tests with the
+   current wire format first. Mark a tool as read-only only when every exposed
+   action is read-only in the server's launch mode. Then test request-envelope
+   failures separately from tool permission and parameter refusals, followed by
+   modern stdio and legacy-client interoperability. Verify #88 on a host that
+   actually renders and returns the consent form after decision 8 is amended.
+   [MCP tools specification](https://modelcontextprotocol.io/specification/2026-07-28/server/tools).
+5. **Tracker closure (#82 and #86).** Record the exact tested tag, Debian
+   version, privilege and session facts, and expected exit or output for every
+   child issue. Run with isolated roots. Keep destructive and elevated cases
+   in disposable environments and label cases that remain unverified.
 
 ## Current milestone: researched concept
 

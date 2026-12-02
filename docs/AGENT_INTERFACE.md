@@ -80,7 +80,7 @@ Read-only tools, always available:
 | `privr_catalog` | Bounded query over the catalogue, returning candidate controls |
 | `privr_check` | Evaluate the host against a profile |
 | `privr_explain` | Full detail for one control |
-| `privr_plan` | Read-only proposed change set |
+| `privr_plan` | Read-only proposed change set with evaluated and unresolved counts and unresolved control IDs |
 | `privr_recommend` | Prioritized remediation recommendations based on workload persona and friction budget |
 | `privr_simulate` | Counterfactual projection of policy application without machine state mutation |
 

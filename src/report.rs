@@ -13,6 +13,22 @@ use crate::model::outcome::{ControlResult, Exception, Outcome, Summary};
 use crate::model::posture::{FrictionTier, PostureVector};
 use crate::ui::{Ui, style};
 
+/// Evidence completeness for the controls selected by a plan.
+#[derive(Default)]
+pub(crate) struct PlanScope {
+    pub summary: Summary,
+    pub unresolved_controls: Vec<String>,
+}
+
+impl PlanScope {
+    pub fn record(&mut self, result: &ControlResult) {
+        self.summary.record(result);
+        if result.outcome.conceals_state() {
+            self.unresolved_controls.push(result.id.clone());
+        }
+    }
+}
+
 fn source_refs(sources: &mut Vec<SourceEntry>, compiled: &[catalog::Source]) -> Vec<u32> {
     compiled
         .iter()

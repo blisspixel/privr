@@ -27,6 +27,10 @@ struct PlanReport {
     workload: Option<WorkloadPersona>,
     platform: String,
     planned_changes: usize,
+    evaluated: usize,
+    could_not_be_established: usize,
+    complete: bool,
+    unresolved_controls: Vec<String>,
     unautomated_drift: usize,
     requires_elevation_drift: usize,
     changes: Vec<PlanItem>,
@@ -286,25 +290,25 @@ fn zero_planned_changes_line(
     unautomated_drift: usize,
     summary: &crate::model::outcome::Summary,
 ) -> String {
-    if unautomated_drift > 0 {
-        "Planned changes: 0 (drift exists with no automatic remediation; run privr check to review)"
-            .to_owned()
-    } else if summary.evaluated() == 0 {
+    if summary.evaluated() == 0 {
         if summary.concealed() > 0 {
             format!(
-                "Planned changes: 0 (nothing could be evaluated; {} could not be established; run privr check)",
+                "Planned changes: 0 (nothing could be evaluated; {} could not be established)",
                 summary.concealed()
             )
         } else {
-            "Planned changes: 0 (nothing could be evaluated in the selected scope; run privr check)"
-                .to_owned()
+            "Planned changes: 0 (nothing could be evaluated in the selected scope)".to_owned()
         }
     } else if summary.concealed() > 0 {
         format!(
-            "Planned changes: 0 ({} evaluated, {} could not be established; run privr check)",
+            "Planned changes: 0 ({} evaluated, {} could not be established)",
             summary.evaluated(),
             summary.concealed()
         )
+    } else if unautomated_drift > 0 {
+        "Planned changes: 0 (drift exists with no automatic remediation)".to_owned()
+    } else if summary.drift > 0 {
+        "Planned changes: 0 (active policy exceptions exclude drift from remediation)".to_owned()
     } else if summary.review > 0 {
         "Planned changes: 0 (selected controls were evaluated; review items require operator judgment)"
             .to_owned()
@@ -825,7 +829,7 @@ fn run_with_check_context(
             let mut planned = Vec::new();
             let mut unautomated_drift = 0;
             let mut requires_elevation_drift = 0;
-            let mut summary = crate::model::outcome::Summary::default();
+            let mut scope = crate::report::PlanScope::default();
 
             for c in &all_controls {
                 let matches_control = controls.is_empty()
@@ -895,7 +899,7 @@ fn run_with_check_context(
                     host,
                     exception,
                 );
-                summary.record(&eval);
+                scope.record(&eval);
                 if eval.outcome == crate::model::outcome::Outcome::Drift {
                     // Active policy exception suppresses planning remediation
                     if eval.exception == crate::model::outcome::Exception::Active {
@@ -945,6 +949,10 @@ fn run_with_check_context(
                 workload,
                 platform: host.platform.as_str().to_owned(),
                 planned_changes: planned.len(),
+                evaluated: scope.summary.evaluated(),
+                could_not_be_established: scope.summary.concealed(),
+                complete: scope.summary.is_complete(),
+                unresolved_controls: scope.unresolved_controls,
                 unautomated_drift,
                 requires_elevation_drift,
                 changes: planned,
@@ -971,7 +979,10 @@ fn run_with_check_context(
                         let _ = writeln!(
                             out,
                             "{}",
-                            zero_planned_changes_line(plan_report.unautomated_drift, &summary)
+                            zero_planned_changes_line(
+                                plan_report.unautomated_drift,
+                                &scope.summary
+                            )
                         );
                     } else {
                         let _ = writeln!(
@@ -1043,11 +1054,11 @@ fn run_with_check_context(
                                 );
                             }
                         }
-                        if plan_report.unautomated_drift > 0 {
+                        if !plan_report.complete {
                             let _ = writeln!(
                                 out,
-                                "\nNote: {} drifted control(s) have no automatic remediation and require manual review (run privr check to inspect).",
-                                plan_report.unautomated_drift
+                                "\n{} evaluated, {} could not be established.",
+                                plan_report.evaluated, plan_report.could_not_be_established
                             );
                         }
                         if host.elevated == crate::model::host::Fact::Known(false)
@@ -1063,6 +1074,21 @@ fn run_with_check_context(
                             out,
                             "\nRun privr apply (or privr fix) to apply these changes."
                         );
+                    }
+                    if plan_report.unautomated_drift > 0
+                        && (plan_report.planned_changes > 0 || !plan_report.complete)
+                    {
+                        let _ = writeln!(
+                            out,
+                            "Controls with drift requiring manual review: {}",
+                            plan_report.unautomated_drift
+                        );
+                    }
+                    if !plan_report.unresolved_controls.is_empty() {
+                        let _ = writeln!(out, "Controls whose state could not be established:");
+                        for id in &plan_report.unresolved_controls {
+                            let _ = writeln!(out, "  {id}");
+                        }
                     }
                 }
                 OutputFormat::Json => {
@@ -4617,6 +4643,13 @@ desired = "disabled"
         assert!(!partial_plan.contains("machine matches policy"));
         assert!(partial_plan.contains("2 evaluated, 1 could not be established"));
 
+        let excepted = crate::model::outcome::Summary {
+            drift: 1,
+            active_exceptions: 1,
+            ..Default::default()
+        };
+        assert!(zero_planned_changes_line(0, &excepted).contains("active policy exceptions"));
+
         let complete_pass = crate::model::outcome::Summary {
             pass: 2,
             ..Default::default()
@@ -4629,6 +4662,65 @@ desired = "disabled"
             zero_applied_changes_line(0, 0, &complete_pass),
             "No drifted controls to apply. Machine matches policy."
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plan_renders_the_same_mixed_scope_in_text_and_json() {
+        let host = crate::test_context::host("arch", "hyprland");
+        let reader = crate::test_context::reader(crate::test_context::fstrim_enabled());
+        let context = crate::test_context::context(&host, &reader);
+        let directory = crate::journal::TestDirectory::new();
+        for format in [OutputFormat::Text, OutputFormat::Json] {
+            let mut out = Vec::new();
+            let code = run_with_check_context(
+                Cli {
+                    color: crate::cli::ColorWhen::Never,
+                    format,
+                    no_input: true,
+                    command: Some(Command::Plan {
+                        profile: None,
+                        policy: None,
+                        workload: None,
+                        max_friction: None,
+                        controls: vec![
+                            "systemd.fstrim.timer".to_owned(),
+                            "freedesktop.thumbnails.caching".to_owned(),
+                        ],
+                        sections: Vec::new(),
+                    }),
+                },
+                &mut out,
+                &mut Vec::new(),
+                &directory.0,
+                Some(&context),
+            );
+            assert_eq!(code, 0);
+            match format {
+                OutputFormat::Text => {
+                    let rendered = String::from_utf8(out).unwrap();
+                    assert!(
+                        rendered.contains("1 evaluated, 1 could not be established"),
+                        "{rendered}"
+                    );
+                    assert!(rendered.contains("freedesktop.thumbnails.caching"));
+                    assert!(!rendered.contains("run privr check"));
+                    assert!(!rendered.contains("machine matches policy"));
+                }
+                OutputFormat::Json => {
+                    let report: serde_json::Value = serde_json::from_slice(&out).unwrap();
+                    assert_eq!(report["schema"], 1);
+                    assert_eq!(report["planned_changes"], 0);
+                    assert_eq!(report["evaluated"], 1);
+                    assert_eq!(report["could_not_be_established"], 1);
+                    assert_eq!(report["complete"], false);
+                    assert_eq!(
+                        report["unresolved_controls"],
+                        serde_json::json!(["freedesktop.thumbnails.caching"])
+                    );
+                }
+            }
+        }
     }
 
     #[cfg(target_os = "linux")]

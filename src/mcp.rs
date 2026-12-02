@@ -669,8 +669,15 @@ fn handle_tools_call_with_check_context(
             }
         }
         "privr_plan" => {
-            let host = crate::platform::discover();
-            let context = crate::catalog::Context::live(&host);
+            let discovered_host;
+            let live_context;
+            let (host, context) = if let Some(ctx) = check_context {
+                (ctx.host, ctx)
+            } else {
+                discovered_host = crate::platform::discover();
+                live_context = crate::catalog::Context::live(&discovered_host);
+                (&discovered_host, &live_context)
+            };
             let all_controls = crate::catalog::all();
             let filter = arguments.get("control").and_then(Value::as_str);
             let section_filter = arguments.get("section").and_then(Value::as_str);
@@ -729,6 +736,7 @@ fn handle_tools_call_with_check_context(
             let mut planned = Vec::new();
             let mut unautomated_drift = 0;
             let mut requires_elevation_drift = 0;
+            let mut scope = crate::report::PlanScope::default();
             for c in &all_controls {
                 if let Some(f) = filter
                     && c.spec.id != f
@@ -770,12 +778,12 @@ fn handle_tools_call_with_check_context(
                     crate::engine::evaluate::Mode::Ignore
                 };
                 let resolution = if mode == crate::engine::evaluate::Mode::Ignore
-                    || spec_clone.applicability.resolve(&host).applies
+                    || spec_clone.applicability.resolve(host).applies
                         != crate::model::applicability::Applies::Yes
                 {
                     crate::engine::evaluate::Resolution::skipped()
                 } else {
-                    c.observe(&context)
+                    c.observe(context)
                 };
 
                 let exception = if let Some(pol) = &loaded_policy {
@@ -796,9 +804,10 @@ fn handle_tools_call_with_check_context(
                     &spec_clone,
                     mode,
                     &resolution,
-                    &host,
+                    host,
                     exception,
                 );
+                scope.record(&eval);
                 if eval.outcome == crate::model::outcome::Outcome::Drift {
                     if eval.exception == crate::model::outcome::Exception::Active {
                         continue;
@@ -843,6 +852,10 @@ fn handle_tools_call_with_check_context(
                 "workload": workload.map(|w| w.as_str()),
                 "platform": host.platform.as_str(),
                 "planned_changes": planned.len(),
+                "evaluated": scope.summary.evaluated(),
+                "could_not_be_established": scope.summary.concealed(),
+                "complete": scope.summary.is_complete(),
+                "unresolved_controls": scope.unresolved_controls,
                 "unautomated_drift": unautomated_drift,
                 "requires_elevation_drift": requires_elevation_drift,
                 "changes": planned
@@ -1955,6 +1968,36 @@ mod tests {
             serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
                 .unwrap();
         (response, report)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plan_reports_recorded_evidence_completeness() {
+        let host = crate::test_context::host("arch", "hyprland");
+        let reader = crate::test_context::reader([]);
+        let context = crate::test_context::context(&host, &reader);
+        let args = json!({
+            "name": "privr_plan",
+            "arguments": {"control": "freedesktop.thumbnails.caching"}
+        });
+        let response = super::handle_tools_call_with_check_context(
+            Some(&args),
+            false,
+            &mut Vec::new(),
+            Some(&context),
+        )
+        .unwrap();
+        let report: Value =
+            serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(report["schema"], 1);
+        assert_eq!(report["planned_changes"], 0);
+        assert_eq!(report["evaluated"], 0);
+        assert_eq!(report["could_not_be_established"], 1);
+        assert_eq!(report["complete"], false);
+        assert_eq!(
+            report["unresolved_controls"],
+            json!(["freedesktop.thumbnails.caching"])
+        );
     }
 
     #[cfg(target_os = "macos")]

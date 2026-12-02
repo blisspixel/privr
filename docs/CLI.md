@@ -174,6 +174,14 @@ Plans are not saved as executable files. They create stale-state and local data
 risks. `apply` recomputes from fresh observations and compares each target again
 immediately before writing.
 
+Plan JSON includes `evaluated`, `could_not_be_established`, `complete`, and
+`unresolved_controls` in schema 1. The unresolved count includes unknown,
+not-checked, and error outcomes in the selected scope. The list contains
+their control IDs in catalogue order. A complete plan evaluated at least one
+control and had no unresolved controls. Completeness describes the evidence
+and can coexist with drift, review items, or policy exceptions. Text identifies
+the same unresolved controls for follow-up with `privr explain <control-id>`.
+
 ## `apply`
 
 In an interactive terminal, `apply` displays the fresh plan and requests

@@ -740,3 +740,95 @@ fn mcp_reads_remain_available_and_journal_consumers_refuse_unsafe_storage() {
     }
     assert!(!home.join(".local").exists());
 }
+
+#[test]
+fn cleanup_category_help_validation_and_mcp_discovery_agree() {
+    fn categories(message: &str) -> &str {
+        message
+            .split_once("Valid categories: ")
+            .unwrap()
+            .1
+            .trim()
+            .trim_end_matches('.')
+    }
+
+    let fixture = Fixture::new();
+    let help = fixture
+        .command(None, true)
+        .args(["clean", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    let help_categories = help
+        .split_once("Categories: available in this build")
+        .unwrap()
+        .1
+        .lines()
+        .skip(1)
+        .take_while(|line| line.starts_with("  "))
+        .filter_map(|line| line.trim().split_once(": ").map(|(names, _)| names))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(help_categories.contains("app, apps"));
+    assert!(
+        !help_categories
+            .split(", ")
+            .any(|name| matches!(name, "temp" | "crash"))
+    );
+
+    for filter in ["nonexistent", "temp", "crash"] {
+        let output = fixture
+            .command(None, true)
+            .args(["clean", "--preview", "--category", filter])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(
+            categories(&String::from_utf8(output.stderr).unwrap()),
+            help_categories
+        );
+    }
+    fixture
+        .command(None, true)
+        .args(["clean", "--preview", "--category", " APP , bRoWsErS "])
+        .assert()
+        .success();
+
+    let input = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"privr_clean\",\"arguments\":{\"category\":\"temp\"}}}\n"
+    );
+    let output = fixture
+        .command(None, true)
+        .arg("mcp")
+        .write_stdin(input)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let responses: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let tools = responses[0]["result"]["tools"].as_array().unwrap();
+    let clean = tools
+        .iter()
+        .find(|tool| tool["name"] == "privr_clean")
+        .unwrap();
+    let description = clean["inputSchema"]["properties"]["category"]["description"]
+        .as_str()
+        .unwrap();
+    assert_eq!(categories(description), help_categories);
+    assert_eq!(responses[1]["result"]["isError"], true);
+    let message = responses[1]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert_eq!(categories(message), help_categories);
+    assert!(
+        !fixture
+            .0
+            .join("home/.local/state/privr/transactions")
+            .exists()
+    );
+}

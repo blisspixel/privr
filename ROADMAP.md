@@ -373,8 +373,8 @@ smoke test. Native validation evidence controls promotion to supported status.
    and the section approval path. Test strict mode, default entry, JSON
    comparison, both roots, and disposable canaries proving that refusal creates
    neither a journal nor a change.
-3. **Cleanup contracts (#79 to #81).** First reuse the platform category list
-   in help, validation, and MCP discovery, including supported aliases.
+3. **Cleanup contracts (#79 to #81).** CLI help, validation, and MCP discovery
+   now share the compiled platform category list, including supported aliases.
    Introduce affected counts for preview with a documented compatibility path
    for existing JSON consumers. Derive examined and changed target counts from
    the same aggregate in text and history. Prove preview leaves seeded residue

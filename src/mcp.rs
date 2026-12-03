@@ -15,6 +15,7 @@ use crate::cli::Profile;
 use crate::model::posture::{FrictionTier, WorkloadPersona};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
+const ANNOTATED_PROTOCOL_VERSION: &str = "2025-11-25";
 const SERVER_NAME: &str = "privr";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -63,6 +64,7 @@ fn run_stdio_with_check_context(
         "privr: starting stdio MCP server (version {SERVER_VERSION}, allow_apply={allow_apply})"
     );
 
+    let mut version = PROTOCOL_VERSION;
     for line in input.lines() {
         let line = match line {
             Ok(l) => l,
@@ -95,11 +97,13 @@ fn run_stdio_with_check_context(
             }
         };
 
-        let response = if check_context.is_some() {
-            handle_message_with_check_context(&request, allow_apply, &mut err, check_context)
-        } else {
-            handle_message(&request, allow_apply, &mut err)
-        };
+        let response = handle_message_with_check_context(
+            &request,
+            allow_apply,
+            &mut err,
+            check_context,
+            &mut version,
+        );
         if let Some(response) = response {
             if let Err(e) = writeln!(out, "{response}") {
                 let _ = writeln!(err, "privr: failed to write to stdout: {e}");
@@ -112,8 +116,10 @@ fn run_stdio_with_check_context(
     0
 }
 
+#[cfg(test)]
 fn handle_message(req: &Value, allow_apply: bool, err: &mut impl Write) -> Option<Value> {
-    handle_message_with_check_context(req, allow_apply, err, None)
+    let mut version = PROTOCOL_VERSION;
+    handle_message_with_check_context(req, allow_apply, err, None, &mut version)
 }
 
 fn handle_message_with_check_context(
@@ -121,6 +127,7 @@ fn handle_message_with_check_context(
     allow_apply: bool,
     err: &mut impl Write,
     check_context: Option<&crate::catalog::Context>,
+    version: &mut &'static str,
 ) -> Option<Value> {
     let id = req.get("id");
     let method = match req.get("method").and_then(Value::as_str) {
@@ -135,9 +142,39 @@ fn handle_message_with_check_context(
     let req_id = id?.clone();
 
     let response_result = match method {
-        "initialize" => handle_initialize(req.get("params")),
+        "initialize" => {
+            *version = match req
+                .pointer("/params/protocolVersion")
+                .and_then(Value::as_str)
+            {
+                None | Some(PROTOCOL_VERSION) => PROTOCOL_VERSION,
+                Some(_) => ANNOTATED_PROTOCOL_VERSION,
+            };
+            Ok(handle_initialize(version))
+        }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(handle_tools_list(allow_apply)),
+        "tools/list" => {
+            let mut response = handle_tools_list(allow_apply);
+            if *version == ANNOTATED_PROTOCOL_VERSION {
+                for tool in response["tools"].as_array_mut().expect("tool catalogue") {
+                    let read_only = match tool["name"].as_str() {
+                        Some("privr_history" | "privr_clean") => !allow_apply,
+                        Some(
+                            "privr_status" | "privr_catalog" | "privr_check" | "privr_explain"
+                            | "privr_plan" | "privr_recommend" | "privr_simulate",
+                        ) => true,
+                        _ => false,
+                    };
+                    tool["annotations"] = json!({
+                        "readOnlyHint": read_only,
+                        "destructiveHint": !read_only,
+                        "idempotentHint": read_only,
+                        "openWorldHint": false,
+                    });
+                }
+            }
+            Ok(response)
+        }
         "tools/call" => {
             handle_tools_call_with_check_context(req.get("params"), allow_apply, err, check_context)
         }
@@ -166,9 +203,9 @@ fn handle_message_with_check_context(
     }
 }
 
-fn handle_initialize(_params: Option<&Value>) -> Result<Value, (i64, String)> {
-    Ok(json!({
-        "protocolVersion": PROTOCOL_VERSION,
+fn handle_initialize(version: &str) -> Value {
+    json!({
+        "protocolVersion": version,
         "capabilities": {
             "tools": {}
         },
@@ -176,7 +213,7 @@ fn handle_initialize(_params: Option<&Value>) -> Result<Value, (i64, String)> {
             "name": SERVER_NAME,
             "version": SERVER_VERSION
         }
-    }))
+    })
 }
 
 fn handle_tools_list(allow_apply: bool) -> Value {
@@ -2122,6 +2159,54 @@ mod tests {
         assert_eq!(resp["id"], 1);
         assert_eq!(resp["result"]["protocolVersion"], PROTOCOL_VERSION);
         assert_eq!(resp["result"]["serverInfo"]["name"], SERVER_NAME);
+    }
+
+    #[test]
+    fn stdio_discovery_uses_negotiated_version_and_launch_mode() {
+        for (requested, selected) in [
+            (PROTOCOL_VERSION, PROTOCOL_VERSION),
+            (ANNOTATED_PROTOCOL_VERSION, ANNOTATED_PROTOCOL_VERSION),
+            ("2099-01-01", ANNOTATED_PROTOCOL_VERSION),
+        ] {
+            for allow_apply in [false, true] {
+                let input = format!(
+                    "{}\n{}\n",
+                    json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":requested}}),
+                    json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+                );
+                let mut out = Vec::new();
+                assert_eq!(
+                    run_stdio(allow_apply, input.as_bytes(), &mut out, Vec::new()),
+                    0
+                );
+                let messages: Vec<Value> = String::from_utf8(out)
+                    .unwrap()
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                assert_eq!(messages[0]["result"]["protocolVersion"], selected);
+                let tools = messages[1]["result"]["tools"].as_array().unwrap();
+                assert_eq!(tools.len(), if allow_apply { 12 } else { 10 });
+                for tool in tools {
+                    if selected == PROTOCOL_VERSION {
+                        assert!(tool.get("annotations").is_none());
+                        continue;
+                    }
+                    let read_only = match tool["name"].as_str().unwrap() {
+                        "privr_doctor" | "privr_apply" | "privr_rollback" => false,
+                        "privr_clean" | "privr_history" => !allow_apply,
+                        _ => true,
+                    };
+                    assert_eq!(
+                        tool["annotations"],
+                        json!({
+                            "readOnlyHint": read_only, "destructiveHint": !read_only,
+                            "idempotentHint": read_only, "openWorldHint": false,
+                        })
+                    );
+                }
+            }
+        }
     }
 
     #[test]

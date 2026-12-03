@@ -1711,40 +1711,7 @@ fn handle_tools_call_with_check_context(
                         crate::platform::inspect_residue_target(spec, *selected, reason.clone());
                     preview_items.push(item);
                 }
-                let report = crate::model::residue::PurgeReport {
-                    schema: 1,
-                    mode,
-                    dry_run: true,
-                    status: None,
-                    transaction_id: None,
-                    journal_error: None,
-                    total_files_affected: preview_items
-                        .iter()
-                        .filter(|i| i.selected)
-                        .map(|i| i.file_count)
-                        .sum(),
-                    total_bytes_affected: preview_items
-                        .iter()
-                        .filter(|i| i.selected)
-                        .map(|i| i.size_bytes)
-                        .sum(),
-                    items: preview_items
-                        .into_iter()
-                        .filter(|i| i.selected)
-                        .map(|i| crate::model::residue::ResiduePurgeItem {
-                            id: i.id,
-                            title: i.title,
-                            category: i.category,
-                            trade_off: i.trade_off.clone(),
-                            files_removed: i.file_count,
-                            bytes_reclaimed: i.size_bytes,
-                            files_retained: 0,
-                            files_denied: 0,
-                            error: None,
-                        })
-                        .collect(),
-                    trim: trim_status,
-                };
+                let report = crate::report::purge_preview_report(mode, &preview_items, trim_status);
                 tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
             } else {
                 for (spec, selected, _) in &target_specs {

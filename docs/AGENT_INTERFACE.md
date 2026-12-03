@@ -71,7 +71,7 @@ Polluting standard output is the most common way a server of this kind fails.
 
 ## Tool surface
 
-Read-only tools, always available:
+Tools available in both launch modes:
 
 | Tool | Purpose |
 |---|---|
@@ -83,44 +83,32 @@ Read-only tools, always available:
 | `privr_plan` | Read-only proposed change set with evaluated and unresolved counts and unresolved control IDs |
 | `privr_recommend` | Prioritized remediation recommendations based on workload persona and friction budget |
 | `privr_simulate` | Counterfactual projection of policy application without machine state mutation |
+| `privr_history` | List transaction records by default. `purge: true` requests permanent deletion of records. |
+| `privr_clean` | Preview cleanup by default. `dry_run: false` requests permanent cleanup. |
 
-All declare themselves read-only, non-destructive, idempotent, and closed
-world. The deterministic engine provides invariant calculations, while external
-agents reason dynamically over operator context and trade-offs.
+`privr_apply` and `privr_rollback` appear in tool discovery only when the
+server starts with `--allow-apply`. In that launch mode, `privr_history` and
+`privr_clean` can also execute their mutation modes. Without the flag the
+server refuses those modes at call time. The server currently advertises
+protocol revision `2024-11-05`. Tool annotations are tracked in the roadmap.
 
-Mutating tools, **absent from tool discovery entirely** unless the server is
-started with `--allow-apply`:
-
-| Tool | Purpose |
-|---|---|
-| `privr_apply` | Apply approved sections of a plan |
-| `privr_rollback` | Restore a recorded transaction |
-
-Design rules:
-
-- Reads may be collapsed behind an enumerated filter. A mutation is never
-  collapsed behind a mode flag. There is no dry-run boolean on apply, because a
-  read is a different tool from a write.
-- A tool that is absent cannot be called by mistake, cannot be described
-  persuasively to a model, and cannot appear in a prompt injection as an
-  available capability.
+`privr_doctor` checks storage writability by creating and removing a temporary
+probe file under validated storage.
 
 ## Approval
 
-Confirmation is structural, not instructed.
+All currently implemented MCP mutation paths require `--allow-apply` and
+an explicit `yes: true` tool argument. That argument comes from the caller.
+Review the plan, cleanup preview, or history before authorizing the operation.
+History purge and cleanup deletion are permanent. Apply also enforces the
+risk and elevation requirements for the selected controls.
 
-The token required to apply cannot be obtained through any tool call. It
-originates from a terminal on the machine being changed. A caller therefore
-cannot approve on the operator's behalf, regardless of what it is told or what
-it decides.
-
-The intended rule is approval per section and per named control for anything
-carrying a security tradeoff, destructive effect, or major functionality
-change. That per-section prompt is not built. The current CLI asks once for
-the whole selection, defaults to no, and exits 2 when the answer cannot be
-read. `--section` is how an operator limits the set. There is no blanket
-approval reachable through the agent interface. A non-interactive caller must
-pass `--yes` after reviewing `privr plan` or `privr history`.
+[Decision 8](DECISIONS.md#8-mutating-tools-are-absent-unless-explicitly-enabled) describes the
+release requirement for a separate terminal-originated approval token. The
+experimental interface still uses the confirmation argument described above.
+The CLI supports interactive section approval and noninteractive `--yes`.
+See the [implementation checkpoints](../ROADMAP.md#implementation-checkpoints-for-the-open-playtest-issues)
+for the MCP approval work.
 
 ## Token budget
 

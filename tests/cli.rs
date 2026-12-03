@@ -869,7 +869,7 @@ fn legacy_cleanup_history_is_unknown_and_never_a_reversible_transaction() {
         .args(["rollback", "--yes"])
         .assert()
         .code(5)
-        .stderr(predicate::str::contains("1 cleanup record(s)"))
+        .stderr(predicate::str::contains("1 cleanup record;"))
         .stderr(predicate::str::contains("no reversible transactions"));
     assert_eq!(
         std::fs::read(path).expect("legacy journal preserved"),

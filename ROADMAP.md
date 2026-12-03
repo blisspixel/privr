@@ -379,9 +379,8 @@ smoke test. Native validation evidence controls promotion to supported status.
    count changed and attempted targets, and history text uses the display mode.
    Retest with disposable roots for zero, singular, and interrupted cleanup.
 4. **MCP contracts (#76 to #78).** The documented discovery surface reflects
-   both launch modes. Verify the gates when adding annotations. Tool annotations arrived in 2025-03-26, and the
-   server currently advertises 2024-11-05. Negotiate a supported handshake
-   revision before relying on annotations. Mark a tool read-only only when
+   both launch modes. Stdio negotiates the 2025-11-25 handshake revision
+   alongside 2024-11-05. Discovery annotations reflect whether
    every exposed action is read-only in that launch mode. Test malformed
    envelopes separately from tool permission and parameter refusals. Handle
    2026-07-28 discovery and per-request metadata as a separate protocol change.

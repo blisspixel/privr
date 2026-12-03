@@ -255,6 +255,8 @@ and `skills/privr/SKILL.md`).
   and the release requirement.
 - Result objects are self-contained and ordered deterministically, with
   verbosity tiers so a full report fits a small context window.
+- MCP clients that negotiate `2025-11-25` receive tool annotations reflecting
+  the server launch mode.
 - Check reports omit stable machine identifiers and raw probe evidence.
 
 ![Agent MCP session showing structured posture evidence](docs/assets/mcp-agent.svg)

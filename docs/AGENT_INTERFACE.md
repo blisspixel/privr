@@ -89,10 +89,14 @@ Tools available in both launch modes:
 `privr_apply` and `privr_rollback` appear in tool discovery only when the
 server starts with `--allow-apply`. In that launch mode, `privr_history` and
 `privr_clean` can also execute their mutation modes. Without the flag the
-server refuses those modes at call time. The server currently advertises
-protocol revisions `2024-11-05` and `2025-11-25`. Tool discovery includes
-annotations for clients that negotiate `2025-11-25`. The hints reflect the
-launch mode and treat the doctor storage probe conservatively.
+server refuses those modes at call time. Stdio supports `server/discover`
+and per-request metadata for `2026-07-28`. Set
+`io.modelcontextprotocol/protocolVersion` and
+`io.modelcontextprotocol/clientCapabilities` inside `params._meta` on every
+modern request. An empty capabilities object is valid. Legacy clients
+continue to use `initialize` with `2024-11-05` or `2025-11-25`.
+Tool annotations in the two newer revisions reflect the launch mode and
+treat the doctor storage probe conservatively.
 
 Tool validation and permission refusals return `isError: true` with a
 diagnostic in the tool result. Malformed tool-call envelopes and unknown tools

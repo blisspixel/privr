@@ -16,6 +16,9 @@ use crate::model::posture::{FrictionTier, WorkloadPersona};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const ANNOTATED_PROTOCOL_VERSION: &str = "2025-11-25";
+const MODERN_PROTOCOL_VERSION: &str = "2026-07-28";
+const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 const SERVER_NAME: &str = "privr";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -141,8 +144,34 @@ fn handle_message_with_check_context(
     // If there is no id, it is a notification (e.g. notifications/initialized)
     let req_id = id?.clone();
 
+    let meta = &req["params"]["_meta"];
+    let modern = method == "server/discover"
+        || meta.get(VERSION_KEY).is_some()
+        || meta.get(CAPABILITIES_KEY).is_some();
+    if modern {
+        let error = match meta[VERSION_KEY].as_str() {
+            Some(requested) if requested != MODERN_PROTOCOL_VERSION => Some(json!({
+                "code": -32022,
+                "message": "Unsupported protocol version",
+                "data": {"supported": [MODERN_PROTOCOL_VERSION], "requested": requested}
+            })),
+            Some(_) if meta[CAPABILITIES_KEY].is_object() => None,
+            _ => Some(json!({
+                "code": -32602,
+                "message": "Modern requests require a protocol version and client capabilities in params._meta"
+            })),
+        };
+        if let Some(error) = error {
+            return Some(json!({"jsonrpc": "2.0", "id": req_id, "error": error}));
+        }
+    }
+
     let response_result = match method {
-        "initialize" => {
+        "server/discover" => Ok(json!({
+            "supportedVersions": [MODERN_PROTOCOL_VERSION],
+            "capabilities": {"tools": {}}
+        })),
+        "initialize" if !modern => {
             *version = match req
                 .pointer("/params/protocolVersion")
                 .and_then(Value::as_str)
@@ -155,7 +184,7 @@ fn handle_message_with_check_context(
         "ping" => Ok(json!({})),
         "tools/list" => {
             let mut response = handle_tools_list(allow_apply);
-            if *version == ANNOTATED_PROTOCOL_VERSION {
+            if modern || *version == ANNOTATED_PROTOCOL_VERSION {
                 for tool in response["tools"].as_array_mut().expect("tool catalogue") {
                     let read_only = match tool["name"].as_str() {
                         Some("privr_history" | "privr_clean") => !allow_apply,
@@ -178,8 +207,8 @@ fn handle_message_with_check_context(
         "tools/call" => {
             handle_tools_call_with_check_context(req.get("params"), allow_apply, err, check_context)
         }
-        "resources/list" => Ok(json!({ "resources": [] })),
-        "prompts/list" => Ok(json!({ "prompts": [] })),
+        "resources/list" if !modern => Ok(json!({ "resources": [] })),
+        "prompts/list" if !modern => Ok(json!({ "prompts": [] })),
         other => Err((
             -32601,
             format!("The method {other} does not exist / is not implemented"),
@@ -187,11 +216,19 @@ fn handle_message_with_check_context(
     };
 
     match response_result {
-        Ok(result) => Some(json!({
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": result
-        })),
+        Ok(mut result) => {
+            if modern {
+                result["resultType"] = json!("complete");
+                result["_meta"] = json!({
+                    "io.modelcontextprotocol/serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION}
+                });
+                if matches!(method, "server/discover" | "tools/list") {
+                    result["ttlMs"] = json!(0);
+                    result["cacheScope"] = json!("private");
+                }
+            }
+            Some(json!({"jsonrpc": "2.0", "id": req_id, "result": result}))
+        }
         Err((code, message)) => Some(json!({
             "jsonrpc": "2.0",
             "id": req_id,
@@ -2172,6 +2209,62 @@ mod tests {
         assert_eq!(resp["id"], 1);
         assert_eq!(resp["result"]["protocolVersion"], PROTOCOL_VERSION);
         assert_eq!(resp["result"]["serverInfo"]["name"], SERVER_NAME);
+    }
+
+    #[test]
+    fn modern_stdio_dispatches_by_request_without_resetting_legacy_version() {
+        let meta = json!({VERSION_KEY: MODERN_PROTOCOL_VERSION, CAPABILITIES_KEY: {}});
+        let messages = [
+            json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":PROTOCOL_VERSION}}),
+            json!({"jsonrpc":"2.0", "id":2, "method":"server/discover", "params":{"_meta":meta}}),
+            json!({"jsonrpc":"2.0", "id":3, "method":"tools/list", "params":{"_meta":meta}}),
+            json!({"jsonrpc":"2.0", "id":4, "method":"tools/list"}),
+            json!({"jsonrpc":"2.0", "id":5, "method":"tools/call", "params":{"_meta":{
+                VERSION_KEY:"2099-01-01", CAPABILITIES_KEY:{}
+            }, "name":"privr_check"}}),
+            json!({"jsonrpc":"2.0", "id":6, "method":"ping", "params":{"_meta":{
+                VERSION_KEY:MODERN_PROTOCOL_VERSION
+            }}}),
+            json!({"jsonrpc":"2.0", "id":7, "method":"tools/call", "params":{"_meta":meta,
+                "name":"privr_check", "arguments":{"profile":"invalid"}
+            }}),
+        ];
+        let input = messages
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut output = Vec::new();
+        assert_eq!(
+            super::run_stdio(false, input.as_bytes(), &mut output, Vec::new()),
+            0
+        );
+        let output = String::from_utf8(output).unwrap();
+        let replies: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), messages.len());
+        assert_eq!(replies[0]["result"]["protocolVersion"], PROTOCOL_VERSION);
+        assert_eq!(
+            replies[1]["result"]["supportedVersions"],
+            json!([MODERN_PROTOCOL_VERSION])
+        );
+        assert_eq!(replies[1]["result"]["resultType"], "complete");
+        assert_eq!(replies[2]["result"]["cacheScope"], "private");
+        assert_eq!(replies[2]["result"]["ttlMs"], 0);
+        assert!(replies[2]["result"]["tools"][0]["annotations"].is_object());
+        assert!(replies[3]["result"].get("resultType").is_none());
+        assert!(
+            replies[3]["result"]["tools"][0]
+                .get("annotations")
+                .is_none()
+        );
+        assert_eq!(replies[4]["error"]["code"], -32022);
+        assert_eq!(replies[4]["error"]["data"]["requested"], "2099-01-01");
+        assert_eq!(replies[5]["error"]["code"], -32602);
+        assert_eq!(replies[6]["result"]["resultType"], "complete");
+        assert_eq!(replies[6]["result"]["isError"], true);
     }
 
     #[test]

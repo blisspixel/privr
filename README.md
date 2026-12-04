@@ -65,7 +65,7 @@ Reports have human-readable output and versioned JSON for automation.
 
 Cleanup remains experimental. Journals now track per-target totals and explicit
 completion or interruption; Linux signal tests cover partial cleanup. Broader
-native target and cancellation validation remain outstanding. See the known
+native target and cancellation validation remain outstanding. See the
 [known issues](ROADMAP.md#known-issues) before using deletion workflows.
 
 See the [current state and known defects](ROADMAP.md#current-state) and

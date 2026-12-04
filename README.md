@@ -257,6 +257,7 @@ and `skills/privr/SKILL.md`).
   verbosity tiers so a full report fits a small context window.
 - MCP clients that negotiate `2025-11-25` receive tool annotations reflecting
   the server launch mode.
+- MCP tool validation and permission refusals return actionable error results.
 - Check reports omit stable machine identifiers and raw probe evidence.
 
 ![Agent MCP session showing structured posture evidence](docs/assets/mcp-agent.svg)

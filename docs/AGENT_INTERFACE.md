@@ -94,6 +94,10 @@ protocol revisions `2024-11-05` and `2025-11-25`. Tool discovery includes
 annotations for clients that negotiate `2025-11-25`. The hints reflect the
 launch mode and treat the doctor storage probe conservatively.
 
+Tool validation and permission refusals return `isError: true` with a
+diagnostic in the tool result. Malformed tool-call envelopes and unknown tools
+return JSON-RPC errors.
+
 `privr_doctor` checks storage writability by creating and removing a temporary
 probe file under validated storage.
 

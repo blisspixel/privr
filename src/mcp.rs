@@ -545,11 +545,24 @@ fn handle_tools_call_with_check_context(
         .get("name")
         .and_then(Value::as_str)
         .ok_or((-32602, "Missing tool name".to_owned()))?;
-    let arguments = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let arguments = match params.get("arguments") {
+        Some(value) if value.is_object() => value.clone(),
+        Some(_) => return Err((-32602, "Tool arguments must be an object".to_owned())),
+        None => json!({}),
+    };
 
+    match dispatch_tool(name, arguments, allow_apply, check_context) {
+        Err((-32600 | -32602, message)) => tool_error(message),
+        response => response,
+    }
+}
+
+fn dispatch_tool(
+    name: &str,
+    arguments: Value,
+    allow_apply: bool,
+    check_context: Option<&crate::catalog::Context>,
+) -> Result<Value, (i64, String)> {
     match name {
         "privr_status" => {
             let host = crate::platform::discover();
@@ -2837,7 +2850,13 @@ expires = "2029-01-01"
             }
         });
         let res = super::handle_message(&req, false, &mut Vec::new()).expect("response");
-        assert_eq!(res["error"]["code"], -32600);
+        assert_eq!(res["result"]["isError"], true);
+        assert!(
+            res["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("--allow-apply")
+        );
     }
 
     #[test]
@@ -2879,7 +2898,48 @@ expires = "2029-01-01"
             }
         });
         let res = super::handle_message(&req, false, &mut Vec::new()).expect("response");
-        assert_eq!(res["error"]["code"], -32600);
+        assert_eq!(res["result"]["isError"], true);
+        assert!(
+            res["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("--allow-apply")
+        );
+    }
+
+    #[test]
+    fn tool_calls_distinguish_invalid_inputs_from_malformed_requests() {
+        let call = |params| {
+            super::handle_message(
+                &json!({"jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": params}),
+                false,
+                &mut Vec::new(),
+            )
+            .unwrap()
+        };
+        let invalid_profile = call(json!({
+            "name": "privr_check", "arguments": {"profile": "standard"}
+        }));
+        assert_eq!(invalid_profile["id"], 42);
+        assert_eq!(invalid_profile["result"]["isError"], true);
+        assert!(
+            invalid_profile["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("must be baseline, strict, or restrictive")
+        );
+        assert_eq!(
+            call(json!({"name": "privr_explain"}))["result"]["isError"],
+            true
+        );
+        for params in [
+            json!({}),
+            json!({"name": "privr_check", "arguments": []}),
+            json!({"name": "privr_clean", "arguments": null}),
+        ] {
+            assert_eq!(call(params)["error"]["code"], -32602);
+        }
+        assert_eq!(call(json!({"name": "unknown"}))["error"]["code"], -32601);
     }
 
     #[test]

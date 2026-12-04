@@ -12,8 +12,8 @@ security-minded people, anyone running sensitive work or local models on their
 own hardware. It is not a device-management product and does not compete with
 one.
 
-Every command produces stable text and versioned JSON, works offline, and is
-designed to be driven by an agent harness as readily as by a person.
+Normal audits, plans, changes, rollback, and reporting work offline.
+Reports have human-readable output and versioned JSON for automation.
 
 ## Status
 
@@ -58,19 +58,20 @@ designed to be driven by an agent harness as readily as by a person.
   confidence) and the compiled source table. It does not keep raw evidence.
   `explain` is a fresh read and says so. Plan, apply, rollback, recommend,
   simulate, and journal records stay schema 1.
-- **File-based probe replay covers Windows controls** (advertising ID, Copilot shell integration, Recall snapshots, diagnostic data, LLMNR name resolution, WPAD auto-discovery, thumbnail caching, tailored experiences, web search, and delivery optimization) across synthetic observation states. Synthetic observations exercise the compiled probes and evaluator; native captures and full per-control coverage remain release blockers.
+- **Windows fixtures exercise the compiled probes and evaluator.** The
+  [roadmap tracks fixture coverage and native validation](ROADMAP.md#current-state).
 - **Custom policy engine is implemented**: `check`, `plan`, and `apply` accept `--policy <FILE>` supporting schema 1 TOML and JSON formats. Policies extend built-in profiles (`baseline`, `strict`, `restrictive`), allow per-control mode and desired-state overrides, and support ISO-dated exceptions (`[[exceptions]]`). Active exceptions are distinguished from absent risk in posture reports and safely excluded from automated remediation until expiry.
 - **Agent integration (`privr mcp`) is implemented**, providing a stdio Model Context Protocol (MCP) server exposing `privr_check` (with post-update regression comparison), `privr_plan`, `privr_apply`, `privr_recommend`, `privr_simulate`, `privr_explain`, `privr_clean`, `privr_history`, and `privr_doctor` with Agent Plugins v1.0.0 packaging.
 
 Cleanup remains experimental. Journals now track per-target totals and explicit
 completion or interruption; Linux signal tests cover partial cleanup. Broader
-native target and cancellation validation remain outstanding. See the known
-issues below before using deletion workflows.
+native target and cancellation validation remain outstanding. See the
+[known issues](ROADMAP.md#known-issues) before using deletion workflows.
 
 See the [current state and known defects](ROADMAP.md#current-state) and
 [delivery waves](ROADMAP.md#delivery-waves) for release gates and issue sequencing.
 
-![privr check on Windows 11 showing 28 controls](docs/assets/check-windows.svg)
+![Example Windows 11 check output](docs/assets/check-windows.svg)
 ![privr doctor on Windows 11 showing capability facts and storage integrity](docs/assets/doctor-windows.svg)
 
 
@@ -116,8 +117,6 @@ approval is implemented in `apply`. The illustration below shows a proposed
 presentation of those changes and their tradeoffs, not current terminal output.
 
 ![privr plan, showing changes grouped into sections, a tradeoff paired with a mitigation, and confirmation that nothing has been changed](docs/assets/plan-linux.svg)
-
-The image is a presentation mockup, unlike the captured output above it.
 
 Local retention matters too. PowerShell guidance recommends session-only
 command history, keeping recall in the current shell without saving new

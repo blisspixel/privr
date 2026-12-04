@@ -383,8 +383,9 @@ smoke test. Native validation evidence controls promotion to supported status.
    alongside 2024-11-05. Discovery annotations reflect whether
    every exposed action is read-only in that launch mode. Tool parameter
    and permission refusals return `isError` results. Malformed tool-call
-   envelopes and unknown tools retain JSON-RPC errors. Handle
-   2026-07-28 discovery and per-request metadata as a separate protocol change.
+   envelopes and unknown tools retain JSON-RPC errors. Stdio supports
+   2026-07-28 discovery and validates modern version and capabilities on
+   each request while preserving legacy handshake state.
    Verify #88 in a host that renders and returns the consent form after
    decision 8 is amended.
    [Handshake lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle),

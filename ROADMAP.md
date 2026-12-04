@@ -321,7 +321,13 @@ smoke test. Native validation evidence controls promotion to supported status.
   refusal and cancellation in actual supporting hosts. Preserve the operator
   gate and existing consent boundaries for apply, rollback, history purge,
   and TRIM. Confirm the legacy compatibility path during the decision review.
+  Preview totals alone cannot identify the reviewed files. Carry a private
+  candidate snapshot from inspection to execution and test replacement by
+  a different file with the same size, plus new files arriving after review.
+  Keep native paths out of the continuation payload and use short-lived,
+  single-use state scoped to the running stdio process.
   [MCP elicitation specification](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation),
+  [MCP continuation requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr),
   [#88](https://github.com/blisspixel/privr/issues/88).
 - Validate session-only history in fresh PSReadLine hosts and verify persisted
   data before claiming bounded retention. Keep prediction controls separate.

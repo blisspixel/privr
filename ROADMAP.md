@@ -315,7 +315,7 @@ smoke test. Native validation evidence controls promotion to supported status.
   in disposable VMs. Validate the requesting-user boundary when elevation uses
   different credentials. Ship signed and timestamped artifacts with provenance,
   checksums, and an SBOM before distributing elevation support.
-- After the modern MCP transport and a decision 8 amendment, add elicitation
+- With modern MCP transport and the Decision 8 amendment in place, add elicitation
   only for ordinary residue cleanup. Bind approval to the exact reviewed
   preview, reject changed, forged, or replayed confirmation state, and test
   refusal and cancellation in actual supporting hosts. Preserve the operator
@@ -386,8 +386,8 @@ smoke test. Native validation evidence controls promotion to supported status.
    envelopes and unknown tools retain JSON-RPC errors. Stdio supports
    2026-07-28 discovery and validates modern version and capabilities on
    each request while preserving legacy handshake state.
-   Verify #88 in a host that renders and returns the consent form after
-   decision 8 is amended.
+   Verify #88 in a host that renders and returns the consent form under the
+   Decision 8 amendment.
    [Handshake lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle),
    [Tool annotations](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/),
    [Modern protocol versioning](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning).

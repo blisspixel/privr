@@ -148,6 +148,29 @@ Confirmation is structural rather than instructed. The approval token cannot be
 obtained through any tool call and originates from a terminal on the machine
 being changed. A caller therefore cannot approve on the operator's behalf.
 
+The scoped exception in [issue #88](https://github.com/blisspixel/privr/issues/88)
+permits client-mediated confirmation for ordinary residue deletion through
+`privr_clean` under Decision 13. The operator must start the server with
+`--allow-apply`. A modern request declaring form elicitation must receive
+one confirmation form showing the selected targets, counts, bytes,
+irreversible deletion, and open-writer limits. Mutation requires an explicit
+acceptance and a true confirmation field. The server trusts the client to
+show the form and return the person's answer for this operation alone.
+Callers without form support retain the existing explicit `yes: true` path.
+Apply, rollback, history purge, and hardware TRIM retain their existing gates.
+
+Bind the approval to the exact reviewed selection and candidate set.
+Reject forged, expired, or reused continuation state and require fresh
+approval if the candidate set changes. Decline, cancel, and invalid
+confirmation leave the residue and journal untouched. Preserve the same
+cleanup executor and journal requirements after approval. Before shipping,
+verify the confirmation and refusal flow in a supporting client and use
+disposable roots for mutation tests.
+
+[MCP elicitation](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation)
+and [continuation requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
+define the wire contract.
+
 ## 9. Catalogue data is non-executable, by construction
 
 Status: decided.
@@ -279,6 +302,8 @@ scope. Do not require repeated category acknowledgements for ordinary history
 loss, sign-outs, or cache rebuilding. `--preview` always prevents mutation,
 including alongside `--yes`. Agent mutation still requires the enabled mutation
 interface and explicit confirmation.
+Decision 8 defines the scoped exception for client-mediated confirmation of
+ordinary MCP residue cleanup.
 
 `--polite` is an optional reduced scope that retains convenience-sensitive
 categories. It must report what remains. Filters narrow the selected scope.

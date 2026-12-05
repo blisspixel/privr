@@ -293,14 +293,22 @@ smoke test. Native validation evidence controls promotion to supported status.
   [#76](https://github.com/blisspixel/privr/issues/76),
   [#77](https://github.com/blisspixel/privr/issues/77),
   [#78](https://github.com/blisspixel/privr/issues/78).
-- Repeat the Debian playtests against the maintenance candidate with an
-  isolated home and network disabled. Record the exact commit and what was
-  exercised, then close tracker entries whose fixes were verified. Keep native
-  Windows and macOS cancellation and elevated rollback evidence separate.
+- Debian 13 playtest retests are complete for the tracker findings. The
+  v0.1.22 retest covered #74 to #81, #85, and #87 with an unprivileged
+  process, isolated home, and networking disabled. The v0.1.23 release tree
+  was then verified under those conditions in a container for #100 and #101.
+  Native Windows and macOS cancellation, elevated rollback, and populated
+  desktop scenarios still require their own evidence.
   [#82](https://github.com/blisspixel/privr/issues/82),
   [#86](https://github.com/blisspixel/privr/issues/86).
 
 ### Wave 3: Supported Windows read-only release
+
+Next checkpoint: capture redacted Windows Pro evidence for diagnostic-data
+edition coercion. Record the release family, build, edition, policy source,
+configured value, and effective state. Replay it alongside synthetic
+unreadable and conflicting-source cases before extending the matrix to
+Home and managed editions.
 
 - Complete the 0.1.0 gates. Inventory each control against the control standard
   and replay redacted native evidence for applicable, managed, denied,
@@ -333,6 +341,9 @@ smoke test. Native validation evidence controls promotion to supported status.
   a different file with the same size, plus new files arriving after review.
   Keep native paths out of the continuation payload and use short-lived,
   single-use state scoped to the running stdio process.
+  Treat returned continuation state as untrusted. Use it only to look up
+  server-held approval state and consume the entry before execution.
+  Keep approval state ephemeral and reject unknown or expired references.
   [MCP elicitation specification](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation),
   [MCP continuation requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr),
   [#88](https://github.com/blisspixel/privr/issues/88).
@@ -404,10 +415,11 @@ smoke test. Native validation evidence controls promotion to supported status.
    [Handshake lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle),
    [Tool annotations](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/),
    [Modern protocol versioning](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning).
-5. **Tracker closure (#82 and #86).** Record the exact tested tag, Debian
-   version, privilege and session facts, and expected exit or output for every
-   child issue. Run with isolated roots. Keep destructive and elevated cases
-   in disposable environments and label cases that remain unverified.
+5. **Tracker closure (#82 and #86, verified).** The Debian playtest retest
+   and journal parity follow-up are recorded in Wave 2. The earlier #50,
+   #51, #59, and #62 scenarios were outside that retest. Keep destructive
+   and elevated cases in disposable environments and record their separate
+   validation status.
 
 ## Current milestone: researched concept
 

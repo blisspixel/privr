@@ -103,7 +103,9 @@ impl<'a> JournalAccess<'a> {
 pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
     if matches!(
         cli.command,
-        Some(Command::List { .. } | Command::Explain { .. } | Command::Mcp { .. })
+        Some(
+            Command::Version | Command::List { .. } | Command::Explain { .. } | Command::Mcp { .. }
+        )
     ) {
         return dispatch(cli, out, err, JournalAccess::Unused, None);
     }
@@ -488,6 +490,27 @@ fn dispatch(
         all: false,
         compare: None,
     }) {
+        Command::Version => {
+            let version = env!("CARGO_PKG_VERSION");
+            let commit = env!("PRIVR_BUILD_COMMIT");
+            let target = env!("PRIVR_BUILD_TARGET");
+            let rustc = env!("PRIVR_BUILD_RUSTC");
+            let profile = env!("PRIVR_BUILD_PROFILE");
+            let dirty = env!("PRIVR_BUILD_DIRTY");
+            let result = if cli.format == OutputFormat::Json {
+                let report = serde_json::json!({
+                    "version": version, "commit": commit, "dirty": dirty.parse::<bool>().ok(),
+                    "target": target, "rustc": rustc, "profile": profile,
+                });
+                writeln!(out, "{report}")
+            } else {
+                writeln!(
+                    out,
+                    "privr {version}\nCommit: {commit}\nTracked changes: {dirty}\nTarget: {target}\nCompiler: {rustc}\nProfile: {profile}"
+                )
+            };
+            if result.is_err() { 2 } else { 0 }
+        }
         Command::Check {
             profile,
             policy,

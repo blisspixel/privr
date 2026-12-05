@@ -176,6 +176,8 @@ impl DoctorReport {
         );
         let write_label = if self.storage.writable {
             "accessible (writable)"
+        } else if self.storage.root == "unavailable" {
+            &self.storage.status
         } else {
             "unwritable (restricted)"
         };

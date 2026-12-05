@@ -295,7 +295,7 @@ fn check_journal_root(dir: &Path, app_components: usize) -> std::io::Result<()> 
         } else if owner != uid && (user_component || owner != 0) {
             Some((
                 "owner_mismatch",
-                "directory owner is not trusted in this user namespace",
+                "directory is owned by another user",
                 remedy,
             ))
         } else if mode & 0o022 != 0 && !sticky_system {

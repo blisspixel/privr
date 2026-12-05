@@ -700,7 +700,7 @@ fn dispatch_tool(
                         })?
                     };
                 let comparison = crate::report::compare_reports(&prior_report, &report);
-                return tool_success(serde_json::to_string_pretty(&comparison).unwrap_or_default());
+                return audit_tool_result(&comparison);
             }
 
             if !arguments
@@ -713,7 +713,7 @@ fn dispatch_tool(
                     .retain(|r| r.outcome != crate::model::outcome::Outcome::Pass);
             }
 
-            tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
+            audit_tool_result(&report)
         }
         "privr_explain" => {
             let id = arguments
@@ -952,7 +952,7 @@ fn dispatch_tool(
                 "requires_elevation_drift": requires_elevation_drift,
                 "changes": planned
             });
-            tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
+            audit_tool_result(&report)
         }
         "privr_apply" => {
             if !allow_apply {
@@ -1785,6 +1785,10 @@ fn dispatch_tool(
                 return tool_error(reason);
             }
 
+            let root = match crate::journal::transactions_dir() {
+                Ok(root) => root,
+                Err(error) => return tool_error(error.to_string()),
+            };
             let trim_status = if trim && dry_run {
                 Some(crate::platform::check_volume_trim_support())
             } else {
@@ -1829,10 +1833,6 @@ fn dispatch_tool(
                     };
                     return tool_success(serde_json::to_string_pretty(&report).unwrap_or_default());
                 }
-                let root = match crate::journal::transactions_dir() {
-                    Ok(root) => root,
-                    Err(error) => return tool_error(error.to_string()),
-                };
                 match crate::cleanup::execute(mode, &selected, trim, &root) {
                     Ok(report) => {
                         let json = serde_json::to_string_pretty(&report).unwrap_or_default();
@@ -1848,6 +1848,14 @@ fn dispatch_tool(
         }
         unknown => Err((-32601, format!("Unknown tool '{unknown}'"))),
     }
+}
+
+fn audit_tool_result(report: &impl serde::Serialize) -> Result<Value, (i64, String)> {
+    let mut report = serde_json::to_value(report).map_err(|e| (-32603, e.to_string()))?;
+    if let Err(error) = crate::journal::transactions_dir() {
+        report["journal_warning"] = json!(crate::journal::storage_warning(&error));
+    }
+    tool_success(serde_json::to_string_pretty(&report).map_err(|e| (-32603, e.to_string()))?)
 }
 
 fn tool_success(text: String) -> Result<Value, (i64, String)> {

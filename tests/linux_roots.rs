@@ -714,6 +714,10 @@ fn mcp_reads_remain_available_and_journal_consumers_refuse_unsafe_storage() {
         serde_json::json!({"jsonrpc":"2.0", "id":1, "method":"tools/list"}),
         serde_json::json!({"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{"name":"privr_history"}}),
         serde_json::json!({"jsonrpc":"2.0", "id":3, "method":"tools/call", "params":{"name":"privr_apply","arguments":{"yes":true}}}),
+        serde_json::json!({"jsonrpc":"2.0", "id":4, "method":"tools/call", "params":{"name":"privr_clean"}}),
+        serde_json::json!({"jsonrpc":"2.0", "id":5, "method":"tools/call", "params":{"name":"privr_clean","arguments":{"dry_run":true}}}),
+        serde_json::json!({"jsonrpc":"2.0", "id":6, "method":"tools/call", "params":{"name":"privr_check"}}),
+        serde_json::json!({"jsonrpc":"2.0", "id":7, "method":"tools/call", "params":{"name":"privr_plan"}}),
     ]
     .into_iter()
     .map(|request| format!("{request}\n"))
@@ -731,13 +735,29 @@ fn mcp_reads_remain_available_and_journal_consumers_refuse_unsafe_storage() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert!(response[0]["result"]["tools"].is_array());
-    assert_eq!(response.len(), 3);
-    for response in &response[1..] {
+    assert_eq!(response.len(), 7);
+    for response in &response[1..5] {
         assert_eq!(response["result"]["isError"], true);
         let message = response["result"]["content"][0]["text"].as_str().unwrap();
         assert!(message.contains("group-writable"));
         assert!(!message.contains(&home.display().to_string()));
     }
+    for response in &response[5..] {
+        assert_eq!(response["result"]["isError"], false);
+        let payload = response["result"]["content"][0]["text"].as_str().unwrap();
+        let report: serde_json::Value = serde_json::from_str(payload).unwrap();
+        let warning = &report["journal_warning"];
+        assert_eq!(warning["code"], "unsafe_permissions");
+        assert_eq!(warning["condition"], "directory is group-writable");
+        assert!(!warning.to_string().contains(&home.display().to_string()));
+    }
+    fixture
+        .command(None, true)
+        .arg("doctor")
+        .assert()
+        .code(3)
+        .stdout(predicate::str::contains("Directory Access"))
+        .stdout(predicate::str::contains("directory is group-writable"));
     assert!(!home.join(".local").exists());
 }
 

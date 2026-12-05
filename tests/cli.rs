@@ -48,6 +48,35 @@ fn help_exposes_the_canonical_workflow() {
 }
 
 #[test]
+fn version_reports_build_identity_and_preserves_the_version_flag() {
+    let fixture = DoctorStorage::new();
+    let output = fixture
+        .command()
+        .args(["version", "--format", "json", "--strict-journal"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(report["commit"], env!("PRIVR_BUILD_COMMIT"));
+    assert_eq!(
+        report["dirty"],
+        serde_json::json!(env!("PRIVR_BUILD_DIRTY").parse::<bool>().ok())
+    );
+    assert_eq!(report["target"], env!("PRIVR_BUILD_TARGET"));
+    assert_eq!(report["rustc"], env!("PRIVR_BUILD_RUSTC"));
+    assert_eq!(report["profile"], env!("PRIVR_BUILD_PROFILE"));
+    fixture
+        .command()
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(format!("privr {}\n", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
 fn check_emits_a_versioned_json_report() {
     let mut command = Command::cargo_bin("privr").expect("binary");
     command

@@ -50,6 +50,8 @@ pub use crate::model::profile::Profile;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Show package version and build identity.
+    Version,
     /// Check the current machine without changing it.
     #[command(
         alias = "status",

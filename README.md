@@ -45,7 +45,8 @@ Reports have human-readable output and versioned JSON for automation.
   yes, so a stopped daemon with those defaults stays unknown.
 - **Check completeness follows the selected scope**. Zero evaluated controls are incomplete (exit 3), even when every result is not applicable or not selected. CLI and MCP selectors share the compiled report builder; hiding passing rows does not change summary counts. Plans expose unresolved control IDs in text and JSON. See [report semantics](docs/RESULTS.md#completeness).
 - **Read-only audits continue when journal storage is unavailable**. The CLI
-  warns, and journal-dependent commands refuse. Use `--strict-journal` to
+  and MCP `check` and `plan` warn, and journal-dependent commands refuse.
+  Use `--strict-journal` to
   require valid storage during an audit. See [exit codes](docs/CLI.md#exit-codes).
 - **First-run output keeps uncertainty visible**. The headline leads with
   unknown, unchecked, and error counts, then how many evaluated controls pass.

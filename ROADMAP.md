@@ -50,6 +50,13 @@ milestone and its results should not be trusted.
 
 ### Known issues
 
+- [x] MCP check and plan omitted journal warnings, and cleanup preview
+  accepted unsafe journal storage (issue 100). Audit results now include
+  the redacted warning and cleanup preview requires validated storage.
+- [x] Doctor called unsafe journal storage unwritable (issue 101). Its text
+  now shows the storage condition, and owner mismatch names the ownership
+  difference without inferring a namespace problem.
+
 These are defects in code already on `main`, not future work. Each must be
 fixed, or the affected path disabled, before the milestone it belongs to can
 exit.

@@ -102,6 +102,10 @@ Tool validation and permission refusals return `isError: true` with a
 diagnostic in the tool result. Malformed tool-call envelopes and unknown tools
 return JSON-RPC errors.
 
+`privr_check` and `privr_plan` include a redacted `journal_warning` when
+storage validation fails. `privr_clean` requires validated journal storage
+for both preview and execution.
+
 `privr_doctor` checks storage writability by creating and removing a temporary
 probe file under validated storage.
 

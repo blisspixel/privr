@@ -18,9 +18,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         include:
-          # Preserve the required check name while pinning the Ubuntu image.
+          # Preserve required check names while pinning the runner images.
           - os: ubuntu-latest
             runner: ubuntu-26.04
+          - os: macos-latest
+            runner: macos-15
     runs-on: ${{ matrix.runner || matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,9 +41,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         include:
-          # Preserve the required check name while pinning the Ubuntu image.
+          # Preserve required check names while pinning the runner images.
           - os: ubuntu-latest
             runner: ubuntu-26.04
+          - os: macos-latest
+            runner: macos-15
     runs-on: ${{ matrix.runner || matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

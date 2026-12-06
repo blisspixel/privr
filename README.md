@@ -158,6 +158,11 @@ cited, version-aware, and honest about what it does not know.
 
 ## Install
 
+Use `privr version --format json` for the commit, compiler, target, and
+build profile. The dirty field describes tracked changes at build time.
+Git identity is unavailable when building from an unpacked source archive.
+The short `privr --version` output is also available.
+
 Building from source is currently the only path. Rust 1.100 or later. If Cargo
 says a newer compiler is required, run `rustup update stable`.
 

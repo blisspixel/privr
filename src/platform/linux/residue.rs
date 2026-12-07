@@ -96,9 +96,32 @@ fn powershell_history_paths() -> Vec<PathBuf> {
     v
 }
 
+fn is_real_dir_no_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.is_dir() && !m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn has_symlink_ancestor_under(base: &Path, target: &Path) -> bool {
+    let Ok(rel) = target.strip_prefix(base) else {
+        return false;
+    };
+    let mut cur = base.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        match fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
 fn chromium_profile_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
     let mut v = Vec::new();
-    if !user_data_dir.is_dir() {
+    if !is_real_dir_no_symlink(user_data_dir) {
         return v;
     }
 
@@ -110,7 +133,7 @@ fn chromium_profile_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
     ];
     for name in &top_caches {
         let p = user_data_dir.join(name);
-        if p.is_dir() {
+        if is_real_dir_no_symlink(&p) {
             v.push(p);
         }
     }
@@ -118,21 +141,15 @@ fn chromium_profile_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
     if let Ok(entries) = fs::read_dir(user_data_dir) {
         for entry in entries.flatten() {
             let entry_path = entry.path();
-            if entry_path.is_dir() {
+            if is_real_dir_no_symlink(&entry_path) {
                 let file_name = entry.file_name();
                 let name = file_name.to_string_lossy();
                 if name == "Default" || name.starts_with("Profile ") || name == "Guest Profile" {
-                    let cache = entry_path.join("Cache");
-                    if cache.is_dir() {
-                        v.push(cache);
-                    }
-                    let code_cache = entry_path.join("Code Cache");
-                    if code_cache.is_dir() {
-                        v.push(code_cache);
-                    }
-                    let gpu_cache = entry_path.join("GPUCache");
-                    if gpu_cache.is_dir() {
-                        v.push(gpu_cache);
+                    for sub in ["Cache", "Code Cache", "GPUCache"] {
+                        let candidate = entry_path.join(sub);
+                        if is_real_dir_no_symlink(&candidate) {
+                            v.push(candidate);
+                        }
                     }
                 }
             }
@@ -145,9 +162,8 @@ fn chrome_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(cache) = xdg_cache_home() {
         let chrome_dir = cache.join("google-chrome");
-        if chrome_dir.is_dir() {
+        if !has_symlink_ancestor_under(&cache, &chrome_dir) {
             v.extend(chromium_profile_cache_paths(&chrome_dir));
-            v.push(chrome_dir);
         }
     }
     v
@@ -157,9 +173,8 @@ fn chromium_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(cache) = xdg_cache_home() {
         let chrom_dir = cache.join("chromium");
-        if chrom_dir.is_dir() {
+        if !has_symlink_ancestor_under(&cache, &chrom_dir) {
             v.extend(chromium_profile_cache_paths(&chrom_dir));
-            v.push(chrom_dir);
         }
     }
     v
@@ -169,9 +184,8 @@ fn brave_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(cache) = xdg_cache_home() {
         let brave_dir = cache.join("BraveSoftware").join("Brave-Browser");
-        if brave_dir.is_dir() {
+        if !has_symlink_ancestor_under(&cache, &brave_dir) {
             v.extend(chromium_profile_cache_paths(&brave_dir));
-            v.push(brave_dir);
         }
     }
     v
@@ -181,9 +195,8 @@ fn edge_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(cache) = xdg_cache_home() {
         let edge_dir = cache.join("microsoft-edge");
-        if edge_dir.is_dir() {
+        if !has_symlink_ancestor_under(&cache, &edge_dir) {
             v.extend(chromium_profile_cache_paths(&edge_dir));
-            v.push(edge_dir);
         }
     }
     v
@@ -193,11 +206,17 @@ fn firefox_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(cache) = xdg_cache_home() {
         let ff_dir = cache.join("mozilla").join("firefox");
-        if let Ok(entries) = fs::read_dir(&ff_dir) {
+        if !has_symlink_ancestor_under(&cache, &ff_dir)
+            && is_real_dir_no_symlink(&ff_dir)
+            && let Ok(entries) = fs::read_dir(&ff_dir)
+        {
             for entry in entries.flatten() {
-                let cache2 = entry.path().join("cache2");
-                if cache2.is_dir() {
-                    v.push(cache2);
+                let profile_dir = entry.path();
+                if is_real_dir_no_symlink(&profile_dir) {
+                    let cache2 = profile_dir.join("cache2");
+                    if is_real_dir_no_symlink(&cache2) {
+                        v.push(cache2);
+                    }
                 }
             }
         }
@@ -209,7 +228,7 @@ fn claude_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(home) = home_dir() {
         let claude_home = home.join(".claude");
-        if claude_home.is_dir() {
+        if is_real_dir_no_symlink(&claude_home) {
             v.push(claude_home.join("cache"));
             v.push(claude_home.join("paste-cache"));
             v.push(claude_home.join("shell-snapshots"));
@@ -217,7 +236,7 @@ fn claude_cache_paths() -> Vec<PathBuf> {
     }
     if let Some(cfg) = xdg_config_home() {
         let claude_cfg = cfg.join("Claude");
-        if claude_cfg.is_dir() {
+        if is_real_dir_no_symlink(&claude_cfg) {
             v.push(claude_cfg.join("Cache"));
             v.push(claude_cfg.join("Code Cache"));
             v.push(claude_cfg.join("GPUCache"));
@@ -227,10 +246,30 @@ fn claude_cache_paths() -> Vec<PathBuf> {
 }
 
 fn is_in_disposable_codex_dir(path: &Path) -> bool {
-    path.components().any(|c| {
+    let mut saw_codex = false;
+    let mut after_codex_match = false;
+    let mut any_match = false;
+    for c in path.components() {
         let s = c.as_os_str().to_string_lossy();
-        s == ".tmp" || s == "cache" || s == "ambient-suggestions" || s == "logs"
-    })
+        if s == ".codex" {
+            saw_codex = true;
+            after_codex_match = false;
+            continue;
+        }
+        let is_disposable =
+            s == ".tmp" || s == "cache" || s == "ambient-suggestions" || s == "logs";
+        if is_disposable {
+            any_match = true;
+            if saw_codex {
+                after_codex_match = true;
+            }
+        }
+    }
+    if saw_codex {
+        after_codex_match
+    } else {
+        any_match
+    }
 }
 
 fn codex_recurse_filter(path: &Path) -> bool {
@@ -258,7 +297,7 @@ fn codex_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(home) = home_dir() {
         let codex_home = home.join(".codex");
-        if codex_home.is_dir() {
+        if is_real_dir_no_symlink(&codex_home) {
             v.push(codex_home);
         }
     }
@@ -269,7 +308,7 @@ fn vscode_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(cfg) = xdg_config_home() {
         let code_dir = cfg.join("Code");
-        if code_dir.is_dir() {
+        if is_real_dir_no_symlink(&code_dir) {
             v.push(code_dir.join("Cache"));
             v.push(code_dir.join("CachedData"));
             v.push(code_dir.join("CachedExtensionVSIXs"));
@@ -284,7 +323,7 @@ fn discord_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(cfg) = xdg_config_home() {
         let discord_dir = cfg.join("discord");
-        if discord_dir.is_dir() {
+        if is_real_dir_no_symlink(&discord_dir) {
             v.push(discord_dir.join("Cache"));
             v.push(discord_dir.join("Code Cache"));
             v.push(discord_dir.join("GPUCache"));
@@ -480,6 +519,17 @@ fn scan_path(
     path: &Path,
     filter: Option<fn(&Path, &str) -> bool>,
     recurse_filter: Option<fn(&Path) -> bool>,
+    is_root_dir: bool,
+    max_depth: usize,
+) -> (usize, u64) {
+    scan_path_under(path, path, filter, recurse_filter, is_root_dir, max_depth)
+}
+
+fn scan_path_under(
+    target_root: &Path,
+    path: &Path,
+    filter: Option<fn(&Path, &str) -> bool>,
+    recurse_filter: Option<fn(&Path) -> bool>,
     _is_root_dir: bool,
     max_depth: usize,
 ) -> (usize, u64) {
@@ -499,8 +549,9 @@ fn scan_path(
     if meta.is_file() {
         if let Some(f) = filter {
             let parent = path.parent().unwrap_or(path);
+            let rel_parent = parent.strip_prefix(target_root).unwrap_or(Path::new(""));
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !f(parent, name) {
+            if !f(rel_parent, name) {
                 return (0, 0);
             }
         }
@@ -516,6 +567,7 @@ fn scan_path(
             Err(_) => return (0, 0),
         };
 
+        let rel_dir = path.strip_prefix(target_root).unwrap_or(Path::new(""));
         for entry in entries.flatten() {
             let entry_path = entry.path();
             let entry_meta = match fs::symlink_metadata(&entry_path) {
@@ -531,20 +583,27 @@ fn scan_path(
                 if let Some(f) = filter {
                     let name = entry.file_name();
                     let name_str = name.to_str().unwrap_or("");
-                    if !f(path, name_str) {
+                    if !f(rel_dir, name_str) {
                         continue;
                     }
                 }
                 count += 1;
                 bytes += entry_meta.len();
             } else if entry_meta.is_dir() {
+                let rel_entry = entry_path.strip_prefix(target_root).unwrap_or(&entry_path);
                 let allow_recurse = match recurse_filter {
-                    Some(rf) => rf(&entry_path),
+                    Some(rf) => rf(rel_entry),
                     None => filter.is_none(),
                 };
                 if allow_recurse {
-                    let (sub_count, sub_bytes) =
-                        scan_path(&entry_path, filter, recurse_filter, false, max_depth - 1);
+                    let (sub_count, sub_bytes) = scan_path_under(
+                        target_root,
+                        &entry_path,
+                        filter,
+                        recurse_filter,
+                        false,
+                        max_depth - 1,
+                    );
                     count += sub_count;
                     bytes += sub_bytes;
                 }
@@ -558,6 +617,26 @@ fn scan_path(
 }
 
 fn purge_path(
+    path: &Path,
+    filter: Option<fn(&Path, &str) -> bool>,
+    recurse_filter: Option<fn(&Path) -> bool>,
+    is_target_root: bool,
+    max_depth: usize,
+    cancellation: &crate::platform::cancellation::Cancellation,
+) -> (usize, u64, usize, usize) {
+    purge_path_under(
+        path,
+        path,
+        filter,
+        recurse_filter,
+        is_target_root,
+        max_depth,
+        cancellation,
+    )
+}
+
+fn purge_path_under(
+    target_root: &Path,
     path: &Path,
     filter: Option<fn(&Path, &str) -> bool>,
     recurse_filter: Option<fn(&Path) -> bool>,
@@ -586,8 +665,9 @@ fn purge_path(
     if meta.is_file() {
         if let Some(f) = filter {
             let parent = path.parent().unwrap_or(path);
+            let rel_parent = parent.strip_prefix(target_root).unwrap_or(Path::new(""));
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !f(parent, name) {
+            if !f(rel_parent, name) {
                 return (0, 0, 0, 0);
             }
         }
@@ -611,6 +691,7 @@ fn purge_path(
             Err(_) => return (0, 0, 1, 0),
         };
 
+        let rel_dir = path.strip_prefix(target_root).unwrap_or(Path::new(""));
         for entry in entries {
             if cancellation.requested() {
                 break;
@@ -647,7 +728,7 @@ fn purge_path(
                 if let Some(f) = filter {
                     let name = entry.file_name();
                     let name_str = name.to_str().unwrap_or("");
-                    if !f(path, name_str) {
+                    if !f(rel_dir, name_str) {
                         continue;
                     }
                 }
@@ -665,12 +746,14 @@ fn purge_path(
                     }
                 }
             } else if entry_meta.is_dir() {
+                let rel_entry = entry_path.strip_prefix(target_root).unwrap_or(&entry_path);
                 let allow_recurse = match recurse_filter {
-                    Some(rf) => rf(&entry_path),
+                    Some(rf) => rf(rel_entry),
                     None => filter.is_none(),
                 };
                 if allow_recurse {
-                    let (sub_rem, sub_bytes, sub_ret, sub_den) = purge_path(
+                    let (sub_rem, sub_bytes, sub_ret, sub_den) = purge_path_under(
+                        target_root,
                         &entry_path,
                         filter,
                         recurse_filter,

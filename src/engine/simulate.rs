@@ -130,11 +130,7 @@ pub fn simulate_with_policy(
     for control in controls {
         let mut spec_clone = control.spec.clone();
         let override_opt = policy.controls.get(&control.spec.id);
-        if let Some(ov) = override_opt
-            && let Some(desired_val) = &ov.desired
-        {
-            spec_clone.desired = crate::engine::evaluate::SemanticState::new(desired_val);
-        }
+        crate::policy::apply_desired_override(&mut spec_clone, override_opt);
         let resolution = control.observe(context);
         let is_explicitly_targeted = !control_filter.is_empty()
             && control_filter

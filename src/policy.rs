@@ -796,9 +796,10 @@ expires = "2028-06-30" # expiration date
     fn custom_desired_override_downgrades_automatic_remediation_to_audit_only() {
         let mut spec = crate::catalog::all()
             .into_iter()
-            .find(|c| c.spec.remediation == crate::model::outcome::Remediation::Automatic)
-            .expect("at least one automatic control")
+            .next()
+            .expect("at least one control")
             .spec;
+        spec.remediation = crate::model::outcome::Remediation::Automatic;
         let original_desired = spec.desired.0.clone();
 
         // Same desired keeps Automatic.

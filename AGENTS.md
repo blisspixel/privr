@@ -6,20 +6,7 @@ apply and reverse changes in reviewed steps. The product is the gap between a
 configured value and the value in effect, so a wrong `pass` is the worst
 possible bug.
 
-## Sources of truth
-
-- Product intent: `README.md` and `docs/PRODUCT.md`.
-- Binding decisions: `docs/DECISIONS.md`. It overrides older statements in
-  other documents until they are updated.
-- Planned work and milestone order: `ROADMAP.md`. Planned is not shipped.
-- Current status and known defects: the Current state section of `ROADMAP.md`.
-  It is the only place that states control counts and maturity; other
-  documents link to it.
-- Implemented behavior: `src/` and `tests/`. Code and tests outrank prose.
-- Contribution workflow and control proposals: `CONTRIBUTING.md` and
-  `docs/CONTROL_STANDARD.md`.
-
-## Where code belongs
+## Layout and seams
 
 - `src/model/`: shared host, evidence, applicability, and outcome types, shaped
   for all three platforms. Extend these types rather than adding parallel ones.
@@ -37,87 +24,52 @@ possible bug.
   (`docs/ARCHITECTURE.md`). The codebase is synchronous: no async runtime.
 - `unsafe_code` is forbidden crate-wide. Use the safe platform crates already
   in `Cargo.toml` before adding a dependency.
+- Sources of truth: `README.md`, `docs/PRODUCT.md`, `docs/DECISIONS.md`
+  (overrides older prose until updated), `ROADMAP.md` (Current state is the
+  single place for control counts and maturity), `CONTRIBUTING.md`,
+  `docs/CONTROL_STANDARD.md`. Implemented `src/` and `tests/` outrank prose.
+- Agent scratch directory: `.agents/` (gitignored; never store secrets there).
 
-## Professional standard
-
-- Treat this as a production-quality privacy and security tool.
-- Write concise, precise, technically defensible prose.
-- No attribution of any kind to an assistant, model, vendor, or tool (for
-  example Claude, Codex, Copilot, or ChatGPT). This covers source, comments,
-  documentation, generated artifacts, commit messages, PR and issue text,
-  release notes, and `Co-Authored-By`, `Generated with`, or similar trailers
-  and footers. Commit as the git identity already configured for the
-  repository and never change it. Preserve required third-party legal notices.
-- Do not use emojis.
-- Do not use em dashes or en dashes. Use commas, parentheses, colons, or
-  ordinary hyphens.
-- Avoid hype, fear-based language, profanity, and unsupported privacy claims.
-- Never promise anonymity, zero telemetry, or complete privacy when a platform
-  does not provide that guarantee.
-
-## Privacy requirements
-
-- `privr` must collect no product telemetry.
-- Normal check, plan, apply, rollback, and reporting workflows must work without
-  network access.
-- Reports and transaction journals must minimize and redact local identifiers,
-  usernames, account IDs, paths, command lines, recovery material, and secrets.
-- Do not put secrets or sensitive values in process arguments.
-- Distinguish optional vendor sharing, required connected services, deliberate
-  cloud synchronization, and local-only diagnostics.
-- Unknown, unreadable, manual, and unsupported states must never be reported as
-  compliant.
-
-## Safety requirements
-
-- Keep checks read-only unless the command explicitly applies or rolls back a
-  reviewed control.
-- Use typed, allowlisted platform operations. Do not permit arbitrary shell
-  commands in profiles or catalogue data.
-- Show a deterministic plan before mutation.
-- Capture only affected prior values in a fixed, permission-restricted journal.
-  Journal before writing; a failed journal write stops the apply.
-- Verify every change by re-reading the authoritative effective state.
-- Roll back only when current state still equals the recorded postimage.
-- Stop on failed verification and report partial state honestly.
-- Do not clear audit logs, delete cloud data, disable updates, remove disk
-  encryption, unlink accounts, or weaken security controls as ordinary privacy
-  remediation.
-- Require separate acknowledgement for security, destructive, or major
-  functionality tradeoffs.
-- Do not override Group Policy, MDM, configuration profiles, or another
-  authoritative manager.
-- Follow the roadmap's milestone order. Mutation belongs to 0.2.0 and depends on
-  its listed prerequisites; do not ship a partial mutation path ahead of them.
-
-## Control research
-
-- Prefer current primary vendor or upstream documentation.
-- Every control needs a stable semantic ID, supported-version constraints,
-  edition or desktop constraints, scope, source, risk, read method, apply method,
-  verification method, rollback behavior, and fixtures.
-- Do not add a control solely because it appears in a tweak list, script, forum,
-  or undocumented preference database.
-- Keep brittle or private platform settings audit-only or exclude them.
-
-## Verification
-
-Work on a topic branch. `main` is protected and receives changes only through a
-pull request (`CONTRIBUTING.md`).
+<!-- agent-baseline v1. Shared across repositories. Edit the canonical copy, not this block. -->
+## Working agreements
 
 ### Start tidy, stop tidy
+Work here may come from several agent tools, and sessions can end partway through a task.
+- **Check first.** Before new work, run `git fetch --prune`, then check `git worktree list`, local and remote branches, and open PRs. Finish, merge or park leftover work instead of starting a parallel attempt. Squash merges hide merged work from ancestry, so check PR state, not only `git branch --merged`.
+- **Checkpoint and hand off.** Commit and push at meaningful checkpoints. Before stopping, leave a short handoff note in the PR or commit message saying what is done and what is next.
+- **Keep the tree clean.** Fixtures, scratch scripts, logs and generated output go only in the designated test or temp locations or this repository's gitignored agent scratch directory. Remove scratch artifacts before finishing.
+- **Leave no orphans.** Merge promptly, delete merged branches, and close finished PRs and issues. Remove a worktree or branch only once its work is merged or pushed, never with `--force`. Run `git worktree prune` for entries whose directories are gone.
+- **Goal state.** One `main` with CI passing. Never leave `main` red or work stranded on a side branch.
+- **Ask when unclear.** If it is unclear whether leftover work should be finished, kept or removed, stop and ask instead of guessing.
 
-Work in this repository may come from several agent tools, and sessions can end partway through a task.
+### Evidence over assertion
+- Done means the repository's own checks pass on the exact revision and the evidence matches the claim: a test, a smoke run, a measurement. Say which commands ran and what they showed.
+- The author of a change never certifies its own work. Tests you wrote or changed are judged by CI or an independent reviewer, not by your summary.
+- Never weaken, skip or delete a check, test or lint rule to get green. Fix the root cause, or stop and report.
 
-- **Check first.** Before starting new work, run `git fetch --prune` and check `git worktree list`, local and remote branches, and open PRs. Finish, merge, or park leftover work instead of starting a parallel attempt. Squash merges hide merged work from ancestry, so check PR state, not only `git branch --merged`.
-- **Checkpoint and hand off.** Commit and push at meaningful checkpoints. Before stopping, leave a short handoff note (in the PR or commit message) saying what is done and what is next.
-- **Keep the tree clean.** Test fixtures, scratch scripts, logs, and generated output go only in the designated test or temp locations or the gitignored `.agents/` directory. Never leave throwaway test files elsewhere in the tree, and remove scratch artifacts before finishing.
-- **Keep branches short-lived.** Merge promptly and delete branches after merge. Keep GitHub current: push finished work, update or close PRs, and close finished issues.
-- **Goal state.** One `main` with CI passing. Never leave `main` red or work stranded on side branches.
-- **Remove only with evidence.** Remove a worktree or branch only once its work is merged, contained in `main`, or pushed to the remote. Never use `--force` to remove one; report anything uncertain instead of deleting it. Run `git worktree prune` for entries whose directories are gone.
-- **Ask when unclear.** If it is unclear whether leftover work should be finished, kept, or removed, or what the intended state is, stop and ask instead of guessing.
+### Stay current
+- Use the latest stable release of dependencies, toolchains, actions and base images. Pins and lockfiles exist for reproducibility and are bumped by automation; they are never a reason to stay on an old version.
+- Never downgrade or pin back to make CI pass. A hold needs a reason, a linked upstream issue and an expiry date, and is tracked as debt.
+- Fix security advisories by updating.
 
-Before calling work done, run:
+### Privacy, spend and CI
+- Privacy first: no telemetry, analytics or phone-home code. Network calls only for the product's stated purpose.
+- No paid service calls, cloud resources or new spend without the owner's explicit approval. Add a dependency only with a stated need.
+- Private repositories run CI only on the self-hosted runners, with no hosted fallback. Public repositories never use self-hosted runners.
+- Never cancel CI runs, and never set `cancel-in-progress: true`.
+
+### Writing and attribution
+- No AI or tool attribution anywhere: no `Co-authored-by` trailer naming a tool, model or bot, no "Generated with" lines, and no tool names as credit in commits, PRs, issues, release notes, comments or docs.
+- No em dashes, en dashes or emoji in anything written to the repository or forge.
+- Instruction files name no individuals. Say "the owner" or "the maintainer".
+<!-- end agent-baseline v1 -->
+
+## Verify
+
+Work on a topic branch; `main` is protected and receives changes only through a
+pull request (`CONTRIBUTING.md`). Toolchain: pinned in `rust-toolchain.toml`
+(do not restate the version here). CI lints with the latest stable toolchain
+across Windows, macOS, and Linux and remains the authority.
 
 ```bash
 cargo fmt --all -- --check
@@ -130,36 +82,39 @@ cargo llvm-cov --locked --workspace --all-features --fail-under-lines 80
 cargo deny check
 ```
 
-Platform code is compiled out on other hosts, so the cross-target Clippy runs
-(`rustup target add` if missing) are the only local check of it. `rust-toolchain.toml`
-pins the local toolchain to 1.100.1, which is the supported Rust version.
-CI lints with the latest stable toolchain, and new Clippy lints arrive with
-each release, so run `rustup update stable` first when that pin moves. CI runs
-these jobs on Windows, macOS, and Linux and remains the authority.
+- Add tests for new behavior, failure paths, rollback paths, and a false-pass
+  guard for every state that must never be reported as compliant.
+- Coverage (80 percent lines floor; decision 23 records the intended
+  replacement) is a floor, not proof of correctness.
+- Tests must not depend on or modify the host machine; use recorded evidence
+  through the probe context (`docs/TESTING.md`).
+- For behavior changes, smoke the real binary (`cargo run -- check`, `list`,
+  `explain <id>`) and inspect output.
 
-- Never make a check pass by weakening it: no new `allow` attributes, ignored
-  tests, lowered thresholds, or loosened `deny.toml` without a stated reason.
-- Add tests for new behavior, failure paths, and rollback paths.
-- Add a false-pass guard for every state that must never be reported as
-  compliant. Coverage is a floor, never evidence that a control is correct: a
-  line returning a pass where it should return unknown is fully covered and
-  wrong. The current gate is 80 percent lines; decision 23 records the intended
-  replacement.
-- Tests must not depend on or modify the machine they run on. Use recorded
-  evidence through the probe context; live mutation is proven in disposable VMs
-  (`docs/TESTING.md`).
-- For behavior changes, smoke the real binary (`cargo run -- check`,
-  `list`, `explain <id>`) and read the output.
-- Preserve stable command, control ID, profile, report, and journal schemas.
+## Repository gates
 
-## Documentation and project state
-
-- Keep README content concise and link to detailed documents.
-- Update the roadmap Current state, its known issues, and the README status
-  summary in the same change that makes them true. Mark concept, planned, experimental, and supported
-  behavior clearly.
-- Explain privacy benefits together with security and functionality tradeoffs.
-- Use examples that contain no real user, machine, tenant, or account data.
-- Put temporary agent state (scratch notes, indexes, plans) in the gitignored
-  `.agents/` directory. Promote anything durable into tracked docs or tests.
-  Never store secrets there.
+- **Privacy and redaction:** Normal check, plan, apply, rollback, and reporting
+  workflows must work offline. Redact local identifiers, usernames, account
+  IDs, paths, command lines, recovery material, and secrets from reports and
+  journals; never pass secrets in process arguments. Distinguish optional
+  vendor sharing, required connected services, deliberate cloud sync, and
+  local-only diagnostics. Never report unknown, unreadable, manual, or
+  unsupported states as compliant. Never promise anonymity or zero telemetry
+  when a platform does not provide that guarantee.
+- **Safety and mutation:** Keep checks read-only unless explicitly applying or
+  rolling back a reviewed control. Use typed, allowlisted platform operations
+  (no arbitrary shell commands). Show a deterministic plan before mutation,
+  journal prior values before writing (failed journal stops apply), verify
+  effective state after writing, and roll back only when current state matches
+  the recorded postimage. Never clear audit logs, delete cloud data, disable
+  updates, remove disk encryption, unlink accounts, or override Group Policy,
+  MDM, or configuration profiles. Require separate acknowledgement for
+  security, destructive, or major functionality tradeoffs.
+- **Control research:** Prefer primary vendor documentation. Every control
+  needs a stable semantic ID, version/edition/desktop constraints, scope,
+  source, risk, read/apply/verify/rollback methods, and fixtures. Keep brittle
+  or private settings audit-only or excluded.
+- **Documentation and schemas:** Preserve stable command, control ID, profile,
+  report, and journal schemas. Keep `README.md` concise, update `ROADMAP.md`
+  Current state and README status in the same change, use synthetic examples
+  only, and avoid hype or unsupported claims.

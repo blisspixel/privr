@@ -78,7 +78,7 @@ pub fn civil_from_seconds(total_secs: u64) -> (i64, u8, u8, u8, u8, u8) {
     let z = (total_secs / 86400) as i64 + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
     let doe = (z - era * 146097) as u32;
-    let yoe = (doe - doe / 1024 + doe / 1460 - doe / 36524) / 365;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
     let y = yoe as i64 + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
@@ -140,6 +140,8 @@ pub fn parse_timestamp_order(ts: &str) -> (u64, u32) {
             && let Ok(y) = parts[0].parse::<i64>()
             && let Ok(m) = parts[1].parse::<u8>()
             && let Ok(d) = parts[2].parse::<u8>()
+            && (1..=12).contains(&m)
+            && (1..=31).contains(&d)
         {
             let clean_rest = rest.trim_end_matches('Z');
             let (time_str, subsec_str) = clean_rest.split_once('.').unwrap_or((clean_rest, "0"));
@@ -148,6 +150,9 @@ pub fn parse_timestamp_order(ts: &str) -> (u64, u32) {
                 && let Ok(h) = time_parts[0].parse::<u8>()
                 && let Ok(min) = time_parts[1].parse::<u8>()
                 && let Ok(s) = time_parts[2].parse::<u8>()
+                && h < 24
+                && min < 60
+                && s <= 60
             {
                 let secs = seconds_from_civil(y, m, d, h, min, s);
                 let subsec_millis: u32 = subsec_str
@@ -429,11 +434,7 @@ impl Report {
                     Mode::Ignore
                 };
 
-                if let Some(ov) = override_opt
-                    && let Some(desired_val) = &ov.desired
-                {
-                    control.spec.desired = crate::engine::evaluate::SemanticState::new(desired_val);
-                }
+                crate::policy::apply_desired_override(&mut control.spec, override_opt);
 
                 let resolution = if mode == Mode::Ignore
                     || control.spec.applicability.resolve(host).applies != Applies::Yes
@@ -3152,5 +3153,47 @@ mod tests {
         let (secs_b, _) = parse_timestamp_order("2026-11-03T14:10:27.096Z");
         assert_eq!(secs_a, 1793715027);
         assert_eq!(secs_b, 1793715027);
+    }
+
+    #[test]
+    fn civil_calendar_roundtrips_every_day_including_late_february() {
+        fn is_leap(y: i64) -> bool {
+            (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+        }
+        fn days_in_month(y: i64, m: u8) -> u8 {
+            match m {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                2 => {
+                    if is_leap(y) {
+                        29
+                    } else {
+                        28
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        let mut expected_day: u64 = 0;
+        for y in 1970..=2105 {
+            for m in 1..=12 {
+                for d in 1..=days_in_month(y, m) {
+                    let secs = seconds_from_civil(y, m, d, 0, 0, 0);
+                    assert_eq!(secs, expected_day * 86400, "mismatch at {y}-{m:02}-{d:02}");
+                    assert_eq!(
+                        civil_from_seconds(secs),
+                        (y, m, d, 0, 0, 0),
+                        "roundtrip mismatch at {y}-{m:02}-{d:02}"
+                    );
+                    expected_day += 1;
+                }
+            }
+        }
+
+        // Malformed timestamps must not panic or underflow.
+        assert_eq!(parse_timestamp_order("2026-03-00T00:00:00Z"), (0, 0));
+        assert_eq!(parse_timestamp_order("2026-00-15T00:00:00Z"), (0, 0));
+        assert_eq!(parse_timestamp_order("2026-13-01T00:00:00Z"), (0, 0));
     }
 }

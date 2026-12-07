@@ -45,6 +45,27 @@ pub struct ControlOverride {
     pub desired: Option<String>,
 }
 
+/// Applies a custom policy's `desired` override to `spec`.
+///
+/// Compiled apply adapters write only the control's built-in desired state, so
+/// overriding `desired` to a different value downgrades automatic remediation
+/// to audit-only so `check`, `plan`, and `apply` agree.
+pub fn apply_desired_override(
+    spec: &mut crate::engine::evaluate::ControlSpec,
+    override_opt: Option<&ControlOverride>,
+) {
+    if let Some(ov) = override_opt
+        && let Some(desired_val) = &ov.desired
+    {
+        let next = crate::engine::evaluate::SemanticState::new(desired_val);
+        if next != spec.desired && spec.remediation == crate::model::outcome::Remediation::Automatic
+        {
+            spec.remediation = crate::model::outcome::Remediation::AuditOnly;
+        }
+        spec.desired = next;
+    }
+}
+
 /// A policy exception accepting a specific state with justification and expiry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PolicyException {
@@ -769,5 +790,43 @@ expires = "2028-06-30" # expiration date
         assert!(!validate_date("2026-01-32"));
         assert!(!validate_date("invalid-date"));
         assert!(!validate_date("2026/01/01"));
+    }
+
+    #[test]
+    fn custom_desired_override_downgrades_automatic_remediation_to_audit_only() {
+        let mut spec = crate::catalog::all()
+            .into_iter()
+            .next()
+            .expect("at least one control")
+            .spec;
+        spec.remediation = crate::model::outcome::Remediation::Automatic;
+        let original_desired = spec.desired.0.clone();
+
+        // Same desired keeps Automatic.
+        apply_desired_override(
+            &mut spec,
+            Some(&ControlOverride {
+                mode: None,
+                desired: Some(original_desired),
+            }),
+        );
+        assert_eq!(
+            spec.remediation,
+            crate::model::outcome::Remediation::Automatic
+        );
+
+        // Different desired downgrades Automatic to AuditOnly.
+        apply_desired_override(
+            &mut spec,
+            Some(&ControlOverride {
+                mode: None,
+                desired: Some("custom-non-default-state".to_owned()),
+            }),
+        );
+        assert_eq!(spec.desired.0, "custom-non-default-state");
+        assert_eq!(
+            spec.remediation,
+            crate::model::outcome::Remediation::AuditOnly
+        );
     }
 }

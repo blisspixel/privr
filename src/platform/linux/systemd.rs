@@ -371,10 +371,16 @@ fn read_file_with(path: &Path, limit: usize, after_read: impl FnOnce()) -> Confi
         // Nonblocking open prevents a concurrent FIFO substitution from hanging.
         // O_NOFOLLOW prevents following a concurrently planted final symlink.
         use std::os::unix::fs::OpenOptionsExt;
-        // Linux UAPI O_NONBLOCK and O_NOFOLLOW on the supported x86_64 and
-        // aarch64 targets. No platform-neutral file API exposes these flags.
+        // Linux UAPI O_NONBLOCK and O_NOFOLLOW per architecture.
+        // On aarch64, O_NOFOLLOW is 0100000 (0x8000), whereas on x86_64 it is
+        // 0400000 (0x20000).
         const O_NONBLOCK: i32 = 0x800;
+        #[cfg(target_arch = "aarch64")]
+        const O_NOFOLLOW: i32 = 0x8000;
+        #[cfg(target_arch = "x86_64")]
         const O_NOFOLLOW: i32 = 0x20000;
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        compile_error!("Unsupported Linux target_arch for O_NOFOLLOW");
         let file = File::options()
             .read(true)
             .custom_flags(O_NONBLOCK | O_NOFOLLOW)

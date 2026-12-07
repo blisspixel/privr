@@ -476,8 +476,17 @@ fn dispatch(
         ) => Some(path.as_path()),
         _ => None,
     };
-    let mut dual_out = crate::platform::elevation::DualWriter::new(out, elevated_output_path);
-    let mut dual_err = crate::platform::elevation::DualWriter::new(err, elevated_output_path);
+    // Open the elevated output file exclusively once. For JSON output, attach
+    // it only to stdout so diagnostic warnings on stderr never corrupt JSON.
+    let elevated_file = elevated_output_path
+        .and_then(|p| crate::platform::elevation::open_elevated_output_file(p).ok());
+    let elevated_err_file = if format == OutputFormat::Json {
+        None
+    } else {
+        elevated_file.as_ref().and_then(|f| f.try_clone().ok())
+    };
+    let mut dual_out = crate::platform::elevation::DualWriter::with_file(out, elevated_file);
+    let mut dual_err = crate::platform::elevation::DualWriter::with_file(err, elevated_err_file);
     let out = &mut dual_out;
     let err = &mut dual_err;
     let is_default_entry = cli.command.is_none();
@@ -976,11 +985,7 @@ fn dispatch(
                     .as_ref()
                     .and_then(|pol| pol.controls.get(&c.spec.id));
                 let mut spec_clone = c.spec.clone();
-                if let Some(ov) = override_opt
-                    && let Some(desired_val) = &ov.desired
-                {
-                    spec_clone.desired = crate::engine::evaluate::SemanticState::new(desired_val);
-                }
+                crate::policy::apply_desired_override(&mut spec_clone, override_opt);
                 let mode = if let Some(ov) = override_opt
                     && let Some(m) = ov.mode
                 {
@@ -1352,12 +1357,7 @@ fn dispatch(
                         .as_ref()
                         .and_then(|pol| pol.controls.get(&c.spec.id));
                     let mut spec_clone = c.spec.clone();
-                    if let Some(ov) = override_opt
-                        && let Some(desired_val) = &ov.desired
-                    {
-                        spec_clone.desired =
-                            crate::engine::evaluate::SemanticState::new(desired_val);
-                    }
+                    crate::policy::apply_desired_override(&mut spec_clone, override_opt);
                     let mode = if let Some(ov) = override_opt
                         && let Some(m) = ov.mode
                     {
@@ -1791,11 +1791,6 @@ fn dispatch(
                 {
                     continue;
                 }
-                if let Some(recs) = &recommended_ids
-                    && !recs.contains(&c.spec.id)
-                {
-                    continue;
-                }
                 if !c.spec.requires_elevation || c.apply.is_none() {
                     continue;
                 }
@@ -1803,24 +1798,38 @@ fn dispatch(
                     .as_ref()
                     .and_then(|pol| pol.controls.get(&c.spec.id));
                 let mut spec_clone = c.spec.clone();
-                if let Some(ov) = override_opt
-                    && let Some(desired_val) = &ov.desired
-                {
-                    spec_clone.desired = crate::engine::evaluate::SemanticState::new(desired_val);
-                }
-                let resolution = c.observe(&context);
+                crate::policy::apply_desired_override(&mut spec_clone, override_opt);
                 let mode = if let Some(ov) = override_opt
                     && let Some(m) = ov.mode
                 {
                     m
                 } else if !controls.is_empty()
-                    || recommended_ids.is_some()
-                    || c.spec.min_profile <= profile_val
+                    || recommended_ids
+                        .as_ref()
+                        .is_some_and(|recs| recs.contains(&c.spec.id))
+                    || (recommended_ids.is_none() && c.spec.min_profile <= profile_val)
                 {
                     crate::engine::evaluate::Mode::Enforce
                 } else {
                     crate::engine::evaluate::Mode::Ignore
                 };
+                if mode == crate::engine::evaluate::Mode::Ignore
+                    || spec_clone.applicability.resolve(&host).applies
+                        != crate::model::applicability::Applies::Yes
+                {
+                    continue;
+                }
+                let is_risk_accepted = force
+                    || accept_risk
+                        .iter()
+                        .any(|r| c.spec.id == *r || c.spec.id.starts_with(r));
+                if !force
+                    && c.spec.friction >= FrictionTier::Tier2WorkflowAltering
+                    && !is_risk_accepted
+                {
+                    continue;
+                }
+                let resolution = c.observe(&context);
                 let today = crate::policy::today_iso();
                 let exception = if let Some(pol) = &loaded_policy {
                     if let Some(ex) = pol.exceptions.iter().find(|e| e.control == c.spec.id) {
@@ -1858,14 +1867,8 @@ fn dispatch(
             }
 
             if perform_elevation && !is_elevated && requires_elevation_drift > 0 {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default();
-                let temp_file = std::env::temp_dir().join(format!(
-                    "privr-elev-{}-{}.tmp",
-                    std::process::id(),
-                    now.as_millis()
-                ));
+                let temp_file =
+                    crate::platform::elevation::generate_elevated_output_path("privr-elev");
 
                 let mut child_args = vec!["apply", "--yes"];
                 let format_str = match format {
@@ -2045,11 +2048,7 @@ fn dispatch(
                     .as_ref()
                     .and_then(|pol| pol.controls.get(&c.spec.id));
                 let mut spec_clone = c.spec.clone();
-                if let Some(ov) = override_opt
-                    && let Some(desired_val) = &ov.desired
-                {
-                    spec_clone.desired = crate::engine::evaluate::SemanticState::new(desired_val);
-                }
+                crate::policy::apply_desired_override(&mut spec_clone, override_opt);
                 let mode = if let Some(ov) = override_opt
                     && let Some(m) = ov.mode
                 {
@@ -2416,14 +2415,8 @@ fn dispatch(
                 }
 
                 if perform_elevation {
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default();
-                    let temp_file = std::env::temp_dir().join(format!(
-                        "privr-elev-rb-{}-{}.tmp",
-                        std::process::id(),
-                        now.as_millis()
-                    ));
+                    let temp_file =
+                        crate::platform::elevation::generate_elevated_output_path("privr-elev-rb");
 
                     let format_str = match format {
                         OutputFormat::Text => "text",

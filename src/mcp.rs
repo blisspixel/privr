@@ -627,6 +627,18 @@ fn dispatch_tool(
             tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
         }
         "privr_catalog" => {
+            if let Some(platform_arg) = arguments.get("platform").and_then(Value::as_str) {
+                let trimmed = platform_arg.trim();
+                let current = crate::model::host::Platform::current().as_str();
+                if !trimmed.is_empty()
+                    && !trimmed.eq_ignore_ascii_case("auto")
+                    && !trimmed.eq_ignore_ascii_case(current)
+                {
+                    return tool_error(format!(
+                        "Unsupported or non-local platform '{trimmed}'. This build serves the '{current}' catalogue."
+                    ));
+                }
+            }
             let query = arguments.get("query").and_then(Value::as_str);
             let manifest = crate::manifest::Manifest::build(query);
             tool_success(serde_json::to_string_pretty(&manifest).unwrap_or_default())
@@ -850,11 +862,7 @@ fn dispatch_tool(
                 let override_opt = loaded_policy
                     .as_ref()
                     .and_then(|pol| pol.controls.get(&c.spec.id));
-                if let Some(ov) = override_opt
-                    && let Some(desired_val) = &ov.desired
-                {
-                    spec_clone.desired = crate::engine::evaluate::SemanticState::new(desired_val);
-                }
+                crate::policy::apply_desired_override(&mut spec_clone, override_opt);
                 let mode = if let Some(ov) = override_opt
                     && let Some(m) = ov.mode
                 {
@@ -1094,11 +1102,7 @@ fn dispatch_tool(
                     .as_ref()
                     .and_then(|pol| pol.controls.get(&c.spec.id));
                 let mut spec_clone = c.spec.clone();
-                if let Some(ov) = override_opt
-                    && let Some(desired_val) = &ov.desired
-                {
-                    spec_clone.desired = crate::engine::evaluate::SemanticState::new(desired_val);
-                }
+                crate::policy::apply_desired_override(&mut spec_clone, override_opt);
                 let mode = if let Some(ov) = override_opt
                     && let Some(m) = ov.mode
                 {
@@ -1165,47 +1169,19 @@ fn dispatch_tool(
             };
 
             if requests_elevation {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default();
-                let temp_file = std::env::temp_dir().join(format!(
-                    "privr-mcp-elev-{}-{}.tmp",
-                    std::process::id(),
-                    now.as_millis()
-                ));
+                let temp_file =
+                    crate::platform::elevation::generate_elevated_output_path("privr-mcp-elev");
 
-                let mut child_args = vec!["apply", "--yes", "--format", "json"];
-                let workload_str;
-                if let Some(w) = workload {
-                    child_args.push("--workload");
-                    workload_str = w.as_str().to_owned();
-                    child_args.push(&workload_str);
-                }
-                let friction_str;
-                if let Some(f) = max_friction {
-                    child_args.push("--max-friction");
-                    friction_str = f.as_str().to_owned();
-                    child_args.push(&friction_str);
-                }
-                if let Some(p_arg) = arguments.get("policy").and_then(Value::as_str) {
-                    child_args.push("--policy");
-                    child_args.push(p_arg);
-                } else if has_profile_arg {
-                    child_args.push("--profile");
-                    child_args.push(profile_val.as_str());
-                }
-                for r in &accept_risk {
-                    child_args.push("--accept-risk");
-                    child_args.push(r);
-                }
-                if let Some(f) = filter {
-                    child_args.push("--control");
-                    child_args.push(f);
-                }
-                if let Some(s) = section_filter {
-                    child_args.push("--section");
-                    child_args.push(s);
-                }
+                let owned_args = build_elevated_mcp_apply_args(
+                    workload,
+                    max_friction,
+                    arguments.get("policy").and_then(Value::as_str),
+                    has_profile_arg.then_some(profile_val),
+                    &accept_risk,
+                    filter,
+                    section_filter,
+                );
+                let child_args: Vec<&str> = owned_args.iter().map(String::as_str).collect();
 
                 let res = crate::platform::elevation::run_elevated(&child_args, Some(&temp_file));
                 let _ = std::fs::remove_file(&temp_file);
@@ -1272,11 +1248,7 @@ fn dispatch_tool(
                     .as_ref()
                     .and_then(|pol| pol.controls.get(&c.spec.id));
                 let mut spec_clone = c.spec.clone();
-                if let Some(ov) = override_opt
-                    && let Some(desired_val) = &ov.desired
-                {
-                    spec_clone.desired = crate::engine::evaluate::SemanticState::new(desired_val);
-                }
+                crate::policy::apply_desired_override(&mut spec_clone, override_opt);
                 let mode = if let Some(ov) = override_opt
                     && let Some(m) = ov.mode
                 {
@@ -1856,6 +1828,60 @@ fn audit_tool_result(report: &impl serde::Serialize) -> Result<Value, (i64, Stri
         report["journal_warning"] = json!(crate::journal::storage_warning(&error));
     }
     tool_success(serde_json::to_string_pretty(&report).map_err(|e| (-32603, e.to_string()))?)
+}
+
+fn build_elevated_mcp_apply_args(
+    workload: Option<WorkloadPersona>,
+    max_friction: Option<FrictionTier>,
+    policy: Option<&str>,
+    profile: Option<Profile>,
+    accept_risk: &[String],
+    filter: Option<&str>,
+    section_filter: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
+        "apply".to_owned(),
+        "--yes".to_owned(),
+        "--format".to_owned(),
+        "json".to_owned(),
+    ];
+    if let Some(w) = workload {
+        args.push("--workload".to_owned());
+        let val = clap::ValueEnum::to_possible_value(&w)
+            .map(|pv| pv.get_name().to_owned())
+            .unwrap_or_else(|| w.as_str().to_owned());
+        args.push(val);
+    }
+    if let Some(f) = max_friction {
+        args.push("--max-friction".to_owned());
+        let val = clap::ValueEnum::to_possible_value(&f)
+            .map(|pv| pv.get_name().to_owned())
+            .unwrap_or_else(|| f.as_str().to_owned());
+        args.push(val);
+    }
+    if let Some(p_arg) = policy {
+        args.push("--policy".to_owned());
+        args.push(p_arg.to_owned());
+    } else if let Some(prof) = profile {
+        args.push("--profile".to_owned());
+        let val = clap::ValueEnum::to_possible_value(&prof)
+            .map(|pv| pv.get_name().to_owned())
+            .unwrap_or_else(|| prof.as_str().to_owned());
+        args.push(val);
+    }
+    for r in accept_risk {
+        args.push("--accept-risk".to_owned());
+        args.push(r.clone());
+    }
+    if let Some(f) = filter {
+        args.push("--control".to_owned());
+        args.push(f.to_owned());
+    }
+    if let Some(s) = section_filter {
+        args.push("--section".to_owned());
+        args.push(s.to_owned());
+    }
+    args
 }
 
 fn tool_success(text: String) -> Result<Value, (i64, String)> {
@@ -3207,5 +3233,82 @@ expires = "2029-01-01"
             error_msg.contains("Elevated apply does not support inline policies"),
             "unexpected error message: {error_msg}"
         );
+    }
+
+    #[test]
+    fn elevated_mcp_apply_args_parse_for_all_workloads_and_friction_tiers() {
+        use clap::Parser;
+        let workloads = [
+            WorkloadPersona::General,
+            WorkloadPersona::Developer,
+            WorkloadPersona::Creative,
+            WorkloadPersona::Mobile,
+            WorkloadPersona::HighAssurance,
+        ];
+        let tiers = [
+            FrictionTier::Tier0Transparent,
+            FrictionTier::Tier1Cosmetic,
+            FrictionTier::Tier2WorkflowAltering,
+            FrictionTier::Tier3IncompatibleOrTradeoff,
+        ];
+        for w in workloads {
+            for t in tiers {
+                let args = super::build_elevated_mcp_apply_args(
+                    Some(w),
+                    Some(t),
+                    None,
+                    None,
+                    &[],
+                    None,
+                    None,
+                );
+                let mut argv = vec!["privr".to_owned()];
+                argv.extend(args);
+                let parsed = crate::cli::Cli::try_parse_from(&argv);
+                assert!(
+                    parsed.is_ok(),
+                    "elevated MCP args {argv:?} failed clap parse: {:?}",
+                    parsed.err()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn privr_catalog_rejects_non_local_and_invalid_platforms() {
+        let mut err = Vec::new();
+        let current = crate::model::host::Platform::current().as_str();
+        let other = if current == "windows" {
+            "linux"
+        } else {
+            "windows"
+        };
+
+        let bad_req = json!({
+            "name": "privr_catalog",
+            "arguments": { "platform": other }
+        });
+        let resp =
+            super::handle_tools_call_with_check_context(Some(&bad_req), false, &mut err, None)
+                .expect("resp");
+        assert_eq!(resp["isError"], true);
+
+        let bogus_req = json!({
+            "name": "privr_catalog",
+            "arguments": { "platform": "bogus-os" }
+        });
+        let resp2 =
+            super::handle_tools_call_with_check_context(Some(&bogus_req), false, &mut err, None)
+                .expect("resp");
+        assert_eq!(resp2["isError"], true);
+
+        let auto_req = json!({
+            "name": "privr_catalog",
+            "arguments": { "platform": "auto" }
+        });
+        let resp3 =
+            super::handle_tools_call_with_check_context(Some(&auto_req), false, &mut err, None)
+                .expect("resp");
+        assert_eq!(resp3["isError"], false);
     }
 }

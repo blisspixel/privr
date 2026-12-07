@@ -75,9 +75,32 @@ fn directx_shader_paths() -> Vec<PathBuf> {
     v
 }
 
+fn is_real_dir_no_reparse(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.is_dir() && !is_reparse_point_or_symlink(&m))
+        .unwrap_or(false)
+}
+
+fn has_reparse_ancestor_under(base: &Path, target: &Path) -> bool {
+    let Ok(rel) = target.strip_prefix(base) else {
+        return false;
+    };
+    let mut cur = base.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        match fs::symlink_metadata(&cur) {
+            Ok(m) if is_reparse_point_or_symlink(&m) => return true,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
 fn chromium_user_data_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
     let mut v = Vec::new();
-    if !user_data_dir.is_dir() {
+    if !is_real_dir_no_reparse(user_data_dir) {
         return v;
     }
 
@@ -90,7 +113,7 @@ fn chromium_user_data_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
     ];
     for name in &top_caches {
         let p = user_data_dir.join(name);
-        if p.is_dir() {
+        if is_real_dir_no_reparse(&p) {
             v.push(p);
         }
     }
@@ -99,7 +122,7 @@ fn chromium_user_data_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
     if let Ok(entries) = fs::read_dir(user_data_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_dir() {
+            if !is_real_dir_no_reparse(&path) {
                 continue;
             }
             let file_name = match path.file_name().and_then(|n| n.to_str()) {
@@ -112,12 +135,19 @@ fn chromium_user_data_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
                 || file_name.starts_with("Profile ");
 
             if is_profile {
-                v.push(path.join("Cache"));
-                v.push(path.join("Code Cache"));
-                v.push(path.join("GPUCache"));
-                v.push(path.join("DawnCache"));
-                v.push(path.join("DawnGraphiteCache"));
-                v.push(path.join("DawnWebGPUCache"));
+                for sub in [
+                    "Cache",
+                    "Code Cache",
+                    "GPUCache",
+                    "DawnCache",
+                    "DawnGraphiteCache",
+                    "DawnWebGPUCache",
+                ] {
+                    let candidate = path.join(sub);
+                    if !has_reparse_ancestor_under(user_data_dir, &candidate) {
+                        v.push(candidate);
+                    }
+                }
             }
         }
     }
@@ -128,7 +158,9 @@ fn edge_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(lad) = local_app_data() {
         let edge_user_data = lad.join("Microsoft").join("Edge").join("User Data");
-        v.extend(chromium_user_data_cache_paths(&edge_user_data));
+        if !has_reparse_ancestor_under(&lad, &edge_user_data) {
+            v.extend(chromium_user_data_cache_paths(&edge_user_data));
+        }
     }
     v
 }
@@ -137,7 +169,9 @@ fn chrome_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(lad) = local_app_data() {
         let chrome_user_data = lad.join("Google").join("Chrome").join("User Data");
-        v.extend(chromium_user_data_cache_paths(&chrome_user_data));
+        if !has_reparse_ancestor_under(&lad, &chrome_user_data) {
+            v.extend(chromium_user_data_cache_paths(&chrome_user_data));
+        }
     }
     v
 }
@@ -146,12 +180,14 @@ fn discord_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(ad) = app_data() {
         let discord = ad.join("discord");
-        v.push(discord.join("Cache"));
-        v.push(discord.join("Code Cache"));
-        v.push(discord.join("GPUCache"));
-        v.push(discord.join("DawnCache"));
-        v.push(discord.join("DawnGraphiteCache"));
-        v.push(discord.join("DawnWebGPUCache"));
+        if is_real_dir_no_reparse(&discord) {
+            v.push(discord.join("Cache"));
+            v.push(discord.join("Code Cache"));
+            v.push(discord.join("GPUCache"));
+            v.push(discord.join("DawnCache"));
+            v.push(discord.join("DawnGraphiteCache"));
+            v.push(discord.join("DawnWebGPUCache"));
+        }
     }
     v
 }
@@ -160,14 +196,18 @@ fn claude_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(ad) = app_data() {
         let claude_app = ad.join("Claude");
-        v.push(claude_app.join("Cache"));
-        v.push(claude_app.join("Code Cache"));
+        if is_real_dir_no_reparse(&claude_app) {
+            v.push(claude_app.join("Cache"));
+            v.push(claude_app.join("Code Cache"));
+        }
     }
     if let Some(up) = user_profile() {
         let claude_home = up.join(".claude");
-        v.push(claude_home.join("paste-cache"));
-        v.push(claude_home.join("debug"));
-        v.push(claude_home.join("shell-snapshots"));
+        if is_real_dir_no_reparse(&claude_home) {
+            v.push(claude_home.join("paste-cache"));
+            v.push(claude_home.join("debug"));
+            v.push(claude_home.join("shell-snapshots"));
+        }
     }
     v
 }
@@ -175,16 +215,38 @@ fn claude_cache_paths() -> Vec<PathBuf> {
 fn codex_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(up) = user_profile() {
-        v.push(up.join(".codex"));
+        let codex_home = up.join(".codex");
+        if is_real_dir_no_reparse(&codex_home) {
+            v.push(codex_home);
+        }
     }
     v
 }
 
 fn is_in_disposable_codex_dir(path: &Path) -> bool {
-    path.components().any(|c| {
+    let mut saw_codex = false;
+    let mut after_codex_match = false;
+    let mut any_match = false;
+    for c in path.components() {
         let s = c.as_os_str();
-        s == ".tmp" || s == "cache" || s == "ambient-suggestions"
-    })
+        if s == ".codex" {
+            saw_codex = true;
+            after_codex_match = false;
+            continue;
+        }
+        let is_disposable = s == ".tmp" || s == "cache" || s == "ambient-suggestions";
+        if is_disposable {
+            any_match = true;
+            if saw_codex {
+                after_codex_match = true;
+            }
+        }
+    }
+    if saw_codex {
+        after_codex_match
+    } else {
+        any_match
+    }
 }
 
 fn codex_log_filter(parent: &Path, name: &str) -> bool {
@@ -289,10 +351,13 @@ fn firefox_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(lad) = local_app_data() {
         let profiles = lad.join("Mozilla").join("Firefox").join("Profiles");
-        if let Ok(entries) = fs::read_dir(&profiles) {
+        if !has_reparse_ancestor_under(&lad, &profiles)
+            && is_real_dir_no_reparse(&profiles)
+            && let Ok(entries) = fs::read_dir(&profiles)
+        {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.is_dir() {
+                if is_real_dir_no_reparse(&path) {
                     v.push(path.join("cache2"));
                     v.push(path.join("startupCache"));
                 }
@@ -309,7 +374,9 @@ fn brave_cache_paths() -> Vec<PathBuf> {
             .join("BraveSoftware")
             .join("Brave-Browser")
             .join("User Data");
-        v.extend(chromium_user_data_cache_paths(&brave_user_data));
+        if !has_reparse_ancestor_under(&lad, &brave_user_data) {
+            v.extend(chromium_user_data_cache_paths(&brave_user_data));
+        }
     }
     v
 }
@@ -318,7 +385,9 @@ fn chromium_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(lad) = local_app_data() {
         let user_data = lad.join("Chromium").join("User Data");
-        v.extend(chromium_user_data_cache_paths(&user_data));
+        if !has_reparse_ancestor_under(&lad, &user_data) {
+            v.extend(chromium_user_data_cache_paths(&user_data));
+        }
     }
     v
 }
@@ -354,10 +423,12 @@ fn activity_history_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(lad) = local_app_data() {
         let cdp = lad.join("ConnectedDevicesPlatform");
-        if let Ok(entries) = fs::read_dir(&cdp) {
+        if is_real_dir_no_reparse(&cdp)
+            && let Ok(entries) = fs::read_dir(&cdp)
+        {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.is_dir() {
+                if is_real_dir_no_reparse(&path) {
                     v.push(path);
                 }
             }
@@ -619,6 +690,17 @@ fn scan_path(
     path: &Path,
     filter: Option<fn(&Path, &str) -> bool>,
     recurse_filter: Option<fn(&Path) -> bool>,
+    is_root_dir: bool,
+    max_depth: usize,
+) -> (usize, u64) {
+    scan_path_under(path, path, filter, recurse_filter, is_root_dir, max_depth)
+}
+
+fn scan_path_under(
+    target_root: &Path,
+    path: &Path,
+    filter: Option<fn(&Path, &str) -> bool>,
+    recurse_filter: Option<fn(&Path) -> bool>,
     _is_root_dir: bool,
     max_depth: usize,
 ) -> (usize, u64) {
@@ -638,8 +720,9 @@ fn scan_path(
     if meta.is_file() {
         if let Some(f) = filter {
             let parent = path.parent().unwrap_or(path);
+            let rel_parent = parent.strip_prefix(target_root).unwrap_or(Path::new(""));
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !f(parent, name) {
+            if !f(rel_parent, name) {
                 return (0, 0);
             }
         }
@@ -655,6 +738,7 @@ fn scan_path(
             Err(_) => return (0, 0),
         };
 
+        let rel_dir = path.strip_prefix(target_root).unwrap_or(Path::new(""));
         for entry in entries.flatten() {
             let entry_path = entry.path();
             let entry_meta = match fs::symlink_metadata(&entry_path) {
@@ -670,20 +754,27 @@ fn scan_path(
                 if let Some(f) = filter {
                     let name = entry.file_name();
                     let name_str = name.to_str().unwrap_or("");
-                    if !f(path, name_str) {
+                    if !f(rel_dir, name_str) {
                         continue;
                     }
                 }
                 count += 1;
                 bytes += entry_meta.len();
             } else if entry_meta.is_dir() {
+                let rel_entry = entry_path.strip_prefix(target_root).unwrap_or(&entry_path);
                 let allow_recurse = match recurse_filter {
-                    Some(rf) => rf(&entry_path),
+                    Some(rf) => rf(rel_entry),
                     None => filter.is_none(),
                 };
                 if allow_recurse {
-                    let (sub_count, sub_bytes) =
-                        scan_path(&entry_path, filter, recurse_filter, false, max_depth - 1);
+                    let (sub_count, sub_bytes) = scan_path_under(
+                        target_root,
+                        &entry_path,
+                        filter,
+                        recurse_filter,
+                        false,
+                        max_depth - 1,
+                    );
                     count += sub_count;
                     bytes += sub_bytes;
                 }
@@ -741,6 +832,26 @@ fn purge_path(
     max_depth: usize,
     cancellation: &crate::platform::cancellation::Cancellation,
 ) -> (usize, u64, usize, usize) {
+    purge_path_under(
+        path,
+        path,
+        filter,
+        recurse_filter,
+        is_target_root,
+        max_depth,
+        cancellation,
+    )
+}
+
+fn purge_path_under(
+    target_root: &Path,
+    path: &Path,
+    filter: Option<fn(&Path, &str) -> bool>,
+    recurse_filter: Option<fn(&Path) -> bool>,
+    is_target_root: bool,
+    max_depth: usize,
+    cancellation: &crate::platform::cancellation::Cancellation,
+) -> (usize, u64, usize, usize) {
     if cancellation.requested() {
         return (0, 0, 0, 0);
     }
@@ -762,8 +873,9 @@ fn purge_path(
     if meta.is_file() {
         if let Some(f) = filter {
             let parent = path.parent().unwrap_or(path);
+            let rel_parent = parent.strip_prefix(target_root).unwrap_or(Path::new(""));
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !f(parent, name) {
+            if !f(rel_parent, name) {
                 return (0, 0, 0, 0);
             }
         }
@@ -792,6 +904,7 @@ fn purge_path(
             Err(_) => return (0, 0, 1, 0),
         };
 
+        let rel_dir = path.strip_prefix(target_root).unwrap_or(Path::new(""));
         for entry in entries {
             if cancellation.requested() {
                 break;
@@ -828,7 +941,7 @@ fn purge_path(
                 if let Some(f) = filter {
                     let name = entry.file_name();
                     let name_str = name.to_str().unwrap_or("");
-                    if !f(path, name_str) {
+                    if !f(rel_dir, name_str) {
                         continue;
                     }
                 }
@@ -853,12 +966,14 @@ fn purge_path(
                     }
                 }
             } else if entry_meta.is_dir() {
+                let rel_entry = entry_path.strip_prefix(target_root).unwrap_or(&entry_path);
                 let allow_recurse = match recurse_filter {
-                    Some(rf) => rf(&entry_path),
+                    Some(rf) => rf(rel_entry),
                     None => filter.is_none(),
                 };
                 if allow_recurse {
-                    let (sub_rem, sub_bytes, sub_ret, sub_den) = purge_path(
+                    let (sub_rem, sub_bytes, sub_ret, sub_den) = purge_path_under(
+                        target_root,
                         &entry_path,
                         filter,
                         recurse_filter,
@@ -1287,5 +1402,52 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn codex_filter_ignores_disposable_names_above_codex_root() {
+        let root = Path::new(r"C:\Users\cache\.codex");
+        assert!(!is_in_disposable_codex_dir(root));
+        assert!(!codex_log_filter(root, "config.json"));
+        assert!(!codex_log_filter(root, "auth.json"));
+        assert!(!codex_recurse_filter(&root.join("skills")));
+        assert!(!codex_recurse_filter(&root.join("sessions")));
+        assert!(is_in_disposable_codex_dir(&root.join("cache")));
+        assert!(codex_log_filter(&root.join("cache"), "temp.dat"));
+        assert!(codex_log_filter(root, "sandbox.1.log"));
+    }
+
+    #[test]
+    fn chromium_resolver_skips_ntfs_junction_profile() {
+        let base = std::env::temp_dir().join(format!("privr-junc-res-{}", std::process::id()));
+        let outside = base.join("outside");
+        let user_data = base.join("User Data");
+        let junction_profile = user_data.join("Profile 9");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(outside.join("Cache")).expect("create outside cache");
+        fs::write(outside.join("Cache").join("keep.bin"), b"keep").expect("write keep");
+        fs::create_dir_all(&user_data).expect("create user data");
+
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                junction_profile.to_str().unwrap(),
+                outside.to_str().unwrap(),
+            ])
+            .status()
+            .expect("mklink /J");
+        assert!(status.success());
+
+        let paths = chromium_user_data_cache_paths(&user_data);
+        assert!(
+            paths.is_empty(),
+            "junction profile must not be traversed: {paths:?}"
+        );
+        assert!(outside.join("Cache").join("keep.bin").exists());
+
+        let _ = fs::remove_dir(&junction_profile);
+        let _ = fs::remove_dir_all(&base);
     }
 }

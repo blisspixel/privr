@@ -70,7 +70,7 @@ pub enum ResolvedRecord {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ThumbnailRecord {
     Absent,
     Unreadable(Uncertainty),

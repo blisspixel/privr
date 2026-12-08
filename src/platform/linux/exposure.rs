@@ -75,6 +75,7 @@ pub enum ThumbnailRecord {
     Absent,
     Unreadable(Uncertainty),
     Present(u64),
+    PresentAtLeast { bytes: u64, entries: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -152,6 +153,12 @@ pub fn thumbnails(reader: &Reader) -> Resolution {
             Resolution::determined(enabled(), ManagementSource::User),
             format!("FreeDesktop thumbnail directory holds {bytes} bytes."),
         ),
+        Some(ThumbnailRecord::PresentAtLeast { bytes, entries }) => noted(
+            Resolution::determined(enabled(), ManagementSource::User),
+            format!(
+                "FreeDesktop thumbnail directory holds at least {bytes} bytes in the first {entries} entries."
+            ),
+        ),
         Some(ThumbnailRecord::Unreadable(reason)) => uncertain(reason),
     }
 }
@@ -200,16 +207,24 @@ fn resolved(reader: &Reader, llmnr: bool) -> Resolution {
 fn connectivity(files: &NmFiles) -> Result<Resolution, Uncertainty> {
     let NmLayers {
         files: selected,
-        intern_hidden,
+        intern,
     } = ordered_nm(files)?;
     let mut values: BTreeMap<String, (String, ManagementSource)> = BTreeMap::new();
     for (file, source) in selected {
-        for (key, value) in assignments(&file, "connectivity")? {
+        for (key, value) in nm_user_connectivity_assignments(&file)? {
             if matches!(key.as_str(), "enabled" | "uri" | "interval") {
                 values.insert(key, (value, source));
             }
         }
     }
+    let intern_hidden = match intern {
+        NmIntern::Absent => None,
+        NmIntern::Hidden(reason) => Some(reason),
+        NmIntern::Present(intern_file) => {
+            apply_nm_intern_connectivity(&intern_file, &mut values)?;
+            None
+        }
+    };
     let enabled_flag = match values.get("enabled") {
         Some((value, _)) => Some(parse_bool(value)?),
         None => None,
@@ -230,7 +245,7 @@ fn connectivity(files: &NmFiles) -> Result<Resolution, Uncertainty> {
         None => None,
     };
     let checking = enabled_flag != Some(false) && uri.is_some() && !interval_zero;
-    let (source, mut note) = if enabled_flag == Some(false) {
+    let (source, note) = if enabled_flag == Some(false) {
         let source = values
             .get("enabled")
             .map(|(_, source)| *source)
@@ -260,7 +275,12 @@ fn connectivity(files: &NmFiles) -> Result<Resolution, Uncertainty> {
         if !checking {
             return Err(reason);
         }
-        note.push_str("; runtime override unreadable");
+        return Ok(noted(
+            Resolution::uncertain(reason, ManagementSource::LocalPolicy),
+            format!(
+                "readable configuration enables checking ({note}); the runtime override file could not be read"
+            ),
+        ));
     }
     Ok(noted(
         Resolution::determined(if checking { enabled() } else { disabled() }, source),
@@ -342,9 +362,15 @@ fn publishing(files: &AvahiFiles) -> Result<Resolution, Uncertainty> {
     ))
 }
 
+enum NmIntern {
+    Absent,
+    Hidden(Uncertainty),
+    Present(ConfigurationFile),
+}
+
 struct NmLayers {
     files: Vec<(ConfigurationFile, ManagementSource)>,
-    intern_hidden: Option<Uncertainty>,
+    intern: NmIntern,
 }
 
 fn ordered_nm(files: &NmFiles) -> Result<NmLayers, Uncertainty> {
@@ -377,24 +403,23 @@ fn ordered_nm(files: &NmFiles) -> Result<NmLayers, Uncertainty> {
         &BTreeSet::new(),
         ManagementSource::User,
     )?;
-    // intern.conf is root-only on common installs and is read last. When it
-    // cannot be read, an already-enabled check stays drift. A disabled check
-    // stays unknown, because the unread file can turn the check on.
-    let intern_hidden = match &files.intern {
-        LayerBody::Absent => None,
-        LayerBody::Unreadable(reason) => Some(*reason),
+    // intern.conf is root-only on common installs and is read last. It can
+    // turn connectivity checking either on or off at runtime, so when it
+    // cannot be read the effective state is unknown in both directions.
+    let intern = match &files.intern {
+        LayerBody::Absent | LayerBody::File(ConfigurationFile::Absent) => NmIntern::Absent,
+        LayerBody::Unreadable(reason) | LayerBody::File(ConfigurationFile::Uncertain(reason)) => {
+            NmIntern::Hidden(*reason)
+        }
         LayerBody::Directory { .. } => return Err(Uncertainty::Malformed),
-        LayerBody::File(ConfigurationFile::Absent) => None,
-        LayerBody::File(ConfigurationFile::Uncertain(reason)) => Some(*reason),
         LayerBody::File(file) => {
             admit(file)?;
-            ordered.push((file.clone(), ManagementSource::LocalPolicy));
-            None
+            NmIntern::Present(file.clone())
         }
     };
     Ok(NmLayers {
         files: ordered,
-        intern_hidden,
+        intern,
     })
 }
 
@@ -505,12 +530,9 @@ fn admit(file: &ConfigurationFile) -> Result<(), Uncertainty> {
     }
 }
 
-fn assignments(
-    file: &ConfigurationFile,
-    section: &str,
-) -> Result<Vec<(String, String)>, Uncertainty> {
+fn validated_keyfile_text(file: &ConfigurationFile) -> Result<Option<&str>, Uncertainty> {
     let ConfigurationFile::Regular(value) = file else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     if value.kind != ValueKind::String {
         return Err(Uncertainty::Malformed);
@@ -522,6 +544,172 @@ fn assignments(
     {
         return Err(Uncertainty::Malformed);
     }
+    Ok(Some(text))
+}
+
+fn nm_user_connectivity_assignments(
+    file: &ConfigurationFile,
+) -> Result<Vec<(String, String)>, Uncertainty> {
+    let Some(text) = validated_keyfile_text(file)? else {
+        return Ok(Vec::new());
+    };
+    let mut relevant = false;
+    let mut found = Vec::new();
+    for line in text.split('\n') {
+        if line.len() > 4096 {
+            return Err(Uncertainty::Undetermined);
+        }
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.contains('\r') {
+            return Err(Uncertainty::Malformed);
+        }
+        let line = line.trim_matches([' ', '\t']);
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        if line.ends_with('\\') {
+            return Err(Uncertainty::Malformed);
+        }
+        if line.starts_with('[') {
+            let Some(name) = line
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+            else {
+                return Err(Uncertainty::Malformed);
+            };
+            if name.contains(['[', ']']) {
+                return Err(Uncertainty::Malformed);
+            }
+            // Dot-prefixed sections such as [.config] carry conditional/atomic
+            // NetworkManager directives that this parser does not evaluate.
+            if name.starts_with('.') {
+                return Err(Uncertainty::Undetermined);
+            }
+            relevant = name == "connectivity";
+            continue;
+        }
+        if !relevant {
+            continue;
+        }
+        let Some((key, raw)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim_matches([' ', '\t']);
+        if key.is_empty() || key.chars().any(|ch| ch.is_whitespace()) {
+            return Err(Uncertainty::Malformed);
+        }
+        if key.starts_with('.') || key.ends_with(['+', '-']) {
+            return Err(Uncertainty::Undetermined);
+        }
+        found.push((key.to_owned(), raw.trim_matches([' ', '\t']).to_owned()));
+    }
+    Ok(found)
+}
+
+/// Applies NetworkManager-intern.conf overrides for `[connectivity]` to the
+/// merged user-configuration values.
+///
+/// NetworkManager writes runtime overrides for non-intern groups using
+/// `.set.<key>` paired with `.was.<key>` recording the user-configuration value
+/// at write time (see NetworkManager `nm-config.c` `intern_config_read`). An
+/// override applies only while `.was.<key>` still matches the merged user value
+/// (absent `.was.<key>` matches an absent user key). Plain keys in `.intern.*`
+/// groups are NetworkManager-internal metadata; any unexpected dot-prefixed
+/// section, atomic marker, or unprefixed key in `[connectivity]` yields
+/// `Uncertainty::Undetermined` rather than a false verdict.
+fn apply_nm_intern_connectivity(
+    file: &ConfigurationFile,
+    values: &mut BTreeMap<String, (String, ManagementSource)>,
+) -> Result<(), Uncertainty> {
+    let Some(text) = validated_keyfile_text(file)? else {
+        return Ok(());
+    };
+    let mut relevant = false;
+    let mut set_values: BTreeMap<String, String> = BTreeMap::new();
+    let mut was_values: BTreeMap<String, String> = BTreeMap::new();
+    for line in text.split('\n') {
+        if line.len() > 4096 {
+            return Err(Uncertainty::Undetermined);
+        }
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.contains('\r') {
+            return Err(Uncertainty::Malformed);
+        }
+        let line = line.trim_matches([' ', '\t']);
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        if line.ends_with('\\') {
+            return Err(Uncertainty::Malformed);
+        }
+        if line.starts_with('[') {
+            let Some(name) = line
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+            else {
+                return Err(Uncertainty::Malformed);
+            };
+            if name.contains(['[', ']']) {
+                return Err(Uncertainty::Malformed);
+            }
+            if name.starts_with('.') && !name.starts_with(".intern.") {
+                return Err(Uncertainty::Undetermined);
+            }
+            relevant = name == "connectivity";
+            continue;
+        }
+        if !relevant {
+            continue;
+        }
+        let Some((key, raw)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim_matches([' ', '\t']);
+        if key.is_empty() || key.chars().any(|ch| ch.is_whitespace()) {
+            return Err(Uncertainty::Malformed);
+        }
+        let value = raw.trim_matches([' ', '\t']).to_owned();
+        if let Some(base) = key.strip_prefix(".set.") {
+            if base.is_empty() || base.starts_with('.') || base.ends_with(['+', '-']) {
+                return Err(Uncertainty::Undetermined);
+            }
+            set_values.insert(base.to_owned(), value);
+        } else if let Some(base) = key.strip_prefix(".was.") {
+            if base.is_empty() || base.starts_with('.') || base.ends_with(['+', '-']) {
+                return Err(Uncertainty::Undetermined);
+            }
+            was_values.insert(base.to_owned(), value);
+        } else {
+            return Err(Uncertainty::Undetermined);
+        }
+    }
+
+    let mut keys: BTreeSet<String> = set_values.keys().cloned().collect();
+    keys.extend(was_values.keys().cloned());
+    for key in keys {
+        if !matches!(key.as_str(), "enabled" | "uri" | "interval") {
+            continue;
+        }
+        let user_value = values.get(&key).map(|(v, _)| v.as_str());
+        let was_value = was_values.get(&key).map(String::as_str);
+        if was_value == user_value {
+            if let Some(override_value) = set_values.remove(&key) {
+                values.insert(key, (override_value, ManagementSource::LocalPolicy));
+            } else {
+                values.remove(&key);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn assignments(
+    file: &ConfigurationFile,
+    section: &str,
+) -> Result<Vec<(String, String)>, Uncertainty> {
+    let Some(text) = validated_keyfile_text(file)? else {
+        return Ok(Vec::new());
+    };
     let mut relevant = false;
     let mut found = Vec::new();
     for line in text.split('\n') {
@@ -906,7 +1094,7 @@ pub fn read_live_thumbnails() -> Option<ThumbnailRecord> {
                 ThumbnailRecord::Unreadable(Uncertainty::Undetermined)
             }
             Ok(_) => match directory_size(&path) {
-                Ok(bytes) => ThumbnailRecord::Present(bytes),
+                Ok(record) => record,
                 Err(reason) => ThumbnailRecord::Unreadable(reason),
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => ThumbnailRecord::Absent,
@@ -1141,7 +1329,14 @@ fn thumbnail_directory() -> Result<PathBuf, Uncertainty> {
     Ok(PathBuf::from(home).join(".cache").join("thumbnails"))
 }
 
-fn directory_size(root: &Path) -> Result<u64, Uncertainty> {
+fn directory_size(root: &Path) -> Result<ThumbnailRecord, Uncertainty> {
+    directory_size_with_cap(root, MAX_WALK_ENTRIES)
+}
+
+fn directory_size_with_cap(
+    root: &Path,
+    max_entries: usize,
+) -> Result<ThumbnailRecord, Uncertainty> {
     let mut pending = vec![root.to_path_buf()];
     let mut entries = 0usize;
     let mut total = 0u64;
@@ -1156,7 +1351,13 @@ fn directory_size(root: &Path) -> Result<u64, Uncertainty> {
         for entry in read {
             let entry = entry.map_err(|_| Uncertainty::Undetermined)?;
             entries += 1;
-            if entries > MAX_WALK_ENTRIES {
+            if entries > max_entries {
+                if total > 0 {
+                    return Ok(ThumbnailRecord::PresentAtLeast {
+                        bytes: total,
+                        entries: max_entries,
+                    });
+                }
                 return Err(Uncertainty::Undetermined);
             }
             let metadata = std::fs::symlink_metadata(entry.path()).map_err(|error| {
@@ -1178,7 +1379,7 @@ fn directory_size(root: &Path) -> Result<u64, Uncertainty> {
             }
         }
     }
-    Ok(total)
+    Ok(ThumbnailRecord::Present(total))
 }
 
 pub fn text_file(bytes: &[u8]) -> LayerBody {
@@ -1340,11 +1541,11 @@ mod tests {
                 ..ExposureRecords::default()
             },
         );
-        assert_eq!(outcome, Outcome::Drift);
-        assert!(
-            note.unwrap()
-                .contains("http://ping.archlinux.org/nm-check.txt")
-        );
+        assert_eq!(outcome, Outcome::Unknown);
+        let hidden_note = note.unwrap();
+        assert!(hidden_note.contains("readable configuration enables checking"));
+        assert!(hidden_note.contains("http://ping.archlinux.org/nm-check.txt"));
+        assert!(hidden_note.contains("runtime override file could not be read"));
 
         let mut hidden_off = absent_files();
         hidden_off.etc_main = text_file(b"[connectivity]\nenabled=false\n");
@@ -1361,7 +1562,9 @@ mod tests {
 
         let mut runtime_off = absent_files();
         runtime_off.vendor_dropin = dropin("20-connectivity.conf", uri);
-        runtime_off.intern = text_file(b"[connectivity]\nenabled=false\n");
+        runtime_off.intern = text_file(
+            b"[.intern.config]\n# internal metadata\n[connectivity]\n.set.enabled=false\n",
+        );
         let (outcome, note) = checked(
             "networkmanager.connectivity.check",
             "baseline",
@@ -1372,6 +1575,64 @@ mod tests {
         );
         assert_eq!(outcome, Outcome::Pass);
         assert!(note.unwrap().contains("enabled false"));
+
+        // Runtime override re-enables checking when .was.enabled matches etc_main.
+        let mut runtime_re_enabled = absent_files();
+        runtime_re_enabled.vendor_dropin = dropin("20-connectivity.conf", uri);
+        runtime_re_enabled.etc_main = text_file(b"[connectivity]\nenabled=false\n");
+        runtime_re_enabled.intern =
+            text_file(b"[connectivity]\n.set.enabled=true\n.was.enabled=false\n");
+        let (outcome, note) = checked(
+            "networkmanager.connectivity.check",
+            "baseline",
+            ExposureRecords {
+                network_manager: Some(runtime_re_enabled),
+                ..ExposureRecords::default()
+            },
+        );
+        assert_eq!(outcome, Outcome::Drift);
+        assert!(
+            note.unwrap()
+                .contains("http://ping.archlinux.org/nm-check.txt")
+        );
+
+        // Stale runtime override whose .was.enabled no longer matches etc_main is ignored.
+        let mut runtime_stale = absent_files();
+        runtime_stale.vendor_dropin = dropin("20-connectivity.conf", uri);
+        runtime_stale.etc_main = text_file(b"[connectivity]\nenabled=false\n");
+        runtime_stale.intern = text_file(b"[connectivity]\n.set.enabled=true\n.was.enabled=true\n");
+        let (outcome, note) = checked(
+            "networkmanager.connectivity.check",
+            "baseline",
+            ExposureRecords {
+                network_manager: Some(runtime_stale),
+                ..ExposureRecords::default()
+            },
+        );
+        assert_eq!(outcome, Outcome::Pass);
+        assert!(note.unwrap().contains("enabled false"));
+
+        // Unrecognized intern.conf formats (plain key, unknown prefix, atomic section)
+        // must yield Unknown, never Pass.
+        for bad_intern in [
+            b"[connectivity]\nenabled=false\n".as_slice(),
+            b"[connectivity]\n.overwrite=true\n.set.enabled=false\n".as_slice(),
+            b"[.config]\nenable=nm-version:1.40\n[connectivity]\n.set.enabled=false\n".as_slice(),
+        ] {
+            let mut unknown_intern = absent_files();
+            unknown_intern.vendor_dropin = dropin("20-connectivity.conf", uri);
+            unknown_intern.etc_main = text_file(b"[connectivity]\nenabled=false\n");
+            unknown_intern.intern = text_file(bad_intern);
+            let (outcome, _) = checked(
+                "networkmanager.connectivity.check",
+                "baseline",
+                ExposureRecords {
+                    network_manager: Some(unknown_intern),
+                    ..ExposureRecords::default()
+                },
+            );
+            assert_eq!(outcome, Outcome::Unknown);
+        }
 
         let mut denied = absent_files();
         denied.etc_dropin = LayerBody::Unreadable(Uncertainty::Denied);
@@ -1682,6 +1943,21 @@ mod tests {
         assert_eq!(present, Outcome::Drift);
         assert_ne!(present, Outcome::Pass);
         assert!(note.unwrap().contains("42"));
+        let (capped, note) = checked(
+            "freedesktop.thumbnails.caching",
+            "strict",
+            ExposureRecords {
+                thumbnails: Some(ThumbnailRecord::PresentAtLeast {
+                    bytes: 800,
+                    entries: 8,
+                }),
+                ..ExposureRecords::default()
+            },
+        );
+        assert_eq!(capped, Outcome::Drift);
+        let capped_note = note.unwrap();
+        assert!(capped_note.contains("at least 800 bytes"));
+        assert!(capped_note.contains("first 8 entries"));
         let (unknown, _) = checked(
             "freedesktop.thumbnails.caching",
             "strict",
@@ -1691,6 +1967,51 @@ mod tests {
             },
         );
         assert_eq!(unknown, Outcome::Unknown);
+    }
+
+    #[test]
+    fn thumbnail_walk_above_entry_cap_is_drift_when_witness_found_and_unknown_without() {
+        let base =
+            std::env::temp_dir().join(format!("privr-thumb-cap-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let filled = base.join("filled");
+        std::fs::create_dir_all(&filled).unwrap();
+        for i in 0..12 {
+            std::fs::write(filled.join(format!("{i}.png")), vec![0u8; 100]).unwrap();
+        }
+        let rec = directory_size_with_cap(&filled, 8).expect("witness above cap must succeed");
+        match rec {
+            ThumbnailRecord::PresentAtLeast { bytes, entries } => {
+                assert_eq!(entries, 8);
+                assert_eq!(bytes, 800);
+            }
+            other => panic!("expected PresentAtLeast, got {other:?}"),
+        }
+        let (outcome, note) = checked(
+            "freedesktop.thumbnails.caching",
+            "strict",
+            ExposureRecords {
+                thumbnails: Some(rec),
+                ..ExposureRecords::default()
+            },
+        );
+        assert_eq!(outcome, Outcome::Drift);
+        assert!(
+            note.unwrap()
+                .contains("at least 800 bytes in the first 8 entries")
+        );
+
+        // Cap exceeded with only zero-byte files (no witness) stays Unknown.
+        let empty_only = base.join("empty_only");
+        std::fs::create_dir_all(&empty_only).unwrap();
+        for i in 0..12 {
+            std::fs::write(empty_only.join(format!("{i}.png")), []).unwrap();
+        }
+        assert_eq!(
+            directory_size_with_cap(&empty_only, 8),
+            Err(Uncertainty::Undetermined)
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

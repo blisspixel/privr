@@ -15,6 +15,39 @@ use crate::model::evidence::RawValue;
 /// Schema version for transaction records.
 pub const JOURNAL_SCHEMA: u8 = 1;
 
+/// Build a fixed-width chronologically sortable transaction ID with a
+/// zero-padded 20-digit nanosecond prefix before the operation kind.
+pub fn new_transaction_id(kind: &str, since_epoch: std::time::Duration, pid: u32) -> String {
+    format!("{:020}-{kind}-{pid}", since_epoch.as_nanos())
+}
+
+/// Extract an embedded nanosecond timestamp from either the fixed-width format
+/// (`<20-digit-nanos>-<kind>-<pid>`) or legacy `tx-<nanos>-<pid>` /
+/// `clean-<secs>-<subsec_nanos>-<pid>` IDs so same-second history records sort
+/// chronologically across old and new formats.
+fn parse_transaction_id_nanos(id: &str) -> Option<u128> {
+    let parts: Vec<&str> = id.split('-').collect();
+    match parts.as_slice() {
+        [nanos, _kind, _pid] if nanos.len() >= 19 && nanos.bytes().all(|b| b.is_ascii_digit()) => {
+            nanos.parse::<u128>().ok()
+        }
+        ["tx", nanos, _pid] if !nanos.is_empty() && nanos.bytes().all(|b| b.is_ascii_digit()) => {
+            nanos.parse::<u128>().ok()
+        }
+        ["clean", secs, subsec_nanos, _pid]
+            if !secs.is_empty()
+                && secs.bytes().all(|b| b.is_ascii_digit())
+                && !subsec_nanos.is_empty()
+                && subsec_nanos.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            let s = secs.parse::<u128>().ok()?;
+            let ns = subsec_nanos.parse::<u128>().ok()?;
+            s.checked_mul(1_000_000_000)?.checked_add(ns)
+        }
+        _ => None,
+    }
+}
+
 /// One journaled operation within a transaction.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OperationJournal {
@@ -576,6 +609,10 @@ pub(crate) fn list_transactions_in(dir: &Path) -> Vec<TransactionJournal> {
     txs.sort_by(|a, b| {
         crate::report::parse_timestamp_order(&a.timestamp)
             .cmp(&crate::report::parse_timestamp_order(&b.timestamp))
+            .then_with(|| {
+                parse_transaction_id_nanos(&a.transaction_id)
+                    .cmp(&parse_transaction_id_nanos(&b.transaction_id))
+            })
             .then_with(|| a.transaction_id.cmp(&b.transaction_id))
     });
     txs
@@ -959,5 +996,52 @@ mod tests {
         // Repeated purge on empty directory returns Ok(0)
         let repeated = purge_transactions_in(&directory.0).expect("repeated purge");
         assert_eq!(repeated, 0);
+    }
+
+    #[test]
+    fn list_transactions_orders_same_second_clean_and_apply_chronologically() {
+        let directory = TestDirectory::new();
+        let base_secs = 1_793_715_027u64;
+        let ts_s = crate::report::format_rfc3339_utc(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(base_secs),
+        );
+        let ts_s1 = crate::report::format_rfc3339_utc(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(base_secs + 1),
+        );
+
+        // Legacy unpadded cleanup and apply IDs alongside new fixed-width IDs.
+        let mut e1 = empty_transaction(&format!("clean-{base_secs}-99999999-100"));
+        e1.timestamp = ts_s.clone();
+        let mut e2 = empty_transaction(&format!("clean-{base_secs}-100000000-100"));
+        e2.timestamp = ts_s;
+        let mut e3 = empty_transaction(&format!(
+            "tx-{}-100",
+            (base_secs + 1) as u128 * 1_000_000_000 + 500_000_000
+        ));
+        e3.timestamp = ts_s1.clone();
+        let mut e4 = empty_transaction(&new_transaction_id(
+            "clean",
+            std::time::Duration::new(base_secs + 1, 900_000_000),
+            100,
+        ));
+        e4.timestamp = ts_s1;
+
+        for tx in [&e4, &e2, &e3, &e1] {
+            save_transaction_in(&directory.0, tx).expect("save tx");
+        }
+
+        let listed: Vec<String> = list_transactions_in(&directory.0)
+            .into_iter()
+            .map(|t| t.transaction_id)
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                e1.transaction_id,
+                e2.transaction_id,
+                e3.transaction_id,
+                e4.transaction_id,
+            ]
+        );
     }
 }

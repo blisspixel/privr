@@ -65,7 +65,9 @@ pub enum Command {
                       Exit codes:\n  \
                         0  All evaluated controls pass\n  \
                         1  One or more evaluated controls drifted\n  \
-                        2  Error or invalid argument\n\n\
+                        2  Error or invalid argument\n  \
+                        3  Incomplete: one or more selected controls could not be established\n  \
+                        5  Refused before observation (for example --strict-journal with unsafe storage)\n\n\
                       Examples:\n  \
                         privr check                      Check baseline posture\n  \
                         privr check --all                Show passing, drifted, and not-selected controls\n  \
@@ -104,6 +106,10 @@ pub enum Command {
                       Compares current machine state against the target profile, calculates necessary\n\
                       remediations, and displays exact value transitions, friction tiers, and required\n\
                       privilege levels.\n\n\
+                      Exit codes:\n  \
+                        0  Plan computed\n  \
+                        2  Error or invalid argument\n  \
+                        5  Refused before observation (for example --strict-journal with unsafe storage)\n\n\
                       Examples:\n  \
                         privr plan                       Preview baseline changes\n  \
                         privr plan --workload creative   Plan changes for creative/media workload\n  \
@@ -139,6 +145,11 @@ pub enum Command {
                       Before modifying any setting, privr writes a local transaction journal with\n\
                       the prior state. After modification, it verifies authoritative state to ensure\n\
                       the change succeeded. If verification fails, the transaction is marked for rollback.\n\n\
+                      Exit codes:\n  \
+                        0  Applied and verified (or intentionally stopped after approved sections)\n  \
+                        2  Usage, policy parsing, or confirmation failure\n  \
+                        4  Apply failed or was interrupted; state may be partially changed\n  \
+                        5  Refused before any change was made\n\n\
                       Examples:\n  \
                         privr apply                      Interactively review and apply changes\n  \
                         privr apply -y                   Apply standard-risk changes noninteractively\n  \
@@ -195,6 +206,11 @@ pub enum Command {
         long_about = "Roll back settings to their prior state using recorded transaction journals.\n\n\
                       By default, rolls back the most recent transaction. Transactions are safely\n\
                       verified against current values before restoration.\n\n\
+                      Exit codes:\n  \
+                        0  Rolled back and verified\n  \
+                        2  Usage or confirmation failure\n  \
+                        4  Rollback failed or was interrupted; state may be partially restored\n  \
+                        5  Refused before any change was made\n\n\
                       Examples:\n  \
                         privr rollback                   Interactively undo most recent transaction\n  \
                         privr rollback -y                Undo most recent transaction noninteractively\n  \
@@ -270,6 +286,8 @@ pub enum Command {
                       Allows testing hypothetical changes and evaluating compliance impact\n\
                       without altering any machine state. Posture dimension columns show\n\
                       c/d/c (compliant / drift / could not tell).\n\n\
+                      Note: this projection is a best case; it assumes every eligible automatic\n\
+                      write succeeds and verifies on re-read.\n\n\
                       Examples:\n  \
                         privr simulate --profile strict  Simulate applying strict profile\n  \
                         privr simulate --control windows.security.llmnr  Simulate one control"
@@ -333,6 +351,10 @@ pub enum Command {
         long_about = "Run host environment diagnostics and check transaction storage.\n\n\
                       Validates operating system version, elevation capabilities, journal storage\n\
                       accessibility, and compiled platform adapters.\n\n\
+                      Exit codes:\n  \
+                        0  Transaction storage checks passed\n  \
+                        3  Transaction storage check failed or incomplete\n  \
+                        5  Refused under --strict-journal\n\n\
                       Examples:\n  \
                         privr doctor                     Display environment health check\n  \
                         privr doctor --format json       Emit diagnostic facts as JSON"

@@ -126,46 +126,137 @@ pub fn format_timestamp_display(raw: &str) -> String {
     raw.to_string()
 }
 
-/// Parse a timestamp string into sortable (seconds, nanoseconds) components.
-pub fn parse_timestamp_order(ts: &str) -> (u64, u32) {
+/// Parse a timestamp string into sortable `(seconds, nanoseconds)` components,
+/// returning `None` for out-of-range dates, malformed timestamps, non-finite or
+/// negative floats, or unrecognized timezone offsets.
+pub fn try_parse_timestamp_order(ts: &str) -> Option<(u64, u32)> {
     let ts = ts.trim();
-    if let Ok(epoch_f) = ts.parse::<f64>() {
-        let secs = epoch_f as u64;
-        let nanos = (epoch_f.fract() * 1_000_000_000.0) as u32;
-        return (secs, nanos);
+    if ts.is_empty() {
+        return None;
     }
-    if let Some((date, rest)) = ts.split_once('T') {
-        let parts: Vec<&str> = date.split('-').collect();
-        if parts.len() == 3
-            && let Ok(y) = parts[0].parse::<i64>()
-            && let Ok(m) = parts[1].parse::<u8>()
-            && let Ok(d) = parts[2].parse::<u8>()
-            && (1..=12).contains(&m)
-            && (1..=31).contains(&d)
-        {
-            let clean_rest = rest.trim_end_matches('Z');
-            let (time_str, subsec_str) = clean_rest.split_once('.').unwrap_or((clean_rest, "0"));
-            let time_parts: Vec<&str> = time_str.split(':').collect();
-            if time_parts.len() == 3
-                && let Ok(h) = time_parts[0].parse::<u8>()
-                && let Ok(min) = time_parts[1].parse::<u8>()
-                && let Ok(s) = time_parts[2].parse::<u8>()
-                && h < 24
-                && min < 60
-                && s <= 60
-            {
-                let secs = seconds_from_civil(y, m, d, h, min, s);
-                let subsec_millis: u32 = subsec_str
-                    .chars()
-                    .take(3)
-                    .collect::<String>()
-                    .parse()
-                    .unwrap_or(0);
-                return (secs, subsec_millis * 1_000_000);
+    if let Ok(epoch_f) = ts.parse::<f64>() {
+        if !epoch_f.is_finite() || epoch_f < 0.0 || epoch_f >= u64::MAX as f64 {
+            return None;
+        }
+        let secs = epoch_f.trunc() as u64;
+        let nanos = (epoch_f.fract() * 1_000_000_000.0).round() as u32;
+        if nanos >= 1_000_000_000 {
+            return Some((secs.checked_add(1)?, nanos - 1_000_000_000));
+        }
+        return Some((secs, nanos));
+    }
+    let (date, rest) = ts.split_once('T')?;
+    let parts: Vec<&str> = date.split('-').collect();
+    if parts.len() != 3
+        || parts[0].len() != 4
+        || parts[1].len() != 2
+        || parts[2].len() != 2
+        || !parts
+            .iter()
+            .all(|part| part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let y: i64 = parts[0].parse().ok()?;
+    let m: u8 = parts[1].parse().ok()?;
+    let d: u8 = parts[2].parse().ok()?;
+    if y < 1970 || !(1..=12).contains(&m) {
+        return None;
+    }
+    let is_leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let max_days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap {
+                29
+            } else {
+                28
             }
         }
+        _ => return None,
+    };
+    if !(1..=max_days).contains(&d) {
+        return None;
     }
-    (0, 0)
+
+    // Parse required RFC 3339 timezone designator (`Z`/`z` or `±HH:MM`).
+    let (time_and_frac, offset_secs): (&str, i64) =
+        if let Some(stripped) = rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z')) {
+            (stripped, 0)
+        } else if rest.len() >= 6 {
+            let split_at = rest.len() - 6;
+            let sign_byte = rest.as_bytes()[split_at];
+            if (sign_byte == b'+' || sign_byte == b'-') && rest.as_bytes()[split_at + 3] == b':' {
+                let oh_str = &rest[split_at + 1..split_at + 3];
+                let om_str = &rest[split_at + 4..split_at + 6];
+                if !oh_str.bytes().all(|b| b.is_ascii_digit())
+                    || !om_str.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return None;
+                }
+                let oh: i64 = oh_str.parse().ok()?;
+                let om: i64 = om_str.parse().ok()?;
+                if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+                    return None;
+                }
+                let mag = oh * 3600 + om * 60;
+                let signed = if sign_byte == b'+' { mag } else { -mag };
+                (&rest[..split_at], signed)
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        };
+
+    let (time_str, subsec_str) = match time_and_frac.split_once('.') {
+        Some((t, frac)) => {
+            if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (t, Some(frac))
+        }
+        None => (time_and_frac, None),
+    };
+    let time_parts: Vec<&str> = time_str.split(':').collect();
+    if time_parts.len() != 3
+        || !time_parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let h: u8 = time_parts[0].parse().ok()?;
+    let min: u8 = time_parts[1].parse().ok()?;
+    let s: u8 = time_parts[2].parse().ok()?;
+    if h >= 24 || min >= 60 || s > 60 {
+        return None;
+    }
+
+    let local_secs = i128::from(seconds_from_civil(y, m, d, h, min, s));
+    let utc_secs = local_secs - i128::from(offset_secs);
+    if utc_secs < 0 || utc_secs > i128::from(u64::MAX) {
+        return None;
+    }
+
+    // Right-pad fractional seconds to 9 digits (nanoseconds) so `.5` = 500_000_000 ns
+    // and `.05` = 50_000_000 ns.
+    let nanos = if let Some(frac) = subsec_str {
+        let mut padded = [b'0'; 9];
+        for (slot, byte) in padded.iter_mut().zip(frac.bytes().take(9)) {
+            *slot = byte;
+        }
+        std::str::from_utf8(&padded).ok()?.parse::<u32>().ok()?
+    } else {
+        0
+    };
+    Some((utc_secs as u64, nanos))
+}
+
+/// Parse a timestamp string into sortable (seconds, nanoseconds) components.
+pub fn parse_timestamp_order(ts: &str) -> (u64, u32) {
+    try_parse_timestamp_order(ts).unwrap_or((0, 0))
 }
 
 /// Default timestamp provider for backward-compatible deserialization of historical reports.
@@ -227,7 +318,9 @@ fn render_meter(ui: &Ui, compliant: usize, total: usize, width: usize) -> String
         return format!("[{}]", ui.paint(style::MUTED, &bar));
     }
 
-    let filled_count = ((compliant as f64 / total as f64) * width as f64).round() as usize;
+    // Floor rather than round so a full bar only appears when every evaluated
+    // control passes, matching the floored compliance percentage beside it.
+    let filled_count = (compliant * width) / total;
     let filled_count = filled_count.min(width);
     let empty_count = width.saturating_sub(filled_count);
 
@@ -330,12 +423,17 @@ impl Report {
                 matches_control && matches_section
             })
             .map(|control| {
-                let mode = if !control_filter.is_empty()
-                    || recommended_ids
-                        .as_ref()
-                        .is_some_and(|ids| ids.contains(&control.spec.id))
-                    || (recommended_ids.is_none() && control.spec.min_profile <= selected_profile)
-                {
+                let mode = if !control_filter.is_empty() {
+                    Mode::Enforce
+                } else if let Some(ids) = recommended_ids.as_ref() {
+                    if ids.contains(&control.spec.id) {
+                        Mode::Enforce
+                    } else if control.spec.min_profile == Profile::Restrictive {
+                        Mode::Review
+                    } else {
+                        Mode::Ignore
+                    }
+                } else if control.spec.min_profile <= selected_profile {
                     Mode::Enforce
                 } else {
                     Mode::Ignore
@@ -646,9 +744,7 @@ impl Report {
             .posture
             .dimensions
             .iter()
-            .filter(|(_, metrics)| {
-                show_all || (metrics.compliant + metrics.drift + metrics.concealed > 0)
-            })
+            .filter(|(_, metrics)| show_all || (metrics.evaluated() + metrics.concealed > 0))
             .collect();
 
         if !active_dimensions.is_empty() {
@@ -849,14 +945,29 @@ fn apportion(parts: &[usize; 3], width: usize) -> [usize; 3] {
     if total == 0 {
         return [0, 0, width];
     }
+    // Reserve one cell for every nonzero part when the bar is wide enough, so a
+    // single drift or unknown is never hidden behind zero cells, then apportion
+    // the remaining width by largest remainder.
+    let mut base = [0usize; 3];
+    let nonzero_count = parts.iter().filter(|&&p| p > 0).count();
+    let rem_width = if width >= nonzero_count {
+        for (slot, &part) in base.iter_mut().zip(parts.iter()) {
+            if part > 0 {
+                *slot = 1;
+            }
+        }
+        width - nonzero_count
+    } else {
+        width
+    };
     let mut floors = [0usize; 3];
     let mut fractions = [0f64; 3];
     for (index, part) in parts.iter().enumerate() {
-        let exact = *part as f64 * width as f64 / total as f64;
+        let exact = *part as f64 * rem_width as f64 / total as f64;
         floors[index] = exact.floor() as usize;
         fractions[index] = exact - floors[index] as f64;
     }
-    let mut leftover = width.saturating_sub(floors.iter().sum());
+    let mut leftover = rem_width.saturating_sub(floors.iter().sum());
     let mut order = [0usize, 1, 2];
     order.sort_by(|left, right| {
         fractions[*right]
@@ -874,6 +985,9 @@ fn apportion(parts: &[usize; 3], width: usize) -> [usize; 3] {
     }
     if leftover > 0 {
         floors[2] += leftover;
+    }
+    for index in 0..3 {
+        floors[index] += base[index];
     }
     floors
 }
@@ -986,21 +1100,21 @@ pub fn humanize_section(section: &str) -> &str {
     }
 }
 
-/// Format raw byte sizes into human-readable notation.
+/// Format raw byte sizes into IEC 80000-13 binary units (B, KiB, MiB, GiB).
 pub fn format_byte_size(bytes: u64) -> String {
     if bytes == 0 {
         return "0 B".to_owned();
     }
-    const KB: f64 = 1024.0;
-    const MB: f64 = 1024.0 * 1024.0;
-    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
     let b = bytes as f64;
-    if b >= GB {
-        format!("{:.2} GB", b / GB)
-    } else if b >= MB {
-        format!("{:.2} MB", b / MB)
-    } else if b >= KB {
-        format!("{:.2} KB", b / KB)
+    if b >= GIB {
+        format!("{:.2} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.2} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.2} KiB", b / KIB)
     } else {
         format!("{} B", bytes)
     }
@@ -1386,12 +1500,28 @@ pub struct ReportComparison {
     pub remediations: Vec<ControlDelta>,
     /// Controls that were not applicable or absent previously, now evaluated.
     pub newly_applicable: Vec<ControlDelta>,
+    /// Controls that were established (Pass, Drift, or Review) previously and
+    /// became concealed (Unknown, NotChecked, or Error).
+    pub lost_visibility: Vec<ControlDelta>,
+    /// Controls present in the prior report and absent from the current report.
+    pub removed: Vec<ControlDelta>,
     /// Count of controls that passed previously and continue passing.
     pub unchanged_pass: usize,
     /// Count of controls that drifted previously and continue drifting.
     pub unchanged_drift: usize,
     /// Other outcome transitions.
     pub other_changes: Vec<ControlDelta>,
+}
+
+fn is_established_outcome(outcome: Outcome) -> bool {
+    matches!(outcome, Outcome::Pass | Outcome::Drift | Outcome::Review)
+}
+
+fn is_concealed_outcome(outcome: Outcome) -> bool {
+    matches!(
+        outcome,
+        Outcome::Unknown | Outcome::NotChecked | Outcome::Error
+    )
 }
 
 pub fn compare_reports(prior: &Report, current: &Report) -> ReportComparison {
@@ -1402,12 +1532,19 @@ pub fn compare_reports(prior: &Report, current: &Report) -> ReportComparison {
     let mut regressions = Vec::new();
     let mut remediations = Vec::new();
     let mut newly_applicable = Vec::new();
+    let mut lost_visibility = Vec::new();
+    let mut removed = Vec::new();
     let mut unchanged_pass = 0;
     let mut unchanged_drift = 0;
     let mut other_changes = Vec::new();
 
+    let prior_by_id: std::collections::HashMap<&str, &ControlResult> =
+        prior.results.iter().map(|r| (r.id.as_str(), r)).collect();
+    let mut seen_prior = std::collections::HashSet::with_capacity(current.results.len());
+
     for curr in &current.results {
-        if let Some(prev) = prior.results.iter().find(|r| r.id == curr.id) {
+        if let Some(&prev) = prior_by_id.get(curr.id.as_str()) {
+            seen_prior.insert(prev.id.as_str());
             match (prev.outcome, curr.outcome) {
                 (Outcome::Pass, Outcome::Drift) => {
                     regressions.push(ControlDelta {
@@ -1438,6 +1575,20 @@ pub fn compare_reports(prior: &Report, current: &Report) -> ReportComparison {
                 }
                 (Outcome::Drift, Outcome::Drift) => {
                     unchanged_drift += 1;
+                }
+                (prev_out, curr_out)
+                    if is_established_outcome(prev_out) && is_concealed_outcome(curr_out) =>
+                {
+                    lost_visibility.push(ControlDelta {
+                        id: curr.id.clone(),
+                        title: curr.title.clone(),
+                        section: curr.section.clone(),
+                        prior_outcome: prev.outcome,
+                        current_outcome: curr.outcome,
+                        prior_observed: prev.observed.clone(),
+                        current_observed: curr.observed.clone(),
+                        note: curr.note.clone(),
+                    });
                 }
                 (prev_out, curr_out)
                     if (prev_out == Outcome::NotApplicable || prev_out == Outcome::NotSelected)
@@ -1482,6 +1633,21 @@ pub fn compare_reports(prior: &Report, current: &Report) -> ReportComparison {
         }
     }
 
+    for prev in &prior.results {
+        if !seen_prior.contains(prev.id.as_str()) {
+            removed.push(ControlDelta {
+                id: prev.id.clone(),
+                title: prev.title.clone(),
+                section: prev.section.clone(),
+                prior_outcome: prev.outcome,
+                current_outcome: Outcome::NotChecked,
+                prior_observed: prev.observed.clone(),
+                current_observed: None,
+                note: prev.note.clone(),
+            });
+        }
+    }
+
     ReportComparison {
         schema: SCHEMA,
         complete: current.complete,
@@ -1506,6 +1672,8 @@ pub fn compare_reports(prior: &Report, current: &Report) -> ReportComparison {
         regressions,
         remediations,
         newly_applicable,
+        lost_visibility,
+        removed,
         unchanged_pass,
         unchanged_drift,
         other_changes,
@@ -1676,11 +1844,66 @@ pub fn render_comparison(ui: &Ui, comparison: &ReportComparison) -> String {
         }
     }
 
+    if !comparison.lost_visibility.is_empty() {
+        out.push_str(&format!(
+            "  {}\n",
+            ui.paint(
+                style::CAVEAT,
+                &format!(
+                    "Lost Visibility ({} previously established controls could not be verified)",
+                    comparison.lost_visibility.len()
+                )
+            )
+        ));
+        for delta in &comparison.lost_visibility {
+            let tag = ui.paint(style::outcome_style(delta.current_outcome), bullet);
+            out.push_str(&format!("    {tag} {}\n", delta.title));
+            out.push_str(&format!("        {}\n", ui.paint(style::IDENT, &delta.id)));
+            out.push_str(&format!(
+                "        Prior: {} -> Current: {}\n",
+                delta.prior_outcome.as_str(),
+                ui.paint(
+                    style::outcome_style(delta.current_outcome),
+                    delta.current_outcome.as_str()
+                )
+            ));
+            if let Some(note) = &delta.note {
+                out.push_str(&format!("        Note: {}\n", ui.paint(style::MUTED, note)));
+            }
+            out.push('\n');
+        }
+    }
+
+    if !comparison.removed.is_empty() {
+        out.push_str(&format!(
+            "  {}\n",
+            ui.paint(
+                style::HEADING,
+                &format!(
+                    "Removed Controls ({} absent from current report)",
+                    comparison.removed.len()
+                )
+            )
+        ));
+        for delta in &comparison.removed {
+            let tag = ui.paint(style::MUTED, bullet);
+            out.push_str(&format!("    {tag} {}\n", delta.title));
+            out.push_str(&format!("        {}\n", ui.paint(style::IDENT, &delta.id)));
+            out.push_str(&format!(
+                "        Prior: {} -> Absent in current report\n",
+                delta.prior_outcome.as_str()
+            ));
+            out.push('\n');
+        }
+    }
+
     out.push_str(&format!(
-        "Summary: {} regressed drift, {} remediated, {} newly applicable, {} unchanged pass, {} unchanged drift.\n",
+        "Summary: {} regressed drift, {} remediated, {} newly applicable, {} lost visibility, {} removed, {} unchanged pass, {} unchanged drift.\n",
         comparison.regressions.len(),
         comparison.remediations.len(),
         comparison.newly_applicable.len(),
+        comparison.lost_visibility.len(),
+        comparison.removed.len(),
         comparison.unchanged_pass,
         comparison.unchanged_drift
     ));
@@ -3077,7 +3300,105 @@ mod tests {
             rendered.contains("Newly Applicable Controls (1 introduced in current platform build)")
         );
         assert!(rendered.contains("windows.ai.recall-snapshot"));
-        assert!(rendered.contains("Summary: 1 regressed drift, 0 remediated, 1 newly applicable, 1 unchanged pass, 0 unchanged drift."));
+        assert!(rendered.contains("Summary: 1 regressed drift, 0 remediated, 1 newly applicable, 0 lost visibility, 0 removed, 1 unchanged pass, 0 unchanged drift."));
+    }
+
+    #[test]
+    fn compare_reports_tracks_lost_visibility_and_removed_controls() {
+        use crate::model::outcome::ObservationBasis;
+        let mut prior = empty_report();
+        let mut current = empty_report();
+
+        let mut c_pass = synthetic_result(
+            "windows.advertising.id",
+            Outcome::Pass,
+            None,
+            ObservationBasis::Established,
+            Some("disabled"),
+            None,
+            true,
+        );
+        c_pass.title = "Advertising ID".to_owned();
+        let mut c_unknown = synthetic_result(
+            "windows.advertising.id",
+            Outcome::Unknown,
+            None,
+            ObservationBasis::Inconclusive,
+            None,
+            Some(crate::engine::evaluate::Uncertainty::Undetermined),
+            false,
+        );
+        c_unknown.title = "Advertising ID".to_owned();
+
+        let mut c_removed = synthetic_result(
+            "windows.diagnostics.level",
+            Outcome::Drift,
+            None,
+            ObservationBasis::Established,
+            Some("full"),
+            None,
+            true,
+        );
+        c_removed.title = "Diagnostic Data".to_owned();
+
+        prior.results = vec![c_pass, c_removed];
+        current.results = vec![c_unknown];
+
+        let comparison = compare_reports(&prior, &current);
+        assert!(comparison.regressions.is_empty());
+        assert!(comparison.other_changes.is_empty());
+        assert_eq!(comparison.lost_visibility.len(), 1);
+        assert_eq!(comparison.lost_visibility[0].id, "windows.advertising.id");
+        assert_eq!(comparison.removed.len(), 1);
+        assert_eq!(comparison.removed[0].id, "windows.diagnostics.level");
+
+        let rendered = render_comparison(&Ui::plain(), &comparison);
+        assert!(rendered.contains("Lost Visibility (1 previously established controls"));
+        assert!(rendered.contains("Removed Controls (1 absent from current report)"));
+        assert!(rendered.contains("1 lost visibility, 1 removed"));
+    }
+
+    #[test]
+    fn meters_reserve_nonzero_cells_floor_dimension_bars_and_show_review_only_dimensions() {
+        // N = 31 with one drift must never hide the drift behind zero cells.
+        for p in 0..=30 {
+            let u = 30 - p;
+            let cells = apportion(&[p, 1, u], 10);
+            assert_eq!(cells.iter().sum::<usize>(), 10);
+            assert!(
+                cells[1] >= 1,
+                "drift hidden at split ({p}, 1, {u}): {cells:?}"
+            );
+            if p > 0 {
+                assert!(cells[0] >= 1);
+            }
+            if u > 0 {
+                assert!(cells[2] >= 1);
+            }
+        }
+
+        // Dimension meter uses floor, so 15/16 never renders a full 8-cell bar.
+        assert_eq!(render_meter(&Ui::plain(), 15, 16, 8), "[=======.]");
+        assert_eq!(render_meter(&Ui::plain(), 16, 16, 8), "[========]");
+
+        // A dimension whose only evaluated controls are Review is still displayed.
+        let mut report = empty_report();
+        report.posture.record(
+            crate::model::posture::PostureDimension::AmbientSensor,
+            Outcome::Review,
+        );
+        let text = report.to_text(&Ui::plain(), false);
+        assert!(
+            text.contains(crate::model::posture::PostureDimension::AmbientSensor.display_name())
+        );
+    }
+
+    #[test]
+    fn byte_size_uses_iec_binary_units() {
+        assert_eq!(format_byte_size(0), "0 B");
+        assert_eq!(format_byte_size(1_000_000), "976.56 KiB");
+        assert_eq!(format_byte_size(1_000_000_000), "953.67 MiB");
+        assert_eq!(format_byte_size(1024 * 1024 * 1024), "1.00 GiB");
     }
 
     #[test]
@@ -3121,7 +3442,7 @@ mod tests {
 
         let rendered = render_purge_report(&Ui::plain(), &report, None);
         assert!(rendered.contains(
-            "In-use target: 1.00 KB reclaimed (2 files removed, 1 in-use file retained)"
+            "In-use target: 1.00 KiB reclaimed (2 files removed, 1 in-use file retained)"
         ));
         assert!(rendered.contains("Permission-denied target: 512 B reclaimed (1 file removed, 2 files could not be removed (permission denied))"));
     }
@@ -3195,5 +3516,26 @@ mod tests {
         assert_eq!(parse_timestamp_order("2026-03-00T00:00:00Z"), (0, 0));
         assert_eq!(parse_timestamp_order("2026-00-15T00:00:00Z"), (0, 0));
         assert_eq!(parse_timestamp_order("2026-13-01T00:00:00Z"), (0, 0));
+
+        // Fractional seconds are right-padded to nanoseconds.
+        assert_eq!(
+            try_parse_timestamp_order("2026-11-03T10:00:00.5Z"),
+            Some((seconds_from_civil(2026, 11, 3, 10, 0, 0), 500_000_000))
+        );
+        assert_eq!(
+            try_parse_timestamp_order("2026-11-03T10:00:00.05Z"),
+            Some((seconds_from_civil(2026, 11, 3, 10, 0, 0), 50_000_000))
+        );
+        // RFC 3339 offsets convert to UTC.
+        assert_eq!(
+            try_parse_timestamp_order("2026-11-03T12:00:00+02:00"),
+            try_parse_timestamp_order("2026-11-03T10:00:00Z")
+        );
+        // Out-of-range dates, pre-1970, and non-finite/negative floats are rejected.
+        assert_eq!(try_parse_timestamp_order("2026-02-31T00:00:00Z"), None);
+        assert_eq!(try_parse_timestamp_order("1969-12-31T12:00:00Z"), None);
+        assert_eq!(try_parse_timestamp_order("NaN"), None);
+        assert_eq!(try_parse_timestamp_order("inf"), None);
+        assert_eq!(try_parse_timestamp_order("-5.0"), None);
     }
 }

@@ -356,4 +356,35 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn baseline_profile_excludes_tier2_or_higher_automatic_controls() {
+        use crate::model::outcome::Remediation;
+        use crate::model::posture::FrictionTier;
+        use crate::model::profile::Profile;
+
+        // Deliberate non-automatic baseline exceptions are listed explicitly
+        // by ID and reason so profile/friction metadata cannot silently rot.
+        const GUIDED_BASELINE_TIER2_EXCEPTIONS: &[(&str, &str)] = &[(
+            "windows.shell.history-persistence",
+            "Guided audit-only PowerShell PSReadLine control; never mutated automatically.",
+        )];
+
+        for control in all() {
+            if control.spec.min_profile == Profile::Baseline
+                && control.spec.friction >= FrictionTier::Tier2WorkflowAltering
+            {
+                let listed = GUIDED_BASELINE_TIER2_EXCEPTIONS
+                    .iter()
+                    .any(|(id, _)| *id == control.spec.id);
+                assert!(
+                    control.spec.remediation != Remediation::Automatic && listed,
+                    "baseline control '{}' has friction {:?} (remediation {:?}); Tier 2+ automatic controls must not sit in baseline",
+                    control.spec.id,
+                    control.spec.friction,
+                    control.spec.remediation
+                );
+            }
+        }
+    }
 }

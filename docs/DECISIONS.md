@@ -880,9 +880,11 @@ import-table assertion on library names rather than symbol names because the
 relevant Windows symbols import by ordinal, and runtime proof under network
 namespaces, sandboxes, scoped firewall rules, and adapterless virtual machines.
 
-Staleness is a pure function of an injected clock, so the deterministic portion
-runs on every change and the time-dependent portion runs on a schedule and as a
-release gate, never on the per-change path.
+Version-range staleness is checked deterministically against each control's
+`verified_through` ceiling (and unknown host versions count as stale in both
+the evaluator and `doctor`). Age-based review staleness as a pure function of
+an injected clock is planned for scheduled checks and release gates rather than
+per-change paths.
 
 The 80 percent line coverage floor is the wrong bar and currently produces false
 confidence: it counts test bodies, it runs on one operating system so
@@ -901,7 +903,7 @@ reputational fault line in this category is the business model, and every new
 entrant inherits that suspicion. Stating the position explicitly is cheap and
 addresses the assumption directly.
 
-## 25. Multi-dimensional posture vectors, friction budgets, and adaptive elevation
+## 25. Multi-dimensional posture vectors, friction ceilings, and adaptive elevation
 
 Status: decided.
 
@@ -923,7 +925,10 @@ Operational friction is categorized deterministically into four strict tiers:
 - tier3-incompatible-or-tradeoff: deep compatibility impacts (e.g. complete crash dump deactivation).
 
 Workload personas (general, developer, creative, mobile, high-assurance) define
-deterministic friction ceilings and dimension priorities.
+deterministic exclusion sets and a default per-control friction ceiling
+(`general` defaults to `tier1-cosmetic`; an explicit `--max-friction` overrides
+it). Personas never enforce `restrictive`-profile controls without an explicit
+`--profile restrictive` or custom policy.
 
 Defensive elevation handling enforces honest execution boundaries:
 - Machine-scope writes target protected system hives (HKEY_LOCAL_MACHINE) or system configuration (/etc/, sysctl).

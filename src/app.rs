@@ -933,10 +933,7 @@ fn dispatch(
             };
             let (workload, max_friction) =
                 if profile.is_none() && workload.is_none() && loaded_policy.is_none() {
-                    (
-                        Some(WorkloadPersona::General),
-                        Some(FrictionTier::Tier1Cosmetic),
-                    )
+                    (Some(WorkloadPersona::General), max_friction)
                 } else {
                     (workload, max_friction)
                 };
@@ -1284,10 +1281,7 @@ fn dispatch(
 
             let (workload, max_friction) =
                 if profile.is_none() && workload.is_none() && loaded_policy.is_none() {
-                    (
-                        Some(WorkloadPersona::General),
-                        Some(FrictionTier::Tier1Cosmetic),
-                    )
+                    (Some(WorkloadPersona::General), max_friction)
                 } else {
                     (workload, max_friction)
                 };
@@ -1990,7 +1984,7 @@ fn dispatch(
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default();
             let timestamp = crate::report::format_rfc3339_utc(std::time::SystemTime::now());
-            let tx_id = format!("tx-{}-{}", now.as_nanos(), std::process::id());
+            let tx_id = crate::journal::new_transaction_id("tx", now, std::process::id());
             let profile_name = if let Some(pol) = &loaded_policy {
                 format!("custom (extends {})", pol.extends)
             } else if let Some(w) = workload {

@@ -1036,10 +1036,7 @@ fn dispatch_tool(
 
             let (workload, max_friction) =
                 if !has_profile_arg && !has_workload_arg && loaded_policy.is_none() {
-                    (
-                        Some(WorkloadPersona::General),
-                        Some(FrictionTier::Tier1Cosmetic),
-                    )
+                    (Some(WorkloadPersona::General), max_friction)
                 } else {
                     (workload, max_friction)
                 };

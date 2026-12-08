@@ -100,6 +100,12 @@ pub fn validate_date(date: &str) -> bool {
     if bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
+    if !bytes[0..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
     let y: u32 = match date[0..4].parse() {
         Ok(val) => val,
         Err(_) => return false,
@@ -137,19 +143,8 @@ pub fn current_date_utc() -> (i32, u32, u32) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let days = (secs / 86400) as i64;
-    // Euclidean affine transform for civil date from days since 1970-01-01
-    let z = days + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = (z - era * 146097) as u32;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    (y as i32, m, d)
+    let (year, month, day, _, _, _) = crate::report::civil_from_seconds(secs);
+    (year as i32, u32::from(month), u32::from(day))
 }
 
 /// Return today's UTC date in `YYYY-MM-DD` ISO format.
@@ -790,6 +785,9 @@ expires = "2028-06-30" # expiration date
         assert!(!validate_date("2026-01-32"));
         assert!(!validate_date("invalid-date"));
         assert!(!validate_date("2026/01/01"));
+        assert!(!validate_date("2027-+3-01"));
+        assert!(!validate_date("2027-01-+9"));
+        assert!(!validate_date("+202-01-01"));
     }
 
     #[test]

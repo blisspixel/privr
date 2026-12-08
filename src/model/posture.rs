@@ -165,6 +165,19 @@ impl DimensionMetrics {
             Some(bpos as u16)
         }
     }
+
+    /// Lower-bound compliance in basis points over all applicable controls
+    /// (evaluated + concealed). Moving any control to concealed never raises
+    /// this value.
+    pub fn lower_bound_basis_points(&self) -> Option<u16> {
+        let denom = self.applicable();
+        if denom == 0 {
+            None
+        } else {
+            let bpos = (self.compliant as u64 * 10_000) / (denom as u64);
+            Some(bpos as u16)
+        }
+    }
 }
 
 /// Multi-dimensional posture vector.
@@ -194,12 +207,22 @@ impl PostureVector {
         }
     }
 
-    /// Complete if every individual dimension has zero concealed controls.
+    /// Complete if at least one control was evaluated and every dimension has
+    /// zero concealed controls (matching `Summary::is_complete`).
     pub fn is_complete(&self) -> bool {
-        self.dimensions.values().all(|m| m.is_complete())
+        let total_evaluated: usize = self
+            .dimensions
+            .values()
+            .map(DimensionMetrics::evaluated)
+            .sum();
+        total_evaluated > 0 && self.dimensions.values().all(DimensionMetrics::is_complete)
     }
 
-    /// Check Pareto dominance against another posture vector.
+    /// Check Pareto dominance against another posture vector using each
+    /// dimension's exact lower bound `compliant / (compliant + drift + review + concealed)`.
+    ///
+    /// Comparing lower bounds ensures that decreasing visibility (turning a pass,
+    /// drift, or review into unknown/concealed) can never improve the ranking.
     pub fn pareto_compare(&self, other: &Self) -> Option<Ordering> {
         let mut greater_count = 0;
         let mut less_count = 0;
@@ -208,13 +231,21 @@ impl PostureVector {
             let m_self = self.dimensions.get(&dim).copied().unwrap_or_default();
             let m_other = other.dimensions.get(&dim).copied().unwrap_or_default();
 
-            let score_self = m_self.compliance_basis_points().unwrap_or(0);
-            let score_other = m_other.compliance_basis_points().unwrap_or(0);
+            let denom_self = m_self.applicable() as u128;
+            let denom_other = m_other.applicable() as u128;
+            let ord = match (denom_self, denom_other) {
+                (0, 0) => Ordering::Equal,
+                (0, _) => 0u128.cmp(&(m_other.compliant as u128)),
+                (_, 0) => (m_self.compliant as u128).cmp(&0u128),
+                (ds, do_) => {
+                    (m_self.compliant as u128 * do_).cmp(&(m_other.compliant as u128 * ds))
+                }
+            };
 
-            if score_self > score_other {
-                greater_count += 1;
-            } else if score_self < score_other {
-                less_count += 1;
+            match ord {
+                Ordering::Greater => greater_count += 1,
+                Ordering::Less => less_count += 1,
+                Ordering::Equal => {}
             }
         }
 
@@ -267,6 +298,15 @@ impl WorkloadPersona {
             Self::HighAssurance => "High Assurance / Air-Gapped",
         }
     }
+
+    /// Default per-control friction ceiling carried by this persona when no
+    /// explicit `--max-friction` override is supplied.
+    pub const fn default_max_friction(self) -> Option<FrictionTier> {
+        match self {
+            Self::General => Some(FrictionTier::Tier1Cosmetic),
+            Self::Developer | Self::Creative | Self::Mobile | Self::HighAssurance => None,
+        }
+    }
 }
 
 impl fmt::Display for WorkloadPersona {
@@ -275,7 +315,7 @@ impl fmt::Display for WorkloadPersona {
     }
 }
 
-/// A deterministic recommendation for improving posture within a friction budget.
+/// A deterministic recommendation for improving posture within a friction ceiling.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Recommendation {
     pub control_id: String,
@@ -454,5 +494,78 @@ mod tests {
         // Trade-off across dimensions: neither Pareto dominates the other
         assert_eq!(pv1.pareto_compare(&pv2), None);
         assert_eq!(pv1.pareto_compare(&pv1), Some(Ordering::Equal));
+    }
+
+    #[test]
+    fn empty_posture_vector_is_not_complete() {
+        let pv = PostureVector::new();
+        assert!(!pv.is_complete());
+    }
+
+    #[test]
+    fn pareto_compare_never_improves_when_visibility_decreases() {
+        let mut drifted = PostureVector::new();
+        let mut concealed = PostureVector::new();
+        for _ in 0..2 {
+            drifted.record(PostureDimension::ForensicResidue, Outcome::Pass);
+            concealed.record(PostureDimension::ForensicResidue, Outcome::Pass);
+        }
+        for _ in 0..3 {
+            drifted.record(PostureDimension::ForensicResidue, Outcome::Drift);
+            concealed.record(PostureDimension::ForensicResidue, Outcome::Unknown);
+        }
+        assert_ne!(concealed.pareto_compare(&drifted), Some(Ordering::Greater));
+        assert_eq!(
+            concealed
+                .dimensions
+                .get(&PostureDimension::ForensicResidue)
+                .unwrap()
+                .lower_bound_basis_points(),
+            Some(4000)
+        );
+
+        // Deterministic property sweep: moving any pass, drift, or review to
+        // unknown must never rank the less-visible vector strictly higher.
+        let mut seed: u64 = 0x5EED_1111_CAFE_BABE;
+        let mut next = || -> usize {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % 8) as usize
+        };
+        for _ in 0..256 {
+            let mut base = PostureVector::new();
+            for dim in PostureDimension::ALL {
+                let m = base.dimensions.get_mut(&dim).unwrap();
+                m.compliant = next();
+                m.drift = next();
+                m.review = next();
+                m.concealed = next();
+            }
+            for dim in PostureDimension::ALL {
+                let orig = *base.dimensions.get(&dim).unwrap();
+                if orig.compliant > 0 {
+                    let mut moved = base.clone();
+                    let m = moved.dimensions.get_mut(&dim).unwrap();
+                    m.compliant -= 1;
+                    m.concealed += 1;
+                    assert_ne!(moved.pareto_compare(&base), Some(Ordering::Greater));
+                }
+                if orig.drift > 0 {
+                    let mut moved = base.clone();
+                    let m = moved.dimensions.get_mut(&dim).unwrap();
+                    m.drift -= 1;
+                    m.concealed += 1;
+                    assert_ne!(moved.pareto_compare(&base), Some(Ordering::Greater));
+                }
+                if orig.review > 0 {
+                    let mut moved = base.clone();
+                    let m = moved.dimensions.get_mut(&dim).unwrap();
+                    m.review -= 1;
+                    m.concealed += 1;
+                    assert_ne!(moved.pareto_compare(&base), Some(Ordering::Greater));
+                }
+            }
+        }
     }
 }

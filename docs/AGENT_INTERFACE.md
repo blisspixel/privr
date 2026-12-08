@@ -81,8 +81,8 @@ Tools available in both launch modes:
 | `privr_check` | Evaluate the host against a profile |
 | `privr_explain` | Full detail for one control |
 | `privr_plan` | Read-only proposed change set with evaluated and unresolved counts and unresolved control IDs |
-| `privr_recommend` | Prioritized remediation recommendations based on workload persona and friction budget |
-| `privr_simulate` | Counterfactual projection of policy application without machine state mutation |
+| `privr_recommend` | Prioritized remediation recommendations based on workload persona and friction ceiling |
+| `privr_simulate` | Best-case counterfactual projection of policy application without machine state mutation (assumes every eligible write succeeds and verifies) |
 | `privr_history` | List transaction records by default. `purge: true` requests permanent deletion of records. |
 | `privr_clean` | Preview cleanup by default. `dry_run: false` requests permanent cleanup. |
 

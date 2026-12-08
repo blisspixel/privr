@@ -229,7 +229,7 @@ Externally managed controls are not overwritten.
 ## `recommend`
 
 `recommend` generates prioritized, explainable remediation recommendations
-based on evaluated machine drift, workload personas, and friction budgets.
+based on evaluated machine drift, workload personas, and friction ceilings.
 It examines the full eligible compiled catalogue across profiles, then applies
 the workload, dimension, and friction filters. This differs from `check`, which
 defaults to baseline. Only confirmed drift produces a recommendation. An empty
@@ -267,7 +267,8 @@ all five posture dimensions (`Behavioral & Commercial`, `Forensic Residue`,
 `Network Exposure`, `Diagnostic & Crash`, `Sensor & Perimeter`), distinguishing automated
 remediation candidates from unautomated drift. Text output displays dimension columns as
 `c/d/c` (`compliant / drift / could not tell`). Active policy exceptions remain respected
-and are excluded from counterfactual remediation.
+and are excluded from counterfactual remediation. The projection is a best case: it
+assumes every eligible automatic write succeeds and verifies on re-read.
 
 ## `clean` (alias: `purge`)
 

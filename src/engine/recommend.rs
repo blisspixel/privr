@@ -1,7 +1,7 @@
 //! Deterministic recommendation engine.
 //!
 //! Generates prioritized, explainable remediation recommendations based on
-//! evaluated host drift, workload personas, and friction budgets.
+//! evaluated host drift, workload personas, and friction ceilings.
 
 use crate::catalog::{Context, Control};
 use crate::engine::evaluate::{Mode, evaluate};
@@ -15,8 +15,15 @@ pub fn is_control_recommended_for_workload(
     workload: WorkloadPersona,
     max_friction: Option<FrictionTier>,
 ) -> bool {
-    if let Some(budget) = max_friction
-        && spec.friction > budget
+    // Restrictive controls always require an explicit `--profile restrictive`
+    // or custom policy rather than being enforced by a workload persona alone.
+    if spec.min_profile == crate::model::profile::Profile::Restrictive {
+        return false;
+    }
+
+    let effective_ceiling = max_friction.or_else(|| workload.default_max_friction());
+    if let Some(ceiling) = effective_ceiling
+        && spec.friction > ceiling
     {
         return false;
     }
@@ -196,12 +203,76 @@ mod tests {
             },
         );
 
-        let recs =
-            generate_recommendations(&[c1, c2], &ctx, &host, WorkloadPersona::General, None, None);
+        let recs = generate_recommendations(
+            &[c1, c2],
+            &ctx,
+            &host,
+            WorkloadPersona::Developer,
+            None,
+            None,
+        );
 
         assert_eq!(recs.len(), 2);
         assert_eq!(recs[0].control_id, "test.zero_friction");
         assert_eq!(recs[1].control_id, "test.high_friction");
+    }
+
+    #[test]
+    fn general_persona_carries_tier1_ceiling_and_personas_never_enforce_restrictive() {
+        let all = crate::catalog::all();
+        for control in &all {
+            // Naming `--workload general` must match the default general + tier1-cosmetic ceiling.
+            assert_eq!(
+                is_control_recommended_for_workload(&control.spec, WorkloadPersona::General, None),
+                is_control_recommended_for_workload(
+                    &control.spec,
+                    WorkloadPersona::General,
+                    Some(FrictionTier::Tier1Cosmetic),
+                ),
+                "default and explicit general persona must agree on {}",
+                control.spec.id
+            );
+
+            // No persona enforces restrictive-profile controls without an explicit profile/policy.
+            if control.spec.min_profile == crate::model::profile::Profile::Restrictive {
+                for persona in [
+                    WorkloadPersona::General,
+                    WorkloadPersona::Developer,
+                    WorkloadPersona::Creative,
+                    WorkloadPersona::Mobile,
+                    WorkloadPersona::HighAssurance,
+                ] {
+                    assert!(
+                        !is_control_recommended_for_workload(
+                            &control.spec,
+                            persona,
+                            Some(FrictionTier::Tier3IncompatibleOrTradeoff),
+                        ),
+                        "persona {} must not enforce restrictive control {}",
+                        persona,
+                        control.spec.id
+                    );
+                }
+            }
+        }
+
+        // An explicit `--max-friction` override still raises the ceiling for `general`.
+        let tier2 = make_test_control(
+            "test.tier2",
+            PostureDimension::ForensicResidue,
+            FrictionTier::Tier2WorkflowAltering,
+            |_| crate::engine::evaluate::Resolution::skipped(),
+        );
+        assert!(!is_control_recommended_for_workload(
+            &tier2.spec,
+            WorkloadPersona::General,
+            None,
+        ));
+        assert!(is_control_recommended_for_workload(
+            &tier2.spec,
+            WorkloadPersona::General,
+            Some(FrictionTier::Tier2WorkflowAltering),
+        ));
     }
 
     #[test]

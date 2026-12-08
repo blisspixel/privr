@@ -22,12 +22,7 @@ pub(crate) fn execute(
         .unwrap_or_default();
     let journal = TransactionJournal {
         schema: JOURNAL_SCHEMA,
-        transaction_id: format!(
-            "clean-{}-{}-{}",
-            now.as_secs(),
-            now.subsec_nanos(),
-            std::process::id()
-        ),
+        transaction_id: crate::journal::new_transaction_id("clean", now, std::process::id()),
         timestamp: crate::report::format_rfc3339_utc(std::time::SystemTime::now()),
         platform: crate::model::host::Platform::current().as_str().to_owned(),
         profile: format!("clean:{}", mode.as_str()),

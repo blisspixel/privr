@@ -63,10 +63,19 @@ profile:
 - **Erasure of local privacy residue.** Irreversible, behind its own verb, never
   part of an ordinary apply.
 
-Profile membership derives from a control's declared risk, breakage, and
-reversibility metadata rather than being assigned by hand, so `baseline` cannot
-silently accumulate breaking controls as the catalogue grows. Each profile's
-disclosure warns at the level of its highest-risk member.
+Profile membership is checked against a control's declared friction and
+remediation metadata by catalogue tests (no Tier 2+ automatic control sits in
+`baseline`, with deliberate non-automatic exceptions listed explicitly by ID
+and reason), so `baseline` cannot silently accumulate breaking controls as the
+catalogue grows. Each profile's disclosure warns at the level of its
+highest-risk member.
+
+Workload personas examine eligible controls across `baseline` and `strict`
+profiles subject to their exclusion set and default friction ceiling
+(`general` carries `tier1-cosmetic` whether defaulted or named explicitly;
+an explicit `--max-friction` overrides it). A persona never enforces
+`restrictive`-profile controls unless `--profile restrictive` or a custom
+policy is given; without one, `restrictive` controls remain in `review`.
 
 Built-in profiles are generated data, validated at build time, and carry the
 same digest treatment as the rest of the catalogue.
@@ -125,10 +134,11 @@ reports `drift` while exempted, with its exception state carried as a separate
 field. Comparable tools let an exemption suppress the finding itself, which
 loses the ability to distinguish an accepted risk from an absent one.
 
-Exceptions require an expiry. `privr` continues to evaluate and display excepted
-controls, active exceptions are counted separately, and an expired exception
-becomes drift again. Future team metadata may record an approver, but it must
-not change the local evaluation semantics.
+Exceptions require an expiry formatted strictly as `YYYY-MM-DD`. An exception
+is active through the end of its expiry date, UTC. `privr` continues to evaluate
+and display excepted controls, active exceptions are counted separately, and an
+expired exception becomes drift again. Future team metadata may record an
+approver, but it must not change the local evaluation semantics.
 
 ## Identity and versioning
 

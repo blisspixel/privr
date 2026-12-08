@@ -59,6 +59,8 @@ pub struct DoctorStorageFacts {
 pub struct DoctorCatalogFacts {
     pub total_controls: usize,
     pub stale_sources: usize,
+    #[serde(default)]
+    pub oldest_reviewed: String,
     pub last_reviewed: String,
 }
 
@@ -214,12 +216,22 @@ impl DoctorReport {
             "Active Controls",
             format!("{} controls", self.catalog.total_controls),
         );
+        let review_window = if !self.catalog.oldest_reviewed.is_empty()
+            && self.catalog.oldest_reviewed != self.catalog.last_reviewed
+        {
+            format!(
+                "reviewed {} to {}",
+                self.catalog.oldest_reviewed, self.catalog.last_reviewed
+            )
+        } else {
+            format!("reviewed {}", self.catalog.last_reviewed)
+        };
         row(
             &mut out,
             "Source Staleness",
             format!(
-                "{} stale sources (reviewed {})",
-                self.catalog.stale_sources, self.catalog.last_reviewed
+                "{} stale sources ({review_window})",
+                self.catalog.stale_sources
             ),
         );
         row(
@@ -534,9 +546,19 @@ fn diagnose_with_storage_facts(
         .iter()
         .filter(|c| match (&c.spec.verified_through, host.version.known()) {
             (Some(ceiling), Some(actual)) => actual.exceeds_ceiling(ceiling),
-            _ => false,
+            // Matches the evaluator: a host of unknown version cannot establish
+            // verified support against a ceilinged control.
+            (Some(_), None) => true,
+            (None, _) => false,
         })
         .count();
+
+    let oldest_reviewed = all_controls
+        .iter()
+        .flat_map(|c| c.sources.iter().map(|s| s.reviewed))
+        .min()
+        .unwrap_or("2026-10-20")
+        .to_string();
 
     let last_reviewed = all_controls
         .iter()
@@ -548,6 +570,7 @@ fn diagnose_with_storage_facts(
     let catalog_facts = DoctorCatalogFacts {
         total_controls: all_controls.len(),
         stale_sources,
+        oldest_reviewed,
         last_reviewed,
     };
 
@@ -631,7 +654,11 @@ mod tests {
         assert_eq!(report.schemas.report, crate::report::SCHEMA);
         assert_eq!(report.schemas.journal, crate::journal::JOURNAL_SCHEMA);
         assert!(report.catalog.total_controls > 0);
-        assert_eq!(report.catalog.stale_sources, 0);
+        let ceilinged = crate::catalog::all()
+            .iter()
+            .filter(|c| c.spec.verified_through.is_some())
+            .count();
+        assert_eq!(report.catalog.stale_sources, ceilinged);
         assert!(!report.storage.reparse_point);
         assert!(report.healthy);
 
@@ -785,5 +812,27 @@ mod tests {
                 .elevation_path
                 .contains("AuthorizationExecuteWithPrivileges")
         );
+    }
+
+    #[test]
+    fn unknown_host_version_counts_ceilinged_controls_as_stale_and_shows_review_range() {
+        let host = HostFacts::unknown(Platform::current());
+        let report = diagnose_test_host(&host);
+        let expected_stale = crate::catalog::all()
+            .iter()
+            .filter(|c| c.spec.verified_through.is_some())
+            .count();
+        assert_eq!(report.catalog.stale_sources, expected_stale);
+        assert!(!report.catalog.oldest_reviewed.is_empty());
+        assert!(report.catalog.oldest_reviewed <= report.catalog.last_reviewed);
+        let text = report.to_text(&Ui::plain());
+        assert!(text.contains(&report.catalog.oldest_reviewed));
+        assert!(text.contains(&report.catalog.last_reviewed));
+        if report.catalog.oldest_reviewed != report.catalog.last_reviewed {
+            assert!(text.contains(&format!(
+                "reviewed {} to {}",
+                report.catalog.oldest_reviewed, report.catalog.last_reviewed
+            )));
+        }
     }
 }

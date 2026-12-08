@@ -78,10 +78,10 @@ fixability are two facts.
 Verified support is tied to an operating-system version, build, edition,
 architecture, management mode, desktop, and adapter revision where relevant.
 
-Support degrades automatically when a control's review has gone stale or the
-host has moved beyond its last reviewed platform range. A control whose support
-is not `verified` cannot report `pass` and its remediation is forced to
-`audit_only`.
+Support degrades automatically when the host has moved beyond its last reviewed
+platform range or when the host version is unknown. Age-based review staleness
+is planned and tracked separately. A control whose support is not `verified`
+cannot report `pass` and its remediation is forced to `audit_only`.
 
 ### Reversibility
 
@@ -132,17 +132,19 @@ carry any approval semantics.
 Any summary, per section or overall, excludes controls that were not evaluated
 rather than counting them.
 
-An aggregate must never improve because visibility decreased. If access is
-denied or support degrades, the affected controls move out of the evaluated
-denominator and the report says so. A summary that rises when the tool can see
-less is the scoring form of a false pass.
+Comparisons and any published summary must never improve because visibility
+decreased. When ranking or comparing posture vectors (`pareto_compare`), privr
+uses the lower bound `compliant / (compliant + drift + review + concealed)` so
+turning an established result into `unknown` can never rank higher. A summary
+that rises when the tool can see less is the scoring form of a false pass.
 
 `privr` publishes no single privacy score.
-The current text posture percentage describes only evaluated controls, alongside
-the selected scope's completeness and all nonzero outcome counts. It is not a
-whole-machine privacy rating. Unknown, error, and not-checked counts stay in the
-headline even when no control was evaluated; in that case posture is unavailable
-rather than an established zero percent.
+The printed per-dimension percentage in text output covers evaluated controls
+only and is always qualified beside its unknown count, so that figure can rise
+when visibility falls while the accompanying unknown count discloses the lost
+visibility. It is not a whole-machine privacy rating. Unknown, error, and
+not-checked counts stay in the headline even when no control was evaluated; in
+that case posture is unavailable rather than an established zero percent.
 
 ## Drift definition
 

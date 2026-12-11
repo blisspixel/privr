@@ -106,6 +106,7 @@ pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
         cli.command,
         Some(
             Command::Version
+                | Command::Completions { .. }
                 | Command::Update { .. }
                 | Command::List { .. }
                 | Command::Explain { .. }
@@ -508,6 +509,12 @@ fn dispatch(
         all: false,
         compare: None,
     }) {
+        Command::Completions { shell } => {
+            use clap::CommandFactory;
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "privr", &mut script);
+            if out.write_all(&script).is_ok() { 0 } else { 2 }
+        }
         Command::Version => {
             let version = env!("CARGO_PKG_VERSION");
             let commit = env!("PRIVR_BUILD_COMMIT");

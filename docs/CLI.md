@@ -42,6 +42,7 @@ privr mcp [--allow-apply]
 privr doctor
 privr version
 privr update [--check] [--yes]
+privr completions <bash|zsh|fish|powershell|elvish>
 ```
 
 `privr` without a subcommand means `privr check`.
@@ -519,6 +520,25 @@ If the checkout stops being a git work tree between mode selection and the
 first git call, `update` prints the manual steps (`git pull`, then
 `cargo install --locked --path .`) and exits `5`. A failed fetch exits `3`. A
 failed fast-forward or install exits `4`.
+
+## `completions`
+
+`privr completions <shell>` prints a completion script for `bash`, `zsh`,
+`fish`, `powershell`, or `elvish` to standard output. It changes nothing and
+needs no journal or network. Redirect it where your shell loads completions:
+
+```sh
+privr completions bash > ~/.local/share/bash-completion/completions/privr
+privr completions zsh > "${fpath[1]}/_privr"
+privr completions fish > ~/.config/fish/completions/privr.fish
+```
+
+```powershell
+privr completions powershell >> $PROFILE
+```
+
+The scripts are generated at run time with `clap_complete` (same maintainers as
+`clap`), so they always match the installed binary.
 
 ## Selection
 

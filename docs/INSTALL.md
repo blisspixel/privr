@@ -79,6 +79,11 @@ every exit code and the source-checkout mode.
 
 Running the installer again also updates to the latest release.
 
+## Shell completions
+
+`privr completions <bash|zsh|fish|powershell|elvish>` prints a completion
+script; see [CLI.md](CLI.md#completions) for where each shell loads it.
+
 ## Verify a download yourself
 
 Download the archive for your platform and `SHA256SUMS` from the

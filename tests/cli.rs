@@ -50,6 +50,23 @@ fn help_exposes_the_canonical_workflow() {
 }
 
 #[test]
+fn completions_print_a_script_and_reject_unknown_shells() {
+    Command::cargo_bin("privr")
+        .expect("binary")
+        .args(["completions", "bash"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("_privr()"))
+        .stdout(predicate::str::contains("clean"));
+    Command::cargo_bin("privr")
+        .expect("binary")
+        .args(["completions", "nushell"])
+        .assert()
+        .code(2)
+        .stdout(predicate::str::is_empty());
+}
+
+#[test]
 fn version_reports_build_identity_and_preserves_the_version_flag() {
     let fixture = DoctorStorage::new();
     let output = fixture

@@ -66,8 +66,8 @@ Ordered by what makes privr most useful to a person on their own machine.
    Windows code signing and macOS notarization as soon as certificates exist.
 2. **A CLI that is easy and powerful.** One obvious entry point (`privr` shows
    your state and the next step), help grouped by workflow, consistent meters
-   and wording, shell completions ([#104](https://github.com/blisspixel/privr/issues/104)),
-   and JSON for everything.
+   and wording, shell completions, and JSON for everything are in place; next
+   is a man page generated at release time.
 3. **Clean more, everywhere.** Browser cookies, history, and site data as
    explicit targets with sign-out disclosure; Linux parity (package manager
    caches, thumbnails, Flatpak and Snap caches); macOS parity (user and system

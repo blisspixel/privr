@@ -118,18 +118,44 @@ probe file under validated storage.
 
 ## Approval
 
-All currently implemented MCP mutation paths require `--allow-apply` and
-an explicit `yes: true` tool argument. That argument comes from the caller.
-Review the plan, cleanup preview, or history before authorizing the operation.
-History purge and cleanup deletion are permanent. Apply also enforces the
-risk and elevation requirements for the selected controls.
+Every MCP mutation path requires a server started with `--allow-apply`.
 
-[Decision 8](DECISIONS.md#8-mutating-tools-are-absent-unless-explicitly-enabled) describes the
-release requirement for a separate terminal-originated approval token. The
-experimental interface still uses the confirmation argument described above.
-The CLI supports interactive section approval and noninteractive `--yes`.
-See [issue 88](https://github.com/blisspixel/privr/issues/88) and the [roadmap](../ROADMAP.md#next)
-for the MCP approval work.
+`privr_clean` without a preview, and without `trim`, asks the person when the
+request is a 2026-07-28 request whose client capabilities declare form
+elicitation (`"elicitation": {}` or `"elicitation": {"form": {}}`). The call
+returns an `InputRequiredResult` with one `elicitation/create` form request
+under the key `privr_clean_confirm`. Its message is the cleanup preview:
+selected target IDs, file counts, bytes, permanent deletion, and the limit
+that files held open by running applications are skipped. The form has one
+boolean field, `confirm`. The `requestState` is opaque, expires after ten
+minutes, is protected by an HMAC keyed per server process, and binds a digest
+of the target set that would run and of the `control`, `category`,
+`accept_risk`, and `polite` arguments.
+
+The client retries the same call with `inputResponses` and the echoed
+`requestState`. The clean runs only when the answer is `accept` with
+`confirm: true`, the state verifies, and a fresh selection produces the same
+digest. `decline`, `cancel`, or `confirm: false` return `isError: true` and
+remove nothing. A missing, forged, expired, already used, or stale state, or a
+changed target set or filter, returns a new form instead of cleaning. A
+`yes: true` argument does not skip the form. The confirmed clean uses the same
+executor and journal as every other clean. privr trusts the client to show
+the form to the person and return their answer, for this operation and no
+other.
+
+Every other mutation path, and every client that does not declare form
+elicitation, requires an explicit `yes: true` tool argument. That argument
+comes from the caller, so show the person the plan, cleanup preview, or
+history and ask them before setting it. This covers `privr_apply`,
+`privr_rollback`, `privr_history` purge, and `privr_clean` with `trim`; these
+never elicit. History purge and cleanup deletion are permanent. Apply also
+enforces the risk and elevation requirements for the selected controls.
+
+[Decision 8](DECISIONS.md#8-mutating-tools-are-absent-unless-explicitly-enabled)
+describes the release requirement for a separate terminal-originated approval
+token and the scoped exception for elicited cleanup
+([issue 88](https://github.com/blisspixel/privr/issues/88)). The CLI supports
+interactive section approval and noninteractive `--yes`.
 
 ## Token budget
 
@@ -137,7 +163,9 @@ Current check contract: control and section selectors define the scope before
 observation and aggregation, using the same compiled report builder as CLI
 `check`. Explicit control selection requests evaluation regardless of the
 profile; a section selector alone preserves the profile. Control selectors
-match an exact ID or case-sensitive prefix. Section selectors match an exact
+match an exact ID or a case-sensitive prefix of whole dotted segments in every
+tool, so `windows.browser` selects `windows.browser.edge` and `w` selects
+nothing. Section selectors match an exact
 name or prefix without ASCII case sensitivity. The two kinds combine with AND;
 repeated CLI selectors within one kind combine with OR.
 

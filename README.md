@@ -70,7 +70,8 @@ details, and `--no-input` to never prompt. Full reference:
   and reversible with `privr undo`, which refuses if something else changed the
   setting since.
 - **Works with agents.** `privr mcp` is a Model Context Protocol server:
-  read-only by default, mutation only when you enable it
+  read-only by default, mutation only when you enable it, and a clean
+  confirmed by you in your own app when it supports elicitation
   ([docs/AGENT_INTERFACE.md](docs/AGENT_INTERFACE.md)).
 
 ## Status

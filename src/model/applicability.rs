@@ -140,7 +140,7 @@ impl Predicate {
                 check(&host.session.can_act_as_user, |actual| actual == expected)
             }
             Self::Elevated(expected) => check(&host.elevated, |actual| actual == expected),
-            Self::Managed(expected) => check(&host.managed, |actual| actual == expected),
+            Self::Managed(expected) => check(&host.is_managed(), |actual| actual == expected),
         }
     }
 }
@@ -242,7 +242,7 @@ mod tests {
             architecture: Fact::Known(Architecture::X86_64),
             edition: Fact::Known("Professional".to_owned()),
             distribution: Fact::NotPresent,
-            managed: Fact::Known(false),
+            managed: Fact::Known(crate::model::host::Management::Unmanaged),
             write_model: Fact::Known(WriteModel::Mutable),
             container: Fact::Known(ContainerKind::None),
             session: SessionFacts::not_present(),

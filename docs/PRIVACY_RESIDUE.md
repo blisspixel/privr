@@ -115,8 +115,10 @@ Local privacy residue presents four distinct threat vectors:
   Captured memory and report contents depend on application configuration.
 - **Privacy risk:** Captured memory may contain sensitive process data. Do not
   assume every report contains a full heap or specific credentials.
-- **Prevention policy:** `SOFTWARE\Policies\Microsoft\Edge\MetricsReportingEnabled = 0`
-  stops transmission to Microsoft endpoints.
+- **Prevention policy:** For Microsoft Edge 122 and later,
+  `SOFTWARE\Policies\Microsoft\Edge\DiagnosticData = 1` (required data only)
+  stops optional diagnostic data, including crash reports. The older
+  `MetricsReportingEnabled` policy is obsolete after Edge 88 and has no effect.
 - **Clearing status:** Crash-data erasure is excluded by the roadmap. Disabling
   transmission does not establish that local crash reports are absent.
 

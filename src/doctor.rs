@@ -503,11 +503,14 @@ fn diagnose_with_storage_facts(
         elevation_path: elevation_path.to_string(),
     };
 
-    let (mgmt_status, mgmt_details) = match host.managed {
-        Fact::Known(true) => ("present", "device-management authority present"),
+    let (mgmt_status, mgmt_details) = match host.is_managed() {
+        Fact::Known(true) => (
+            "present",
+            "an organization manages this device; privr does not change its policy settings and cannot make it private",
+        ),
         Fact::Known(false) => (
             "absent",
-            "no directory-delivered policy or external MDM detected; scan-only protection active",
+            "no directory Group Policy or MDM enrollment detected; policy-store controls can be applied",
         ),
         Fact::Unknown => (
             "undetermined",
@@ -719,7 +722,9 @@ mod tests {
         host.architecture = Fact::Known(Architecture::Aarch64);
         host.container = Fact::Known(ContainerKind::Container);
         host.elevated = Fact::Known(true);
-        host.managed = Fact::Known(true);
+        host.managed = Fact::Known(crate::model::host::Management::Managed(vec![
+            crate::model::host::ManagementAuthority::Mdm,
+        ]));
 
         let report = diagnose_test_host(&host);
         assert_eq!(report.os.architecture, "aarch64");
@@ -727,7 +732,7 @@ mod tests {
         assert!(report.privilege.elevated);
         assert_eq!(report.management.status, "present");
 
-        host.managed = Fact::Known(false);
+        host.managed = Fact::Known(crate::model::host::Management::Unmanaged);
         let report2 = diagnose_test_host(&host);
         assert_eq!(report2.management.status, "absent");
     }

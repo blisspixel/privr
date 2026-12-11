@@ -3282,6 +3282,8 @@ expires = "2029-01-01"
         let mut host = HostFacts::unknown(Platform::Windows);
         host.version = Fact::Known(OsVersion::new(vec![10, 0, 26100], "10.0.26100"));
         host.elevated = Fact::Known(false);
+        // A machine policy store is only writable on a host known to be unmanaged.
+        host.managed = Fact::Known(crate::model::host::Management::Unmanaged);
         let target = Target::new(
             Hive::LocalMachine,
             r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient",

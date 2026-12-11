@@ -737,10 +737,14 @@ would distort every decision in this document.
 
 Consequences that follow, and that resolve real design questions:
 
-- **The default host is unmanaged.** Host-level management detection is
-  therefore not load-bearing, which is why reporting it as unknown costs almost
-  nothing. What matters is per-control: whether this specific setting is governed
-  by an authority, observed directly rather than inferred about the host.
+- **The default host is unmanaged.** What matters most is per-control: whether
+  this specific setting is governed by an authority, observed directly rather
+  than inferred about the host. Host-level detection is still used as a write
+  guard and a warning: on Windows, MDM enrollment and directory Group Policy are
+  detected from registry content (not key existence, which fires on unmanaged
+  machines), a managed host is warned that it cannot be made private, and no
+  policy store is written there. Where detection cannot read its signals, the
+  host is unknown and machine policy stores are not written.
 - **Managed hosts are supported by being honest about them, not by managing
   them.** Where an external authority governs a value, `privr` reports whether
   its effective value passes or drifts and stops there. It does not reapply, does

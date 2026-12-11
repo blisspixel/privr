@@ -290,7 +290,13 @@ mod tests {
             .into_iter()
             .find(|control| control.spec.id == "macos.analytics.share-mac")
             .unwrap();
-        for managed in [Fact::Unknown, Fact::Known(false), Fact::Known(true)] {
+        for managed in [
+            Fact::Unknown,
+            Fact::Known(crate::model::host::Management::Unmanaged),
+            Fact::Known(crate::model::host::Management::Managed(vec![
+                crate::model::host::ManagementAuthority::Mdm,
+            ])),
+        ] {
             let mut host = HostFacts::unknown(Platform::Macos);
             host.managed = managed;
             let context = Context::live(&host);

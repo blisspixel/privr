@@ -32,7 +32,8 @@
       "state": "not_present"
     },
     "managed": {
-      "state": "unknown"
+      "state": "known",
+      "value": "unmanaged"
     },
     "write_model": {
       "state": "known",

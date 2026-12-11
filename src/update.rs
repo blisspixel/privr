@@ -1,11 +1,18 @@
-//! `privr update`: bring the installed binary to the latest `main` of the git
-//! checkout it was built from.
+//! `privr update`: bring the installed binary up to date.
 //!
-//! Observation and decisions run through [`Host`], so they are tested with
-//! recorded git output and never touch a real repository, Cargo, or the
-//! network. Every subprocess uses a fixed program name and a fixed argument
-//! list; the only variable arguments are the checkout directory and the
-//! installed commit, both compiled into the binary.
+//! Two modes, chosen by [`select_mode`]. Source mode brings a binary that
+//! `cargo install` placed in Cargo's bin directory to the latest `main` of the
+//! git checkout it was built from. Release mode (see [`release`]) replaces any
+//! other binary, including every published release build, with the latest
+//! GitHub release after verifying its checksum.
+//!
+//! Source-mode observation and decisions run through [`Host`], so they are
+//! tested with recorded git output and never touch a real repository, Cargo,
+//! or the network. Every subprocess uses a fixed program name and a fixed
+//! argument list; the only variable arguments are the checkout directory and
+//! the installed commit, both compiled into the binary.
+
+mod release;
 
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -341,6 +348,7 @@ enum UpdateResult {
 #[derive(Serialize)]
 struct UpdateReport<'a> {
     schema: u8,
+    mode: &'static str,
     checkout: &'a str,
     installed_commit: Option<&'a str>,
     installed_dirty: Option<bool>,
@@ -430,6 +438,7 @@ fn finish(
     if options.format == OutputFormat::Json {
         let report = UpdateReport {
             schema: SCHEMA,
+            mode: "source",
             checkout,
             installed_commit: observation.installed.as_deref(),
             installed_dirty: observation.installed_dirty,
@@ -757,6 +766,26 @@ impl Host for SystemHost {
     }
 }
 
+/// How `privr update` replaces the running binary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// Fast-forward the embedded checkout and `cargo install` from it.
+    Source,
+    /// Download, verify, and swap in the latest published release.
+    Release,
+}
+
+/// Source mode only for a source build whose checkout still exists and whose
+/// running binary is the one `cargo install` replaces. A release build always
+/// uses release mode, whatever its paths look like.
+pub(crate) fn select_mode(channel: &str, checkout_usable: bool, in_cargo_bin: bool) -> Mode {
+    if channel == "source" && checkout_usable && in_cargo_bin {
+        Mode::Source
+    } else {
+        Mode::Release
+    }
+}
+
 /// Entry point for `privr update`.
 pub(crate) fn run(
     check: bool,
@@ -766,24 +795,35 @@ pub(crate) fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    let channel = env!("PRIVR_BUILD_CHANNEL");
     let source = env!("PRIVR_BUILD_SOURCE_DIR");
     let dir = PathBuf::from(source);
-    let checkout = (!source.is_empty()).then(|| redact(&dir));
-    if source.is_empty()
-        || !dir.is_absolute()
-        || !dir.join(".git").exists()
-        || !dir.join("Cargo.toml").is_file()
-    {
-        write_manual_steps(err, checkout.as_deref());
-        return 5;
-    }
-    let checkout = checkout.unwrap_or_default();
+    let checkout_usable = !source.is_empty()
+        && dir.is_absolute()
+        && dir.join(".git").exists()
+        && dir.join("Cargo.toml").is_file();
+    let in_cargo_bin = match (
+        std::env::current_exe(),
+        self_update::cargo_bin_dir_from_env(),
+    ) {
+        (Ok(exe), Some(bin_dir)) => self_update::is_in_dir(&exe, &bin_dir),
+        _ => false,
+    };
     let options = Options {
         check,
         yes,
         interactive: !no_input && io::stdin().is_terminal() && io::stdout().is_terminal(),
         format,
     };
+    if select_mode(channel, checkout_usable, in_cargo_bin) == Mode::Release {
+        let running = release::Running {
+            version: env!("CARGO_PKG_VERSION"),
+            channel,
+            target: release::release_target(std::env::consts::OS, std::env::consts::ARCH),
+        };
+        return release::run(&running, &options, out, err);
+    }
+    let checkout = redact(&dir);
     let installed_dirty = env!("PRIVR_BUILD_DIRTY").parse::<bool>().ok();
     let mut read_line = || {
         let mut input = String::new();
@@ -1415,5 +1455,27 @@ mod tests {
             observe(&mut host, Some(A), Some(false)),
             Err(ObserveError::Failed(_))
         ));
+    }
+
+    /// A release build never rebuilds from a checkout, and a source build
+    /// uses its checkout only when that checkout exists and `cargo install`
+    /// would replace the running binary.
+    #[test]
+    fn mode_selection_uses_source_only_for_a_cargo_installed_source_build() {
+        assert_eq!(select_mode("source", true, true), Mode::Source);
+        for (channel, checkout, cargo_bin) in [
+            ("release", true, true),
+            ("release", false, false),
+            ("source", false, true),
+            ("source", true, false),
+            ("source", false, false),
+            ("unknown", true, true),
+        ] {
+            assert_eq!(
+                select_mode(channel, checkout, cargo_bin),
+                Mode::Release,
+                "{channel} {checkout} {cargo_bin}"
+            );
+        }
     }
 }

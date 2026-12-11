@@ -52,22 +52,28 @@ pub use crate::model::profile::Profile;
 pub enum Command {
     /// Show package version and build identity.
     Version,
-    /// Update the installed binary to the latest `main` of its source checkout.
+    /// Update the installed binary to the latest release or source checkout.
     #[command(
-        about = "Update the installed binary to the latest main of its source checkout",
-        long_about = "Bring the installed binary up to the latest main of the git checkout it was\n\
-                      built from. This is the only privr command that contacts the network: it runs\n\
-                      git fetch in that checkout. Signed releases do not exist yet.\n\n\
-                      privr update refuses when the checkout is not on main, has uncommitted\n\
-                      tracked changes, or has diverged from origin/main. Otherwise it shows the\n\
-                      incoming commits, asks for confirmation, fast-forwards the checkout, and runs\n\
+        about = "Update the installed binary to the latest release or source checkout",
+        long_about = "Bring the installed binary up to date. This is the only privr command that\n\
+                      contacts the network, and only when invoked.\n\n\
+                      A binary installed from a release (or any binary not placed by cargo install)\n\
+                      updates from the latest GitHub release: it reads the release, downloads the\n\
+                      archive for this platform and SHA256SUMS with curl, verifies the SHA-256\n\
+                      before changing anything, and replaces the running executable. It never\n\
+                      downgrades.\n\n\
+                      A binary that cargo install built from a git checkout, while that checkout\n\
+                      still exists, updates from the checkout instead: it refuses when the checkout\n\
+                      is not on main, has uncommitted tracked changes, or has diverged from\n\
+                      origin/main; otherwise it fast-forwards and runs\n\
                       cargo install --locked --path <checkout>.\n\n\
                       Exit codes:\n  \
                         0  Up to date, installed, or cancelled at the prompt\n  \
                         1  --check only: an update is available\n  \
                         2  Usage or confirmation failure (no terminal and no --yes)\n  \
-                        3  Could not establish state (git missing or fetch failed)\n  \
-                        4  Fast-forward or install failed; the checkout may have moved\n  \
+                        3  Could not establish state (network, git, or response failure)\n  \
+                        4  Verification, fast-forward, or install failed (a failed\n     \
+                           checksum or version check changes nothing)\n  \
                         5  Refused before any change was made\n\n\
                       Examples:\n  \
                         privr update --check             Report whether an update is available\n  \
@@ -75,7 +81,7 @@ pub enum Command {
                         privr update --yes               Install without prompting"
     )]
     Update {
-        /// Report status only. Fetches, but changes nothing.
+        /// Report status only. Reads release or remote state, changes nothing.
         #[arg(long)]
         check: bool,
         /// Confirm the update without prompting.

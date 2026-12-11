@@ -515,16 +515,17 @@ fn dispatch(
             let rustc = env!("PRIVR_BUILD_RUSTC");
             let profile = env!("PRIVR_BUILD_PROFILE");
             let dirty = env!("PRIVR_BUILD_DIRTY");
+            let channel = env!("PRIVR_BUILD_CHANNEL");
             let result = if cli.format == OutputFormat::Json {
                 let report = serde_json::json!({
                     "version": version, "commit": commit, "dirty": dirty.parse::<bool>().ok(),
-                    "target": target, "rustc": rustc, "profile": profile,
+                    "target": target, "rustc": rustc, "profile": profile, "channel": channel,
                 });
                 writeln!(out, "{report}")
             } else {
                 writeln!(
                     out,
-                    "privr {version}\nCommit: {commit}\nTracked changes: {dirty}\nTarget: {target}\nCompiler: {rustc}\nProfile: {profile}"
+                    "privr {version}\nCommit: {commit}\nTracked changes: {dirty}\nTarget: {target}\nCompiler: {rustc}\nProfile: {profile}\nBuild: {channel}"
                 )
             };
             if result.is_err() { 2 } else { 0 }

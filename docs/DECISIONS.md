@@ -593,6 +593,17 @@ Supporting requirements:
 - Panic behavior must unwind. Aborting skips destructors, which would prevent an
   interrupted apply from flushing its transaction journal.
 
+Amendment (release binaries): the owner chose to publish release archives and
+the one-line installers before code signing, so a normal user needs neither a
+Rust toolchain nor a build. Each archive is checksummed and carries a GitHub
+artifact attestation (signed build provenance), the installers and
+`privr update` refuse on a checksum mismatch, and [INSTALL.md](INSTALL.md)
+states that the binaries are not yet code-signed. This replaces the "until
+signed release artifacts exist" rule above. Authenticode signing, macOS
+notarization, and the other open items in
+[SUPPLY_CHAIN.md](SUPPLY_CHAIN.md#current-release-pipeline) remain required
+before a stable release.
+
 ## 20. Profiles are an ordered ladder, and tradeoffs are a separate axis
 
 Status: decided. Names are provisional.

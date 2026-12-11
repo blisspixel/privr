@@ -1,9 +1,10 @@
 //! Executable placement for `privr update`.
 //!
 //! Windows refuses to overwrite a running executable but permits renaming it.
-//! Before `cargo install` replaces the running binary, the binary is renamed to
-//! a sibling `<name>.old`, restored if the install fails, and removed on a
-//! later run. Other platforms replace the file by rename and need none of this.
+//! Before `cargo install` or a release download replaces the running binary,
+//! the binary is renamed to a sibling `<name>.old`, restored if the
+//! replacement fails, and removed on a later run. Other platforms replace the
+//! file by an atomic rename within its directory and need none of this.
 
 use std::ffi::OsString;
 use std::fs;
@@ -97,6 +98,134 @@ pub(crate) fn move_aside(exe: &Path) -> io::Result<MovedAside> {
     })
 }
 
+/// Sibling path a replacement executable is staged at before the swap.
+fn staged_path(exe: &Path) -> PathBuf {
+    let mut name = OsString::from(".");
+    name.push(exe.file_name().unwrap_or_default());
+    name.push(".new");
+    exe.with_file_name(name)
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Why replacing the running executable failed.
+#[derive(Debug)]
+pub(crate) struct ReplaceFailure {
+    /// Operator-facing explanation, including what happened to the previous
+    /// executable.
+    pub(crate) note: String,
+    /// The previous executable is still at its original path.
+    pub(crate) previous_intact: bool,
+}
+
+/// Replace `exe` with a copy of `new`.
+///
+/// The copy is staged beside `exe` so the final step is a rename within one
+/// directory. On Windows the running executable is moved aside first and
+/// restored if the swap fails. On other platforms the rename is atomic, so
+/// `exe` is either the previous or the new file, never a partial one.
+pub(crate) fn replace_executable(exe: &Path, new: &Path) -> Result<(), ReplaceFailure> {
+    let staged = staged_path(exe);
+    let unchanged = |what: &str, error: io::Error| ReplaceFailure {
+        note: format!("{what} failed ({error}); the previous executable was not changed"),
+        previous_intact: true,
+    };
+    let _ = fs::remove_file(&staged);
+    let staging = fs::copy(new, &staged)
+        .and_then(|_| make_executable(&staged))
+        .and_then(|()| fs::OpenOptions::new().write(true).open(&staged)?.sync_all());
+    if let Err(error) = staging {
+        let _ = fs::remove_file(&staged);
+        return Err(unchanged("staging the new executable", error));
+    }
+    if !MOVE_ASIDE_REQUIRED {
+        return fs::rename(&staged, exe).map_err(|error| {
+            let _ = fs::remove_file(&staged);
+            unchanged("replacing the executable", error)
+        });
+    }
+    let moved = match move_aside(exe) {
+        Ok(moved) => moved,
+        Err(error) => {
+            let _ = fs::remove_file(&staged);
+            return Err(unchanged(
+                "moving the running executable aside (close other privr processes and retry)",
+                error,
+            ));
+        }
+    };
+    if let Err(error) = fs::rename(&staged, exe) {
+        let _ = fs::remove_file(&staged);
+        let (restored, previous_intact) = match moved.restore() {
+            Ok(true) => ("the previous executable was restored", true),
+            Ok(false) => (
+                "a file already occupies the executable path; the previous one was kept with an .old suffix",
+                false,
+            ),
+            Err(_) => (
+                "could not restore the previous executable; it remains with an .old suffix",
+                false,
+            ),
+        };
+        return Err(ReplaceFailure {
+            note: format!("replacing the executable failed ({error}); {restored}"),
+            previous_intact,
+        });
+    }
+    Ok(())
+}
+
+/// Create a new, empty, owner-only directory for update downloads.
+pub(crate) fn create_scratch_dir() -> io::Result<PathBuf> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    let dir = std::env::temp_dir().join(format!("privr-update-{}-{nanos}", std::process::id()));
+    // `create` fails if the path exists, so a planted directory is never used.
+    private_dir_builder().create(&dir)?;
+    Ok(dir)
+}
+
+#[cfg(unix)]
+fn private_dir_builder() -> fs::DirBuilder {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder
+}
+
+#[cfg(not(unix))]
+fn private_dir_builder() -> fs::DirBuilder {
+    fs::DirBuilder::new()
+}
+
+/// A system tool invoked by `privr update` with fixed arguments.
+///
+/// On Windows the copy shipped in `System32` is used, so a same-named file in
+/// the executable's own directory or the working directory is never run.
+/// Elsewhere the tool is resolved from `PATH`, as `git` and `cargo` are.
+pub(crate) fn system_tool(name: &str) -> PathBuf {
+    if cfg!(windows) {
+        let root = absolute(std::env::var_os("SystemRoot"))
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let tool = root.join("System32").join(format!("{name}.exe"));
+        if tool.is_file() {
+            return tool;
+        }
+    }
+    PathBuf::from(name)
+}
+
 /// Best effort: remove a `.old` executable left by an earlier update.
 pub(crate) fn remove_stale() {
     if !MOVE_ASIDE_REQUIRED {
@@ -177,5 +306,62 @@ mod tests {
         assert_eq!(fs::read(&exe).expect("new kept"), b"new");
 
         fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    fn replace_executable_swaps_in_a_copy_and_leaves_no_staging_file() {
+        let dir = create_scratch_dir().expect("scratch");
+        let exe = dir.join("privr.exe");
+        let new = dir.join("download");
+        fs::write(&exe, b"previous").expect("write exe");
+        fs::write(&new, b"replacement").expect("write new");
+
+        replace_executable(&exe, &new).expect("replace");
+        assert_eq!(fs::read(&exe).expect("read exe"), b"replacement");
+        assert!(!staged_path(&exe).exists());
+        assert!(
+            new.exists(),
+            "the source of the copy is left for the caller"
+        );
+        if MOVE_ASIDE_REQUIRED {
+            assert_eq!(fs::read(old_path(&exe)).expect("old"), b"previous");
+        }
+        fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    /// A replacement that cannot be staged never touches the executable.
+    #[test]
+    fn replace_executable_failure_leaves_the_previous_executable_in_place() {
+        let dir = create_scratch_dir().expect("scratch");
+        let exe = dir.join("privr.exe");
+        fs::write(&exe, b"previous").expect("write exe");
+
+        let failure = replace_executable(&exe, &dir.join("missing")).expect_err("must fail");
+        assert!(failure.previous_intact);
+        assert!(failure.note.contains("not changed"), "{}", failure.note);
+        assert_eq!(fs::read(&exe).expect("read exe"), b"previous");
+        assert!(!staged_path(&exe).exists());
+        assert!(!old_path(&exe).exists());
+        fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    fn scratch_directories_are_new_and_distinct() {
+        let first = create_scratch_dir().expect("first");
+        let second = create_scratch_dir().expect("second");
+        assert_ne!(first, second);
+        assert!(fs::read_dir(&first).expect("read").next().is_none());
+        fs::remove_dir_all(&first).expect("clean up");
+        fs::remove_dir_all(&second).expect("clean up");
+    }
+
+    #[test]
+    fn system_tool_prefers_the_windows_system_copy() {
+        let curl = system_tool("curl");
+        if cfg!(windows) && curl.is_absolute() {
+            assert!(curl.ends_with(Path::new("System32").join("curl.exe")));
+        } else {
+            assert_eq!(curl, PathBuf::from("curl"));
+        }
     }
 }

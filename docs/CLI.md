@@ -437,13 +437,63 @@ unreadable or malformed present file does not permit a lower-priority fallback.
 
 ## `update`
 
-`update` brings the installed binary up to the latest `main` of the git
-checkout it was built from. Signed releases do not exist yet, so that checkout
-is the only source. The build embeds the checkout's absolute path; reports show
-it with the home directory replaced by `~`.
+`update` brings the installed binary up to date. It is the only command that
+contacts the network, and only when invoked. Installing is covered in
+[INSTALL.md](INSTALL.md).
 
-It is the only command that contacts the network, and only when invoked. It
-runs `git fetch --prune origin` in the checkout, then reports the installed
+It runs in one of two modes:
+
+- **Source mode** when the binary is a source build (`privr version` reports
+  `Build: source`), the git checkout it was built from still exists, and the
+  running binary is in Cargo's bin directory (`$CARGO_INSTALL_ROOT/bin`,
+  `$CARGO_HOME/bin`, or `~/.cargo/bin`), so `cargo install` replaces it.
+- **Release mode** otherwise, including every binary built by the release
+  workflow (`Build: release`). The workflow sets a build-time marker, so this
+  never depends on where the binary happens to live.
+
+`--format json` reports carry `"mode": "source"` or `"mode": "release"`.
+
+### Release mode
+
+Release mode reads the latest release from
+`https://api.github.com/repos/blisspixel/privr/releases/latest` with the system
+`curl` (HTTPS only, user configuration ignored) and compares its
+`vMAJOR.MINOR.PATCH` tag with the running version. A draft, pre-release, or
+malformed response is a failed observation (exit `3`), never "up to date".
+
+`update --check` changes nothing. It exits `0` when the running version equals
+or is newer than the latest release, and `1` when a newer release exists.
+
+Without `--check`, `update` does nothing when no newer release exists; it
+never downgrades. It refuses with exit `5` when the latest release does not
+publish both this platform's archive and `SHA256SUMS`. Otherwise it asks for
+confirmation (default no), naming the executable it will replace; `--yes`
+skips the prompt, and without a terminal and without `--yes` it exits `2`.
+
+On confirmation it downloads the archive and `SHA256SUMS` into a new private
+temporary directory, from URLs built from the validated tag rather than taken
+from the response. Before anything is replaced:
+
+- `SHA256SUMS` must list the archive exactly once and be well formed;
+- the archive's SHA-256 must match that entry;
+- the archive must contain the expected binary, extracted alone with the
+  system `tar`;
+- that binary must report exactly the release version.
+
+Any failure exits `4` and changes nothing. A failed download exits `3`. The
+binary is then copied beside the running executable and renamed over it: an
+atomic rename on macOS and Linux; on Windows the running executable is first
+renamed to `privr.exe.old`, restored if the swap fails, and deleted on a later
+run. A failed replacement exits `4`. The temporary directory is always
+removed.
+
+### Source mode
+
+Source mode brings the binary up to the latest `main` of the git checkout it
+was built from. The build embeds the checkout's absolute path; reports show it
+with the home directory replaced by `~`.
+
+It runs `git fetch --prune origin` in the checkout, then reports the installed
 commit, the checkout `HEAD`, `origin/main`, and the subjects of commits not
 yet installed. Up to date means the installed binary was built from a clean
 tree at exactly `origin/main`; the checkout's state never substitutes for that.
@@ -461,15 +511,14 @@ no). `--yes` skips the prompt; without a terminal and without `--yes` it exits
 standard error. When the checkout is already at `origin/main` but the
 installed binary is older, it rebuilds without merging.
 
-On Windows a running executable cannot be overwritten. When the running
-binary is the one Cargo will replace (`$CARGO_INSTALL_ROOT/bin`,
-`$CARGO_HOME/bin`, or `~/.cargo/bin`), it is renamed to `privr.exe.old`
-first, restored if the install fails, and deleted on a later run. Otherwise
-the running binary is left alone and the report names the install directory.
+On Windows a running executable cannot be overwritten, so the running binary
+is renamed to `privr.exe.old` first, restored if the install fails, and
+deleted on a later run.
 
-If the embedded checkout is missing or is not a git checkout, `update` prints
-the manual steps (`git pull`, then `cargo install --locked --path .`) and exits
-`5`. A failed fetch exits `3`. A failed fast-forward or install exits `4`.
+If the checkout stops being a git work tree between mode selection and the
+first git call, `update` prints the manual steps (`git pull`, then
+`cargo install --locked --path .`) and exits `5`. A failed fetch exits `3`. A
+failed fast-forward or install exits `4`.
 
 ## Selection
 
@@ -503,7 +552,7 @@ completeness rules.
 | `1` | Complete check with enforce-mode drift, or `update --check` found an update |
 | `2` | Usage, policy parsing, or confirmation failure |
 | `3` | Incomplete result caused by unknown state, unsupported scope, missing privilege, or failed observation |
-| `4` | Apply or rollback failed or was interrupted, and state may be partially changed |
+| `4` | Apply, rollback, or update failed or was interrupted, and state may be partially changed; a release update whose verification fails also exits `4` and changes nothing |
 | `5` | Operation refused before any change was made, and nothing was changed |
 
 When drift and incomplete results coexist, `3` wins and the JSON report retains
@@ -551,4 +600,5 @@ whether it is retained.
 - Sensitive values never appear in arguments, prompts, progress output, or
   errors.
 - Normal commands do not use the network. Only an explicit `privr update`
-  contacts the checkout's git remote.
+  does: release mode contacts `api.github.com` and `github.com` through the
+  system `curl`; source mode contacts the checkout's git remote.

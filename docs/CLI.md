@@ -322,7 +322,12 @@ deleted files.
 
 SIGINT and SIGTERM request a stop between files. An interrupted run prints its
 partial totals and exits `4`; MCP returns the same partial report with
-`isError: true`. Failed targets or progress-journal writes stop later targets.
+`isError: true`. Cleanup removes everything it can. Files that are locked by
+a running application or deny access are skipped, counted per target, and
+summarized (`Skipped: N locked (in use), M access denied`); they do not stop the
+run or fail it, and cleanup never kills applications or bypasses locks. A target
+that cannot be processed at all is reported as failed, later targets still run,
+and the run exits `4`. A failed progress-journal write stops later targets.
 Failure to prepare the journal refuses cleanup before deletion (exit `5`).
 External hardware maintenance completes its current subprocess before the
 cancellation request is reconciled; it is journaled separately before execution.

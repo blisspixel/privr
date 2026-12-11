@@ -99,9 +99,12 @@ fn run_with(
             break;
         }
         let item = purge(spec, cancellation);
+        // Locked (in use) and access-denied files are skipped and counted, not
+        // failures: cleanup removes everything it can and never bypasses locks.
+        // A target-level error fails that target, and later targets still run.
         let status = if cancellation.requested() {
             CleanupStatus::Interrupted
-        } else if item.error.is_some() || item.files_retained > 0 || item.files_denied > 0 {
+        } else if item.error.is_some() {
             CleanupStatus::Failed
         } else {
             CleanupStatus::Completed
@@ -119,7 +122,7 @@ fn run_with(
             progress(&mut journal).status = status;
         }
         if !checkpoint(&mut journal, &mut save, &mut journal_error)
-            || status != CleanupStatus::Completed
+            || status == CleanupStatus::Interrupted
         {
             break;
         }
@@ -389,48 +392,79 @@ mod tests {
     }
 
     #[test]
-    fn retained_files_fail_the_run_and_stop_later_targets() {
+    fn locked_and_denied_files_are_skipped_and_later_targets_still_run() {
         let (targets, journal) = fixtures(false);
+        let mut last = None;
         let report = run_with(
             journal,
             PurgeMode::Aggressive,
             &targets,
             &Cancellation::default(),
-            |_| Ok(()),
+            |journal| {
+                last = journal.cleanup.clone();
+                Ok(())
+            },
             |spec, cancellation| {
-                assert_eq!(spec.id, "first");
                 let mut item = removed(spec, cancellation);
-                item.files_retained = 1;
+                if spec.id == "first" {
+                    item.files_retained = 1;
+                    item.files_denied = 5;
+                }
                 item
             },
             no_trim,
         )
         .unwrap();
-        assert_eq!(report.status, Some(CleanupStatus::Failed));
-        assert_eq!(report.items.len(), 1);
+        assert_eq!(report.status, Some(CleanupStatus::Completed));
+        assert_eq!(report.items.len(), 2);
+        assert_eq!(report.items[0].files_retained, 1);
+        assert_eq!(report.items[0].files_denied, 5);
+        assert_eq!(report.total_files_affected, 4);
+        let last = last.unwrap();
+        assert_eq!(last.status, CleanupStatus::Completed);
+        assert_eq!(last.targets[0].files_retained, 1);
+        assert_eq!(last.targets[0].files_denied, 5);
+        assert!(
+            last.targets
+                .iter()
+                .all(|target| target.status == CleanupStatus::Completed)
+        );
     }
 
     #[test]
-    fn permission_denied_files_fail_the_run_and_stop_later_targets() {
-        let (targets, journal) = fixtures(false);
+    fn a_target_error_fails_the_run_but_later_targets_still_run_and_trim_does_not() {
+        let (targets, journal) = fixtures(true);
+        let mut last = None;
         let report = run_with(
             journal,
             PurgeMode::Aggressive,
             &targets,
             &Cancellation::default(),
-            |_| Ok(()),
+            |journal| {
+                last = journal.cleanup.clone();
+                Ok(())
+            },
             |spec, cancellation| {
-                assert_eq!(spec.id, "first");
                 let mut item = removed(spec, cancellation);
-                item.files_denied = 1;
+                if spec.id == "first" {
+                    item.files_removed = 0;
+                    item.bytes_reclaimed = 0;
+                    item.error = Some("root unavailable".to_owned());
+                }
                 item
             },
             no_trim,
         )
         .unwrap();
+        // A failed target must never be reported as a completed run.
         assert_eq!(report.status, Some(CleanupStatus::Failed));
-        assert_eq!(report.items.len(), 1);
-        assert_eq!(report.items[0].files_denied, 1);
+        assert_eq!(report.items.len(), 2);
+        assert_eq!(report.total_files_affected, 2);
+        let last = last.unwrap();
+        assert_eq!(last.status, CleanupStatus::Failed);
+        assert_eq!(last.targets[0].status, CleanupStatus::Failed);
+        assert_eq!(last.targets[1].status, CleanupStatus::Completed);
+        assert_eq!(last.trim, Some(CleanupStatus::Pending));
     }
 
     #[test]

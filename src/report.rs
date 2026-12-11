@@ -1355,42 +1355,27 @@ pub fn render_purge_report(
         out.push_str(&format!("  {}\n", ui.paint(style::HEADING, group_title)));
         for item in group_items {
             let bullet = if ui.unicode() { "•" } else { "*" };
-            let outcome =
-                if item.error.is_some() || item.files_retained > 0 || item.files_denied > 0 {
-                    Outcome::Error
-                } else {
-                    Outcome::Pass
-                };
-            let tag = ui.paint(style::outcome_style(outcome), bullet);
+            let skipped = item.files_retained > 0 || item.files_denied > 0;
+            let tag = if item.error.is_some() {
+                ui.paint(style::outcome_style(Outcome::Error), bullet)
+            } else if skipped {
+                ui.paint(style::CAVEAT, bullet)
+            } else {
+                ui.paint(style::outcome_style(Outcome::Pass), bullet)
+            };
             if let Some(error) = &item.error {
                 out.push_str(&format!("    {tag} {}: {error}\n", item.title));
             }
-            if item.files_retained > 0 || item.files_denied > 0 {
+            if skipped {
                 let mut reasons = Vec::new();
                 if item.files_retained > 0 {
-                    let files_word = if item.files_retained == 1 {
-                        "file"
-                    } else {
-                        "files"
-                    };
-                    reasons.push(format!(
-                        "{} in-use {files_word} retained",
-                        item.files_retained
-                    ));
+                    reasons.push(format!("{} locked", item.files_retained));
                 }
                 if item.files_denied > 0 {
-                    let files_word = if item.files_denied == 1 {
-                        "file"
-                    } else {
-                        "files"
-                    };
-                    reasons.push(format!(
-                        "{} {files_word} could not be removed (permission denied)",
-                        item.files_denied
-                    ));
+                    reasons.push(format!("{} access denied", item.files_denied));
                 }
                 out.push_str(&format!(
-                    "    {tag} {}: {} reclaimed ({} {} removed, {})\n",
+                    "    {tag} {}: {} reclaimed ({} {} removed, skipped {})\n",
                     item.title,
                     format_byte_size(item.bytes_reclaimed),
                     item.files_removed,
@@ -1445,6 +1430,13 @@ pub fn render_purge_report(
         count_label(attempted, "target", "targets"),
         format_byte_size(report.total_bytes_affected)
     ));
+    let locked: usize = report.items.iter().map(|item| item.files_retained).sum();
+    let denied: usize = report.items.iter().map(|item| item.files_denied).sum();
+    if locked > 0 || denied > 0 {
+        out.push_str(&format!(
+            "Skipped: {locked} locked (in use), {denied} access denied. Close the owning applications, or run elevated, to remove them.\n"
+        ));
+    }
 
     if let Some(error) = &report.journal_error {
         out.push_str(&format!("Journal error: {error}\n"));
@@ -3441,10 +3433,14 @@ mod tests {
         };
 
         let rendered = render_purge_report(&Ui::plain(), &report, None);
+        assert!(
+            rendered
+                .contains("In-use target: 1.00 KiB reclaimed (2 files removed, skipped 1 locked)")
+        );
         assert!(rendered.contains(
-            "In-use target: 1.00 KiB reclaimed (2 files removed, 1 in-use file retained)"
+            "Permission-denied target: 512 B reclaimed (1 file removed, skipped 2 access denied)"
         ));
-        assert!(rendered.contains("Permission-denied target: 512 B reclaimed (1 file removed, 2 files could not be removed (permission denied))"));
+        assert!(rendered.contains("Skipped: 1 locked (in use), 2 access denied."));
     }
 
     #[test]

@@ -68,6 +68,7 @@ fn version_reports_build_identity_and_preserves_the_version_flag() {
     assert_eq!(report["target"], env!("PRIVR_BUILD_TARGET"));
     assert_eq!(report["rustc"], env!("PRIVR_BUILD_RUSTC"));
     assert_eq!(report["profile"], env!("PRIVR_BUILD_PROFILE"));
+    assert_eq!(report["channel"], env!("PRIVR_BUILD_CHANNEL"));
     fixture
         .command()
         .arg("--version")

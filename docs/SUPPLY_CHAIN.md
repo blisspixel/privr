@@ -126,6 +126,27 @@ reputation checks. Microsoft's current guidance is that reputation accrues
 regardless of certificate class, so the release plan should not assume signing
 alone removes the first-run warning.
 
+### Current release pipeline
+
+`.github/workflows/release.yml` runs on a pushed `v*` tag (or manually for an
+existing tag). It checks that the tag matches the `Cargo.toml` version, then
+builds with the toolchain pinned in `rust-toolchain.toml`, `--locked`, no build
+cache, and `PRIVR_RELEASE_BUILD=1`, which `build.rs` records so the binary
+reports `Build: release` and `privr update` uses release mode. Targets:
+Windows x64 and ARM64 (static C runtime), macOS x64 and ARM64, and Linux x64
+and ARM64 (static musl). Native targets are smoke-tested. A separate job with
+only `id-token` and `attestations` write writes `SHA256SUMS` and a GitHub
+artifact attestation for every archive; a final job with only `contents`
+write verifies the checksums again and uploads to the release. Actions are
+pinned to full commit identifiers and checkouts do not persist credentials.
+
+Done from the list above: x64 and ARM64 builds in a dedicated workflow,
+SHA-256 checksums, and provenance attestations. Still open: Authenticode
+signing, macOS Developer ID signing and notarization, an SBOM, two-person
+release approval (a protected environment), and clean-VM verification before
+publication. Until those land, a release is integrity-checked and attested but
+not code-signed, and [INSTALL.md](INSTALL.md) says so.
+
 **No binary is published for a platform whose adapters are unimplemented.** A
 download that reports nothing useful is worse than no download, and it converts
 an honest status statement into a broken promise at the moment someone runs it.
@@ -145,14 +166,32 @@ command-line tools. Two properties keep that compatible with the trust model:
 Package manager entries are listed alongside the one-line installer rather than
 buried, because a signed package flow is preferable for operators who want one.
 
-Until signed release artifacts exist, the README documents building from source.
-An installer that fetches unsigned binaries would undercut the trust position it
-is meant to support.
+The installers (`install.sh`, `install.ps1`) download the release archive and
+`SHA256SUMS` over HTTPS, refuse on a mismatch, and, when an authenticated `gh`
+is present, refuse unless `gh attestation verify` succeeds. They install into a
+per-user directory and never elevate. [INSTALL.md](INSTALL.md) documents
+install, update, verification, and removal; building from source remains
+documented there.
 
 ## Update ownership
 
-There is no elevated self-updater. Package managers or explicit user downloads
-own binary updates. Catalogue and binary updates remain separate trust events.
+There is no elevated self-updater. `privr update` runs as the invoking user and
+only when invoked. In release mode it reads the latest release from the GitHub
+API, refuses downgrades, downloads from URLs built from compiled constants and
+the validated tag, and replaces the running executable only after the archive
+matches its single `SHA256SUMS` entry and the extracted binary reports the
+expected version. HTTP and extraction use the operating system's `curl` and
+`tar` with fixed arguments, so no networking, TLS, or archive crate is linked;
+the dependency denylist and the offline guarantee for every other command are
+unchanged. The one added crate is `sha2` for the digest.
+
+What this protects against, honestly stated: corruption and tampering in
+transit or at the download host. It does not protect against an attacker who
+can publish release assets, since that attacker can replace the archive and
+`SHA256SUMS` together. The attestation closes that gap only when someone
+verifies it; `privr update` does not link a Sigstore verifier, and the
+installers verify it only when `gh` is available. Code signing remains the
+planned answer. Catalogue and binary updates remain separate trust events.
 
 Published versions are never silently replaced. A compromised signing key or
 release workflow requires a documented revocation and recovery procedure before

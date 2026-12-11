@@ -29,11 +29,21 @@ fn main() {
         );
     }
 
-    // Source checkout used only by `privr update`. Reports show it redacted.
+    // The release workflow sets PRIVR_RELEASE_BUILD=1. A release binary
+    // updates from published releases and carries no source checkout path.
+    let release = env::var("PRIVR_RELEASE_BUILD").is_ok_and(|value| value == "1");
     build_value(
-        "PRIVR_BUILD_SOURCE_DIR",
-        &env::var("CARGO_MANIFEST_DIR").unwrap_or_default(),
+        "PRIVR_BUILD_CHANNEL",
+        if release { "release" } else { "source" },
     );
+
+    // Source checkout used only by `privr update`. Reports show it redacted.
+    let source_dir = if release {
+        String::new()
+    } else {
+        env::var("CARGO_MANIFEST_DIR").unwrap_or_default()
+    };
+    build_value("PRIVR_BUILD_SOURCE_DIR", &source_dir);
 
     // An unpacked release may live inside an unrelated checkout.
     if !Path::new(".git").exists() {
@@ -43,6 +53,7 @@ fn main() {
     }
 
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=PRIVR_RELEASE_BUILD");
     if let Some(paths) = git(&["ls-files", "-z"]) {
         for path in paths
             .split_terminator('\0')

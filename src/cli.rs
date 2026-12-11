@@ -29,6 +29,7 @@ privr itself:
   update        Update privr to the latest version
   doctor        Diagnose this host and privr's journal storage
   version       Show build identity
+  completions   Print a shell completion script (bash, zsh, fish, powershell, elvish)
   mcp           Run the agent server (Model Context Protocol)
 
 Options:
@@ -76,6 +77,23 @@ pub use crate::model::profile::Profile;
 pub enum Command {
     /// Show package version and build identity.
     Version,
+    /// Print a shell completion script to standard output.
+    #[command(
+        about = "Print a shell completion script to standard output",
+        long_about = "Print a completion script for your shell to standard output. Nothing is
+                      installed or changed; redirect the output where your shell loads it.
+
+                      Examples:
+                          privr completions bash > ~/.local/share/bash-completion/completions/privr
+                          privr completions zsh > \"${fpath[1]}/_privr\"
+                          privr completions fish > ~/.config/fish/completions/privr.fish
+                          privr completions powershell >> $PROFILE"
+    )]
+    Completions {
+        /// The shell to generate completions for.
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
     /// Update the installed binary to the latest release or source checkout.
     #[command(
         about = "Update the installed binary to the latest release or source checkout",
@@ -568,6 +586,31 @@ mod tests {
                 assert!(
                     row.contains(alias),
                     "help row for '{}' omits alias '{alias}'",
+                    sub.get_name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn completions_cover_every_visible_command_for_each_shell() {
+        for shell in [
+            clap_complete::Shell::Bash,
+            clap_complete::Shell::Zsh,
+            clap_complete::Shell::Fish,
+            clap_complete::Shell::PowerShell,
+            clap_complete::Shell::Elvish,
+        ] {
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "privr", &mut script);
+            let script = String::from_utf8(script).unwrap();
+            for sub in Cli::command().get_subcommands() {
+                if sub.is_hide_set() {
+                    continue;
+                }
+                assert!(
+                    script.contains(sub.get_name()),
+                    "{shell} completions omit '{}'",
                     sub.get_name()
                 );
             }

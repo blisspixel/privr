@@ -30,6 +30,8 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 - `privr update` downloads, verifies, and installs the latest release in place,
   never downgrading. A source install instead fast-forwards its checkout and
   rebuilds (#124, #126). `privr version` reports the build channel.
+- `privr completions <shell>` prints completion scripts for bash, zsh, fish,
+  PowerShell, and elvish (#104).
 - `privr clean --elevate` for scripted machine-wide cleanup.
 
 - Grouped top-level help, a scope meter and a one-line next step in `check`,

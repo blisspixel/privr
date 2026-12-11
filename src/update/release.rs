@@ -571,8 +571,8 @@ pub(crate) fn run_with(
 }
 
 /// The operating system's `curl` with fixed, HTTPS-only arguments.
-fn curl() -> Command {
-    let mut command = Command::new(self_update::system_tool("curl"));
+fn curl() -> io::Result<Command> {
+    let mut command = Command::new(self_update::system_tool("curl")?);
     // `--disable` must come first: it stops curl reading a user config file
     // that could add arguments.
     command
@@ -594,7 +594,7 @@ fn curl() -> Command {
         ])
         .stdin(Stdio::null())
         .stderr(Stdio::inherit());
-    command
+    Ok(command)
 }
 
 /// Real `curl`, `tar`, and file replacement for the running executable.
@@ -604,7 +604,7 @@ struct SystemReleaseHost {
 
 impl ReleaseHost for SystemReleaseHost {
     fn fetch_latest(&mut self) -> io::Result<String> {
-        let output = curl()
+        let output = curl()?
             .args([
                 "--max-time",
                 "60",
@@ -622,7 +622,7 @@ impl ReleaseHost for SystemReleaseHost {
     }
 
     fn download(&mut self, url: &str, dest: &Path) -> io::Result<()> {
-        let status = curl()
+        let status = curl()?
             .args(["--max-time", "900", "--output"])
             .arg(dest)
             .arg(url)
@@ -637,7 +637,7 @@ impl ReleaseHost for SystemReleaseHost {
 
     fn extract(&mut self, archive: &Path, member: &str, into: &Path) -> io::Result<()> {
         // bsdtar (Windows, macOS) reads zip and gzip; GNU tar detects gzip.
-        let status = Command::new(self_update::system_tool("tar"))
+        let status = Command::new(self_update::system_tool("tar")?)
             .arg("-xf")
             .arg(archive)
             .arg("-C")

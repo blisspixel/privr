@@ -209,21 +209,45 @@ fn private_dir_builder() -> fs::DirBuilder {
     fs::DirBuilder::new()
 }
 
-/// A system tool invoked by `privr update` with fixed arguments.
+/// A system tool invoked with fixed arguments, by `privr update`, elevation,
+/// cleanup, and TRIM.
 ///
-/// On Windows the copy shipped in `System32` is used, so a same-named file in
-/// the executable's own directory or the working directory is never run.
-/// Elsewhere the tool is resolved from `PATH`, as `git` and `cargo` are.
-pub(crate) fn system_tool(name: &str) -> PathBuf {
+/// `name` is the tool's path below `System32` without `.exe`, using `/`
+/// between folders (for example `WindowsPowerShell/v1.0/powershell`). On
+/// Windows only the copy shipped in `System32` is used, so a same-named file
+/// in the executable's own directory, the working directory, or `PATH` is
+/// never run; when that copy is missing this fails closed with an error
+/// instead of falling back to a bare name. Elsewhere the tool's file name is
+/// resolved from `PATH`, as `git` and `cargo` are.
+pub(crate) fn system_tool(name: &str) -> io::Result<PathBuf> {
+    if name.is_empty()
+        || name.contains('\\')
+        || name
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "system tool name must be a plain relative name",
+        ));
+    }
     if cfg!(windows) {
         let root = absolute(std::env::var_os("SystemRoot"))
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        let tool = root.join("System32").join(format!("{name}.exe"));
-        if tool.is_file() {
-            return tool;
+        let mut tool = root.join("System32");
+        for part in name.split('/') {
+            tool.push(part);
         }
+        tool.set_extension("exe");
+        if tool.is_file() {
+            return Ok(tool);
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("the Windows system copy of {name}.exe is missing"),
+        ));
     }
-    PathBuf::from(name)
+    Ok(PathBuf::from(name.rsplit('/').next().unwrap_or(name)))
 }
 
 /// Best effort: remove a `.old` executable left by an earlier update.
@@ -357,11 +381,42 @@ mod tests {
 
     #[test]
     fn system_tool_prefers_the_windows_system_copy() {
-        let curl = system_tool("curl");
-        if cfg!(windows) && curl.is_absolute() {
-            assert!(curl.ends_with(Path::new("System32").join("curl.exe")));
+        if cfg!(windows) {
+            match system_tool("curl") {
+                Ok(curl) => {
+                    assert!(curl.is_absolute());
+                    assert!(curl.ends_with(Path::new("System32").join("curl.exe")));
+                }
+                Err(error) => assert_eq!(error.kind(), io::ErrorKind::NotFound),
+            }
+            let powershell = system_tool("WindowsPowerShell/v1.0/powershell")
+                .expect("Windows ships Windows PowerShell in System32");
+            assert!(powershell.is_absolute());
+            assert!(
+                powershell.ends_with(
+                    Path::new("System32")
+                        .join("WindowsPowerShell")
+                        .join("v1.0")
+                        .join("powershell.exe")
+                )
+            );
         } else {
-            assert_eq!(curl, PathBuf::from("curl"));
+            assert_eq!(
+                system_tool("curl").expect("PATH name"),
+                PathBuf::from("curl")
+            );
+        }
+    }
+
+    #[test]
+    fn system_tool_fails_closed_instead_of_returning_a_bare_name() {
+        if cfg!(windows) {
+            let missing = system_tool("privr-no-such-system-tool")
+                .expect_err("a missing System32 tool must not resolve through PATH");
+            assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        }
+        for bad in ["", "../cmd", "a//b", "./cmd", "dir\\cmd", "/abs"] {
+            assert!(system_tool(bad).is_err(), "{bad:?}");
         }
     }
 }

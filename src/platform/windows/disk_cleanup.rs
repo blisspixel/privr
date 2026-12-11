@@ -58,9 +58,12 @@ fn free_bytes(drive_root: &Path) -> Option<u64> {
     let script = format!(
         "$ProgressPreference = 'SilentlyContinue'; [System.IO.DriveInfo]::new('{letter}').AvailableFreeSpace"
     );
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
+    let output = crate::platform::self_update::system_tool("WindowsPowerShell/v1.0/powershell")
+        .and_then(|tool| {
+            std::process::Command::new(tool)
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .output()
+        })
         .ok()?;
     if !output.status.success() {
         return None;

@@ -16,6 +16,18 @@ const MAX_ELEVATED_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 
 static ELEVATED_OUTPUT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// Folder name prefix for the fresh directory holding one elevated output file.
+const ELEVATED_OUTPUT_DIR_PREFIX: &str = "privr-elevated-";
+
+/// Exit code the elevation host uses only when the UAC prompt was declined
+/// (Win32 `ERROR_CANCELLED`).
+pub(crate) const ELEVATION_CANCELLED_EXIT: i32 = 1223;
+
+/// Exit code the elevation host uses when the elevated process could not be
+/// started for any reason other than a declined prompt. privr itself never
+/// exits with this code.
+pub(crate) const ELEVATION_LAUNCH_FAILED_EXIT: i32 = 7101;
+
 /// Result of an elevated execution attempt.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ElevationResult {
@@ -25,6 +37,81 @@ pub enum ElevationResult {
     Cancelled,
     /// Elevation failed to launch or is unsupported.
     Failed(String),
+}
+
+/// What an elevation host exit code means.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HostExit {
+    /// The operator declined the UAC prompt.
+    Cancelled,
+    /// The elevated process never started.
+    LaunchFailed,
+    /// The elevated process ran and exited with this code.
+    Child(i32),
+}
+
+/// Maps the elevation host's exit code. Only the dedicated cancel code means
+/// the operator declined; every other launch failure stays a failure.
+pub(crate) fn classify_host_exit(code: i32) -> HostExit {
+    match code {
+        ELEVATION_CANCELLED_EXIT => HostExit::Cancelled,
+        ELEVATION_LAUNCH_FAILED_EXIT => HostExit::LaunchFailed,
+        other => HostExit::Child(other),
+    }
+}
+
+fn random_hex32() -> String {
+    let seq = ELEVATED_OUTPUT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pid = std::process::id();
+
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u32(pid);
+    h1.write_u64(seq);
+    h1.write_u128(nanos);
+    let part1 = h1.finish();
+
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u128(nanos.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    h2.write_u64(part1);
+    h2.write_u32(pid);
+    let part2 = h2.finish();
+    format!("{part1:016x}{part2:016x}")
+}
+
+/// Whether a prefix is one privr uses for elevated output files:
+/// `privr` followed by lowercase ASCII words joined with `-`.
+fn is_output_prefix(prefix: &str) -> bool {
+    match prefix.strip_prefix("privr") {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix('-')
+            .is_some_and(|words| words.split('-').all(is_lower_word)),
+        None => false,
+    }
+}
+
+fn is_lower_word(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// Whether a file name matches the elevated output pattern
+/// `privr[-word]*-<32 lowercase hex>.tmp` that the parent generates.
+fn is_expected_output_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".tmp") else {
+        return false;
+    };
+    let Some((prefix, hex)) = stem.rsplit_once('-') else {
+        return false;
+    };
+    hex.len() == 32
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && is_output_prefix(prefix)
 }
 
 /// Escapes a single argument according to the Windows `CommandLineToArgvW`
@@ -186,6 +273,14 @@ fn validate_elevated_output_path(path: &Path) -> std::io::Result<&Path> {
             "elevated output file name contains NUL",
         ));
     }
+    // The elevated child writes only to a name privr generated, never to an
+    // arbitrary file a caller names.
+    if !is_expected_output_name(file_name) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "elevated output file name does not match the privr output pattern",
+        ));
+    }
     #[cfg(windows)]
     if file_name.contains(':') {
         return Err(std::io::Error::new(
@@ -210,30 +305,61 @@ fn validate_elevated_output_path(path: &Path) -> std::io::Result<&Path> {
     }
 }
 
-/// Generates an unpredictable temporary output path inside the validated
-/// system temp directory. The file itself is created exclusively by the
-/// elevated child via `open_elevated_output_file`.
+/// Prepares the path the elevated child writes its output to.
+///
+/// The parent creates a fresh directory with an unpredictable name under its
+/// temp directory (failing if anything already exists there), validates that
+/// no component is a link, and returns an unpredictable file name inside it.
+/// A pre-existing file at the returned path is an error. The file itself is
+/// created exclusively by the elevated child via `open_elevated_output_file`.
+pub fn prepare_elevated_output_path(prefix: &str) -> std::io::Result<PathBuf> {
+    if !is_output_prefix(prefix) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "elevated output prefix must be privr followed by lowercase words",
+        ));
+    }
+    let dir = std::env::temp_dir().join(format!("{ELEVATED_OUTPUT_DIR_PREFIX}{}", random_hex32()));
+    // `create` fails if anything already exists at the fresh name.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir(&dir)?;
+    let path = dir.join(format!("{prefix}-{}.tmp", random_hex32()));
+    if let Err(error) = validate_elevated_output_path(&path) {
+        let _ = std::fs::remove_dir(&dir);
+        return Err(error);
+    }
+    Ok(path)
+}
+
+/// Generates an elevated output path as `prepare_elevated_output_path` does.
+/// When the fresh directory cannot be created, the returned path names a
+/// directory that does not exist, so the elevated child refuses before it
+/// changes anything.
 pub fn generate_elevated_output_path(prefix: &str) -> PathBuf {
-    let seq = ELEVATED_OUTPUT_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let pid = std::process::id();
+    prepare_elevated_output_path(prefix).unwrap_or_else(|_| {
+        std::env::temp_dir()
+            .join(format!("{ELEVATED_OUTPUT_DIR_PREFIX}{}", random_hex32()))
+            .join(format!("privr-{}.tmp", random_hex32()))
+    })
+}
 
-    let mut h1 = RandomState::new().build_hasher();
-    h1.write_u32(pid);
-    h1.write_u64(seq);
-    h1.write_u128(nanos);
-    let part1 = h1.finish();
-
-    let mut h2 = RandomState::new().build_hasher();
-    h2.write_u128(nanos.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-    h2.write_u64(part1);
-    h2.write_u32(pid);
-    let part2 = h2.finish();
-
-    std::env::temp_dir().join(format!("{prefix}-{part1:016x}{part2:016x}.tmp"))
+/// Removes an elevated output file and the fresh directory that held it.
+/// Only a directory privr named is removed, and only when it is empty.
+pub fn discard_elevated_output(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    if let Some(parent) = path.parent()
+        && parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(ELEVATED_OUTPUT_DIR_PREFIX))
+    {
+        let _ = std::fs::remove_dir(parent);
+    }
 }
 
 /// Exclusively creates and opens an elevated output file without creating
@@ -396,18 +522,43 @@ mod windows_impl {
     pub(crate) fn build_powershell_elevation_script(exe_str: &str, cmdline: &str) -> String {
         let exe_b64 = base64_encode(exe_str.as_bytes());
         let args_b64 = base64_encode(cmdline.as_bytes());
+        wrap_launch(&format!(
+            "$exe = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{exe_b64}')); \
+             $argList = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{args_b64}')); \
+             $p = Start-Process -FilePath $exe -ArgumentList $argList -Verb RunAs -Wait -PassThru; \
+             if ($null -ne $p) {{ exit $p.ExitCode; }} else {{ exit 0; }}"
+        ))
+    }
+
+    /// Wraps a launch statement so that only a declined UAC prompt exits with
+    /// `ERROR_CANCELLED` (1223). The cancel is recognised by a
+    /// `Win32Exception` with code 1223 anywhere in the exception chain, or by
+    /// the system's own (localized) message for that code, which
+    /// `Start-Process` embeds when it rethrows. Any other failure exits with
+    /// the distinct launch-failure code.
+    pub(crate) fn wrap_launch(launch: &str) -> String {
         format!(
             "$ErrorActionPreference = 'Stop'; \
              $ProgressPreference = 'SilentlyContinue'; \
              try {{ \
-                 $exe = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{exe_b64}')); \
-                 $argList = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{args_b64}')); \
-                 $p = Start-Process -FilePath $exe -ArgumentList $argList -Verb RunAs -Wait -PassThru; \
-                 if ($null -ne $p) {{ exit $p.ExitCode; }} else {{ exit 0; }} \
+                 {launch} \
              }} catch {{ \
-                 exit 1223; \
+                 $cancelText = (New-Object System.ComponentModel.Win32Exception {ELEVATION_CANCELLED_EXIT}).Message; \
+                 $e = $_.Exception; \
+                 $cancelled = $false; \
+                 while ($null -ne $e) {{ \
+                     if (($e -is [System.ComponentModel.Win32Exception]) -and ($e.NativeErrorCode -eq {ELEVATION_CANCELLED_EXIT})) {{ $cancelled = $true; break; }} \
+                     if ($e.Message -and $cancelText -and $e.Message.Contains($cancelText)) {{ $cancelled = $true; break; }} \
+                     $e = $e.InnerException; \
+                 }} \
+                 if ($cancelled) {{ exit {ELEVATION_CANCELLED_EXIT}; }} else {{ exit {ELEVATION_LAUNCH_FAILED_EXIT}; }} \
              }}"
         )
+    }
+
+    /// Absolute path of Windows PowerShell in `System32`; never a `PATH` lookup.
+    pub(crate) fn powershell_path() -> std::io::Result<PathBuf> {
+        crate::platform::self_update::system_tool("WindowsPowerShell/v1.0/powershell")
     }
 
     pub fn run_elevated_windows(args: &[&str], temp_file: Option<&Path>) -> ElevationResult {
@@ -439,22 +590,29 @@ mod windows_impl {
             .collect();
         let encoded = base64_encode(&utf16_bytes);
 
-        let status = std::process::Command::new("powershell")
+        let powershell = match powershell_path() {
+            Ok(path) => path,
+            Err(e) => {
+                return ElevationResult::Failed(format!(
+                    "failed to locate the elevation host: {e}"
+                ));
+            }
+        };
+        let status = std::process::Command::new(powershell)
             .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
             .status();
 
         match status {
-            Ok(s) => {
-                let code = s.code().unwrap_or(1);
-                if code == 1223 {
-                    return ElevationResult::Cancelled;
+            Ok(s) => match classify_host_exit(s.code().unwrap_or(1)) {
+                HostExit::Cancelled => ElevationResult::Cancelled,
+                HostExit::LaunchFailed => {
+                    ElevationResult::Failed("the elevated process could not be started".to_owned())
                 }
-                let output = temp_file.map(read_elevated_output).unwrap_or_default();
-                ElevationResult::Success {
-                    exit_code: code,
-                    output,
+                HostExit::Child(exit_code) => {
+                    let output = temp_file.map(read_elevated_output).unwrap_or_default();
+                    ElevationResult::Success { exit_code, output }
                 }
-            }
+            },
             Err(e) => ElevationResult::Failed(format!("failed to launch elevation host: {e}")),
         }
     }
@@ -502,19 +660,29 @@ mod unix_impl {
 
 /// Request elevation for the current executable with the given arguments.
 pub fn run_elevated(args: &[&str], temp_file: Option<&Path>) -> ElevationResult {
+    if let Some(path) = temp_file
+        && !matches!(
+            std::fs::symlink_metadata(path),
+            Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+        )
+    {
+        // Something already sits where only the elevated child may create
+        // its output. Refuse rather than read back planted content.
+        return ElevationResult::Failed("elevated output path already exists".to_owned());
+    }
     #[cfg(windows)]
-    {
-        windows_impl::run_elevated_windows(args, temp_file)
-    }
+    let result = windows_impl::run_elevated_windows(args, temp_file);
     #[cfg(unix)]
-    {
-        unix_impl::run_elevated_unix(args, temp_file)
-    }
+    let result = unix_impl::run_elevated_unix(args, temp_file);
     #[cfg(not(any(windows, unix)))]
-    {
-        let _ = (args, temp_file);
+    let result = {
+        let _ = args;
         ElevationResult::Failed("elevation is not supported on this platform".into())
+    };
+    if let Some(path) = temp_file {
+        discard_elevated_output(path);
     }
+    result
 }
 
 #[cfg(test)]
@@ -547,6 +715,11 @@ mod tests {
         assert_eq!(cmd, "apply --yes --workload general \"path with space\"");
     }
 
+    /// A file name matching the elevated output pattern.
+    fn test_output_name(word: &str) -> String {
+        format!("privr-test-{word}-{}.tmp", "0123456789abcdef".repeat(2))
+    }
+
     #[test]
     fn generate_elevated_output_path_is_unique_and_non_predictable() {
         let p1 = generate_elevated_output_path("privr-elev");
@@ -557,6 +730,93 @@ mod tests {
         assert!(name.ends_with(".tmp"));
         // 32 hex chars of entropy between prefix- and .tmp
         assert_eq!(name.len(), "privr-elev-".len() + 32 + ".tmp".len());
+        assert!(is_expected_output_name(name));
+        // Each path lives in its own fresh directory under temp.
+        assert_ne!(p1.parent(), p2.parent());
+        for path in [&p1, &p2] {
+            let parent = path.parent().unwrap();
+            assert!(parent.is_dir());
+            assert_eq!(parent.parent(), Some(std::env::temp_dir().as_path()));
+            assert!(!path.exists());
+            discard_elevated_output(path);
+            assert!(!parent.exists());
+        }
+    }
+
+    #[test]
+    fn prepare_rejects_unexpected_prefixes() {
+        for bad in [
+            "",
+            "elev",
+            "privr-",
+            "privr--x",
+            "privr-Elev",
+            "privr-../x",
+            "privrx",
+        ] {
+            assert!(prepare_elevated_output_path(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn output_name_pattern_accepts_only_generated_names() {
+        assert!(is_expected_output_name(&test_output_name("ok")));
+        assert!(is_expected_output_name(&format!(
+            "privr-{}.tmp",
+            "a".repeat(32)
+        )));
+        for bad in [
+            "output.txt",
+            "sentinel.tmp",
+            "privr-elev-0123.tmp",
+            "privr-elev-0123456789ABCDEF0123456789abcdef.tmp",
+            "other-0123456789abcdef0123456789abcdef.tmp",
+            "privr-elev-0123456789abcdef0123456789abcdef.tmp.exe",
+            "privr-elev-0123456789abcdef0123456789abcdef.dll",
+        ] {
+            assert!(!is_expected_output_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn elevated_child_refuses_a_name_outside_the_pattern() {
+        let dir = std::env::temp_dir().join(format!(
+            "privr-test-name-{}-{}",
+            std::process::id(),
+            ELEVATED_OUTPUT_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let arbitrary = dir.join("victim.dll");
+        assert!(open_elevated_output_file(&arbitrary).is_err());
+        assert!(!arbitrary.exists());
+        let valid = dir.join(test_output_name("valid"));
+        assert!(open_elevated_output_file(&valid).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn run_elevated_refuses_a_preexisting_output_file() {
+        let path = prepare_elevated_output_path("privr-test").expect("prepare");
+        std::fs::write(&path, "planted").expect("plant");
+        assert!(matches!(
+            run_elevated(&["--version"], Some(&path)),
+            ElevationResult::Failed(_)
+        ));
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "planted");
+        let _ = std::fs::remove_file(&path);
+        discard_elevated_output(&path);
+    }
+
+    #[test]
+    fn host_exit_codes_map_cancel_and_launch_failure_separately() {
+        assert_eq!(classify_host_exit(1223), HostExit::Cancelled);
+        assert_eq!(
+            classify_host_exit(ELEVATION_LAUNCH_FAILED_EXIT),
+            HostExit::LaunchFailed
+        );
+        for code in [0, 1, 2, 3, 4, 5] {
+            assert_eq!(classify_host_exit(code), HostExit::Child(code));
+        }
     }
 
     #[test]
@@ -567,7 +827,7 @@ mod tests {
             ELEVATED_OUTPUT_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).expect("create test dir");
-        let file_path = dir.join("output.txt");
+        let file_path = dir.join(&test_output_name("dual"));
         let mut primary_buf = Vec::new();
 
         {
@@ -593,7 +853,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create test dir");
 
         // Pre-existing sentinel must never be appended to or overwritten.
-        let existing = dir.join("sentinel.tmp");
+        let existing = dir.join(&test_output_name("sentinel"));
         std::fs::write(&existing, "untouched").expect("write sentinel");
         let mut primary_buf = Vec::new();
         {
@@ -607,7 +867,7 @@ mod tests {
 
         // Missing parent directory must not be created by the elevated writer.
         let missing_dir = dir.join("never-created");
-        let missing_target = missing_dir.join("out.tmp");
+        let missing_target = missing_dir.join(&test_output_name("missing"));
         let mut primary_buf2 = Vec::new();
         {
             let mut writer = DualWriter::new(&mut primary_buf2, Some(&missing_target));
@@ -642,7 +902,7 @@ mod tests {
             .expect("mklink /J");
         assert!(status.success(), "mklink /J should succeed in temp dir");
 
-        let redirected = junction.join("hijack.tmp");
+        let redirected = junction.join(&test_output_name("hijack"));
         let mut primary_buf = Vec::new();
         {
             let mut writer = DualWriter::new(&mut primary_buf, Some(&redirected));
@@ -651,12 +911,12 @@ mod tests {
                 .expect("write");
         }
         assert!(
-            !real_target.join("hijack.tmp").exists(),
+            !real_target.join(&test_output_name("hijack")).exists(),
             "NTFS junction ancestor must not redirect elevated output into sentinel directory"
         );
 
         // Alternate Data Stream must be refused.
-        let ads = real_target.join("normal.tmp:hidden");
+        let ads = real_target.join(format!("{}:hidden", test_output_name("ads")));
         assert!(open_elevated_output_file(&ads).is_err());
 
         let _ = std::fs::remove_dir(&junction);
@@ -677,11 +937,11 @@ mod tests {
         std::fs::create_dir_all(&real_target).expect("create target dir");
         symlink(&real_target, &link_parent).expect("create symlink parent");
 
-        let redirected = link_parent.join("hijack.tmp");
+        let redirected = link_parent.join(&test_output_name("hijack"));
         assert!(open_elevated_output_file(&redirected).is_err());
-        assert!(!real_target.join("hijack.tmp").exists());
+        assert!(!real_target.join(&test_output_name("hijack")).exists());
 
-        let leaf_link = real_target.join("leaf.tmp");
+        let leaf_link = real_target.join(&test_output_name("leaf"));
         symlink(real_target.join("other.tmp"), &leaf_link).expect("create leaf symlink");
         assert!(open_elevated_output_file(&leaf_link).is_err());
 
@@ -710,6 +970,52 @@ mod tests {
         assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
         assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[cfg(windows)]
+    fn run_wrapped_launch(launch: &str) -> i32 {
+        use windows_impl::{base64_encode, powershell_path, wrap_launch};
+        let script = wrap_launch(launch);
+        let utf16: Vec<u8> = script
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        std::process::Command::new(powershell_path().expect("System32 PowerShell"))
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                &base64_encode(&utf16),
+            ])
+            .output()
+            .expect("exec")
+            .status
+            .code()
+            .expect("exit code")
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn elevation_host_reports_cancel_only_for_a_declined_prompt() {
+        // Start-Process rethrows a declined prompt as an InvalidOperationException
+        // carrying the system message for ERROR_CANCELLED.
+        let declined = "throw (New-Object InvalidOperationException ('This command cannot be run due to the error: ' + (New-Object System.ComponentModel.Win32Exception 1223).Message))";
+        assert_eq!(run_wrapped_launch(declined), ELEVATION_CANCELLED_EXIT);
+        let chained = "throw (New-Object InvalidOperationException ('wrapped', (New-Object System.ComponentModel.Win32Exception 1223)))";
+        assert_eq!(run_wrapped_launch(chained), ELEVATION_CANCELLED_EXIT);
+
+        for failure in [
+            "throw 'launch failed'",
+            "throw (New-Object System.ComponentModel.Win32Exception 2)",
+            "Start-Process -FilePath 'C:\\privr-no-such-dir\\missing.exe' -Wait",
+        ] {
+            assert_eq!(
+                run_wrapped_launch(failure),
+                ELEVATION_LAUNCH_FAILED_EXIT,
+                "{failure}"
+            );
+        }
+        assert_eq!(run_wrapped_launch("exit 4"), 4);
     }
 
     #[test]

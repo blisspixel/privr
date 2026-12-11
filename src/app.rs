@@ -147,6 +147,33 @@ pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
     dispatch(cli, out, err, journal, None)
 }
 
+/// Exit code for `check` when the operator chose a follow-up action (such as
+/// `[c] clean`) at its prompt.
+///
+/// A failed or refused follow-up (`4`, `5`, `2`) is reported first, because
+/// the operator asked for that action and it did not complete. Otherwise the
+/// check's own result stands, with `3` (incomplete) above `1` (drift) as the
+/// documented exit codes require, so a successful clean never turns an
+/// incomplete or drifted check into `0`.
+fn combine_check_followup_code(check: i32, followup: i32) -> i32 {
+    fn rank(code: i32) -> u8 {
+        match code {
+            0 => 0,
+            1 => 1,
+            3 => 2,
+            2 => 3,
+            5 => 4,
+            4 => 5,
+            _ => 6,
+        }
+    }
+    if rank(followup) >= rank(check) {
+        followup
+    } else {
+        check
+    }
+}
+
 fn explicit_elevation_required(
     control: &crate::catalog::Control,
     elevated: bool,
@@ -488,8 +515,22 @@ fn dispatch(
     };
     // Open the elevated output file exclusively once. For JSON output, attach
     // it only to stdout so diagnostic warnings on stderr never corrupt JSON.
-    let elevated_file = elevated_output_path
-        .and_then(|p| crate::platform::elevation::open_elevated_output_file(p).ok());
+    // An elevated child that cannot create its output file exclusively stops
+    // here, before any change: the path may have been planted or swapped, and
+    // the parent could not report what the child did.
+    let elevated_file = match elevated_output_path {
+        Some(p) => match crate::platform::elevation::open_elevated_output_file(p) {
+            Ok(file) => Some(file),
+            Err(e) => {
+                let _ = writeln!(
+                    err,
+                    "privr: refusing to run elevated: cannot create the elevated output file ({e}). Nothing was changed."
+                );
+                return 5;
+            }
+        },
+        None => None,
+    };
     let elevated_err_file = if format == OutputFormat::Json {
         None
     } else {
@@ -737,27 +778,30 @@ fn dispatch(
                                     );
                                 } else if trimmed == "c" || trimmed == "clean" || trimmed == "purge"
                                 {
-                                    return run(
-                                        Cli {
-                                            format,
-                                            color: cli.color,
-                                            no_input: cli.no_input,
-                                            strict_journal: cli.strict_journal,
-                                            command: Some(Command::Clean {
-                                                polite: false,
-                                                preview: false,
-                                                dry_run: false,
-                                                yes: false,
-                                                categories: Vec::new(),
-                                                controls: Vec::new(),
-                                                accept_risks: Vec::new(),
-                                                trim: false,
-                                                elevate: false,
-                                                elevated_output: None,
-                                            }),
-                                        },
-                                        out,
-                                        err,
+                                    return combine_check_followup_code(
+                                        report.exit_code(),
+                                        run(
+                                            Cli {
+                                                format,
+                                                color: cli.color,
+                                                no_input: cli.no_input,
+                                                strict_journal: cli.strict_journal,
+                                                command: Some(Command::Clean {
+                                                    polite: false,
+                                                    preview: false,
+                                                    dry_run: false,
+                                                    yes: false,
+                                                    categories: Vec::new(),
+                                                    controls: Vec::new(),
+                                                    accept_risks: Vec::new(),
+                                                    trim: false,
+                                                    elevate: false,
+                                                    elevated_output: None,
+                                                }),
+                                            },
+                                            out,
+                                            err,
+                                        ),
                                     );
                                 } else if trimmed == "d"
                                     || trimmed == "diff"
@@ -855,27 +899,30 @@ fn dispatch(
                                     let _ = out.flush();
                                 } else if trimmed == "c" || trimmed == "clean" || trimmed == "purge"
                                 {
-                                    return run(
-                                        Cli {
-                                            format,
-                                            color: cli.color,
-                                            no_input: cli.no_input,
-                                            strict_journal: cli.strict_journal,
-                                            command: Some(Command::Clean {
-                                                polite: false,
-                                                preview: false,
-                                                dry_run: false,
-                                                yes: false,
-                                                categories: Vec::new(),
-                                                controls: Vec::new(),
-                                                accept_risks: Vec::new(),
-                                                trim: false,
-                                                elevate: false,
-                                                elevated_output: None,
-                                            }),
-                                        },
-                                        out,
-                                        err,
+                                    return combine_check_followup_code(
+                                        report.exit_code(),
+                                        run(
+                                            Cli {
+                                                format,
+                                                color: cli.color,
+                                                no_input: cli.no_input,
+                                                strict_journal: cli.strict_journal,
+                                                command: Some(Command::Clean {
+                                                    polite: false,
+                                                    preview: false,
+                                                    dry_run: false,
+                                                    yes: false,
+                                                    categories: Vec::new(),
+                                                    controls: Vec::new(),
+                                                    accept_risks: Vec::new(),
+                                                    trim: false,
+                                                    elevate: false,
+                                                    elevated_output: None,
+                                                }),
+                                            },
+                                            out,
+                                            err,
+                                        ),
                                     );
                                 }
                             }
@@ -889,27 +936,30 @@ fn dispatch(
                             if std::io::stdin().read_line(&mut input).is_ok() {
                                 let trimmed = input.trim().to_lowercase();
                                 if trimmed == "c" || trimmed == "clean" || trimmed == "purge" {
-                                    return run(
-                                        Cli {
-                                            format,
-                                            color: cli.color,
-                                            no_input: cli.no_input,
-                                            strict_journal: cli.strict_journal,
-                                            command: Some(Command::Clean {
-                                                polite: false,
-                                                preview: false,
-                                                dry_run: false,
-                                                yes: false,
-                                                categories: Vec::new(),
-                                                controls: Vec::new(),
-                                                accept_risks: Vec::new(),
-                                                trim: false,
-                                                elevate: false,
-                                                elevated_output: None,
-                                            }),
-                                        },
-                                        out,
-                                        err,
+                                    return combine_check_followup_code(
+                                        report.exit_code(),
+                                        run(
+                                            Cli {
+                                                format,
+                                                color: cli.color,
+                                                no_input: cli.no_input,
+                                                strict_journal: cli.strict_journal,
+                                                command: Some(Command::Clean {
+                                                    polite: false,
+                                                    preview: false,
+                                                    dry_run: false,
+                                                    yes: false,
+                                                    categories: Vec::new(),
+                                                    controls: Vec::new(),
+                                                    accept_risks: Vec::new(),
+                                                    trim: false,
+                                                    elevate: false,
+                                                    elevated_output: None,
+                                                }),
+                                            },
+                                            out,
+                                            err,
+                                        ),
                                     );
                                 }
                             }
@@ -1882,8 +1932,18 @@ fn dispatch(
             }
 
             if perform_elevation && !is_elevated && requires_elevation_drift > 0 {
-                let temp_file =
-                    crate::platform::elevation::generate_elevated_output_path("privr-elev");
+                let temp_file = match crate::platform::elevation::prepare_elevated_output_path(
+                    "privr-elev",
+                ) {
+                    Ok(path) => path,
+                    Err(e) => {
+                        let _ = writeln!(
+                            err,
+                            "privr: elevation failed: cannot prepare the elevated output location ({e}). Nothing was changed."
+                        );
+                        return 5;
+                    }
+                };
 
                 let mut child_args = vec!["apply", "--yes"];
                 let format_str = match format {
@@ -2430,8 +2490,18 @@ fn dispatch(
                 }
 
                 if perform_elevation {
-                    let temp_file =
-                        crate::platform::elevation::generate_elevated_output_path("privr-elev-rb");
+                    let temp_file = match crate::platform::elevation::prepare_elevated_output_path(
+                        "privr-elev-rb",
+                    ) {
+                        Ok(path) => path,
+                        Err(e) => {
+                            let _ = writeln!(
+                                err,
+                                "privr: elevation failed: cannot prepare the elevated output location ({e}). Nothing was changed."
+                            );
+                            return 5;
+                        }
+                    };
 
                     let format_str = match format {
                         OutputFormat::Text => "text",
@@ -3490,7 +3560,10 @@ fn run_elevated_clean(
 ) -> Result<crate::model::residue::PurgeReport, ElevatedCleanError> {
     let args = elevated_clean_args(mode, ids);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let temp_file = crate::platform::elevation::generate_elevated_output_path("privr-clean");
+    let temp_file = crate::platform::elevation::prepare_elevated_output_path("privr-clean")
+        .map_err(|e| {
+            ElevatedCleanError::Failed(format!("cannot prepare the elevated output location ({e})"))
+        })?;
     let result = crate::platform::elevation::run_elevated(&args, Some(&temp_file));
     let _ = std::fs::remove_file(&temp_file);
     match result {
@@ -4908,6 +4981,88 @@ desired = "disabled"
         assert!(!stdout.contains("SecretUser"));
         assert!(!stdout.contains("HKCU"));
         assert!(!stdout.contains("--yes"));
+    }
+
+    #[test]
+    fn check_prompt_clean_keeps_the_check_result_unless_the_clean_failed() {
+        // A successful clean never hides drift or an incomplete check.
+        assert_eq!(combine_check_followup_code(1, 0), 1);
+        assert_eq!(combine_check_followup_code(3, 0), 3);
+        assert_eq!(combine_check_followup_code(0, 0), 0);
+        // A failed, refused, or unconfirmed clean is reported.
+        assert_eq!(combine_check_followup_code(0, 4), 4);
+        assert_eq!(combine_check_followup_code(1, 4), 4);
+        assert_eq!(combine_check_followup_code(3, 4), 4);
+        assert_eq!(combine_check_followup_code(3, 5), 5);
+        assert_eq!(combine_check_followup_code(1, 2), 2);
+    }
+
+    #[test]
+    fn elevated_child_refuses_before_any_change_when_its_output_file_cannot_be_created() {
+        let directory = crate::journal::TestDirectory::new();
+        let planted = crate::platform::elevation::prepare_elevated_output_path("privr-test")
+            .expect("prepare output path");
+        std::fs::write(&planted, "planted").expect("plant output file");
+        let arbitrary = planted.with_file_name("victim.dll");
+        // Preview and dry-run commands keep the host untouched even if the
+        // guard were missing; the guard must still stop them first.
+        for output in [&planted, &arbitrary] {
+            for cmd in [
+                Command::Clean {
+                    polite: false,
+                    preview: true,
+                    dry_run: true,
+                    yes: true,
+                    categories: Vec::new(),
+                    controls: Vec::new(),
+                    accept_risks: Vec::new(),
+                    trim: false,
+                    elevate: false,
+                    elevated_output: Some(output.clone()),
+                },
+                Command::Apply {
+                    profile: Some(Profile::Baseline),
+                    policy: None,
+                    workload: None,
+                    max_friction: None,
+                    dry_run: true,
+                    yes: true,
+                    interactive_sections: false,
+                    accept_risk: Vec::new(),
+                    force: false,
+                    controls: Vec::new(),
+                    sections: Vec::new(),
+                    elevate: false,
+                    elevated_output: Some(output.clone()),
+                },
+            ] {
+                let mut out = Vec::new();
+                let mut err = Vec::new();
+                let code = run_with_journal_dir(
+                    Cli {
+                        color: crate::cli::ColorWhen::Never,
+                        format: OutputFormat::Text,
+                        no_input: true,
+                        strict_journal: false,
+                        command: Some(cmd),
+                    },
+                    &mut out,
+                    &mut err,
+                    &directory.0,
+                );
+                assert_eq!(code, 5);
+                assert!(out.is_empty());
+                assert!(String::from_utf8_lossy(&err).contains("refusing to run elevated"));
+            }
+        }
+        assert_eq!(
+            std::fs::read_to_string(&planted).expect("read planted"),
+            "planted"
+        );
+        assert!(!arbitrary.exists());
+        assert!(crate::journal::list_transactions_in(&directory.0).is_empty());
+        let _ = std::fs::remove_file(&planted);
+        crate::platform::elevation::discard_elevated_output(&planted);
     }
 
     #[test]

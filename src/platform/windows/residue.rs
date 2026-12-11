@@ -1219,9 +1219,12 @@ pub fn check_volume_trim_support(drive_letter: char) -> TrimStatus {
         "$ErrorActionPreference = 'SilentlyContinue'; \
          (Get-PhysicalDisk | Where-Object DeviceId -eq (Get-Partition -DriveLetter '{drive_letter}').DiskNumber).MediaType"
     );
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-Command", &script])
-        .output();
+    let output = crate::platform::self_update::system_tool("WindowsPowerShell/v1.0/powershell")
+        .and_then(|tool| {
+            std::process::Command::new(tool)
+                .args(["-NoProfile", "-Command", &script])
+                .output()
+        });
 
     let (media, supported, msg) = match output {
         Ok(out) if out.status.success() => {
@@ -1272,9 +1275,11 @@ pub fn execute_volume_trim(drive_letter: char) -> TrimStatus {
     }
 
     let drive_arg = format!("{drive_letter}:");
-    let output = std::process::Command::new("defrag.exe")
-        .args([&drive_arg, "/L"])
-        .output();
+    let output = crate::platform::self_update::system_tool("defrag").and_then(|tool| {
+        std::process::Command::new(tool)
+            .args([&drive_arg, "/L"])
+            .output()
+    });
 
     match output {
         Ok(out) if out.status.success() => {

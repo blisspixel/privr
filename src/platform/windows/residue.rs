@@ -1485,6 +1485,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn thumbnail_and_icon_filters_remove_and_count_only_their_own_files() {
+        let root = std::env::temp_dir().join(format!(
+            "privr-explorer-filters-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        for (name, size) in [
+            ("thumbcache_32.db", 10usize),
+            ("thumbcache_96.db", 20),
+            ("thumbcache_idx.db", 30),
+            ("iconcache_16.db", 400),
+            ("iconcache_32.db", 500),
+            ("ExplorerStartupLog.etl", 7),
+        ] {
+            fs::write(root.join(name), vec![0u8; size]).unwrap();
+        }
+        let cancel = crate::platform::cancellation::Cancellation::default();
+        let thumbs = purge_path(&root, Some(thumbnail_filter), None, true, MAX_DEPTH, &cancel);
+        assert_eq!((thumbs.0, thumbs.1), (3, 60));
+        assert!(root.join("iconcache_16.db").exists());
+        let icons = purge_path(&root, Some(icon_cache_filter), None, true, MAX_DEPTH, &cancel);
+        assert_eq!((icons.0, icons.1), (2, 900));
+        assert!(root.join("ExplorerStartupLog.etl").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn system_root_accepts_only_an_absolute_local_windows_directory() {
         assert_eq!(
             validated_system_root("C:\\WINDOWS"),

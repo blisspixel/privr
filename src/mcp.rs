@@ -14,6 +14,8 @@ use std::io::{BufRead, Write};
 use crate::cli::Profile;
 use crate::model::posture::{FrictionTier, WorkloadPersona};
 
+mod clean_confirm;
+
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const ANNOTATED_PROTOCOL_VERSION: &str = "2025-11-25";
 const MODERN_PROTOCOL_VERSION: &str = "2026-07-28";
@@ -132,6 +134,24 @@ fn handle_message_with_check_context(
     check_context: Option<&crate::catalog::Context>,
     version: &mut &'static str,
 ) -> Option<Value> {
+    handle_message_with_host(
+        req,
+        allow_apply,
+        err,
+        check_context,
+        version,
+        &clean_confirm::LiveCleanHost,
+    )
+}
+
+fn handle_message_with_host(
+    req: &Value,
+    allow_apply: bool,
+    _err: &mut impl Write,
+    check_context: Option<&crate::catalog::Context>,
+    version: &mut &'static str,
+    clean_host: &dyn clean_confirm::CleanHost,
+) -> Option<Value> {
     let id = req.get("id");
     let method = match req.get("method").and_then(Value::as_str) {
         Some(m) => m,
@@ -204,9 +224,13 @@ fn handle_message_with_check_context(
             }
             Ok(response)
         }
-        "tools/call" => {
-            handle_tools_call_with_check_context(req.get("params"), allow_apply, err, check_context)
-        }
+        "tools/call" => handle_tools_call(
+            req.get("params"),
+            allow_apply,
+            check_context,
+            modern && clean_confirm::declares_form_elicitation(&meta[CAPABILITIES_KEY]),
+            clean_host,
+        ),
         "resources/list" if !modern => Ok(json!({ "resources": [] })),
         "prompts/list" if !modern => Ok(json!({ "prompts": [] })),
         other => Err((
@@ -218,7 +242,9 @@ fn handle_message_with_check_context(
     match response_result {
         Ok(mut result) => {
             if modern {
-                result["resultType"] = json!("complete");
+                if result.get("resultType").is_none() {
+                    result["resultType"] = json!("complete");
+                }
                 result["_meta"] = json!({
                     "io.modelcontextprotocol/serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION}
                 });
@@ -447,7 +473,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
         }),
         json!({
             "name": "privr_clean",
-            "description": "Preview or clean disposable caches, temporary files, activity residue, and issue hardware SSD TRIM.",
+            "description": "Preview or clean disposable caches, temporary files, activity residue, and issue hardware SSD TRIM. Before a non-preview clean, show the person the preview and ask them. When the client declares form elicitation, a non-preview clean without TRIM asks the person to confirm in the client and removes nothing until they accept.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -472,7 +498,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     },
                     "control": {
                         "type": "string",
-                        "description": "Optional exact residue target ID or prefix filter"
+                        "description": "Optional residue target ID or dotted-segment prefix filter, for example 'windows.browser'. Comma-separated values are accepted."
                     },
                     "trim": {
                         "type": "boolean",
@@ -481,7 +507,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     },
                     "yes": {
                         "type": "boolean",
-                        "description": "Explicit confirmation to purge residue (required when dry_run is false)"
+                        "description": "Explicit confirmation to purge residue. Required when dry_run is false, unless the client declares form elicitation and trim is false; then the person confirms in the client instead."
                     },
                     "accept_risk": {
                         "type": "string",
@@ -571,11 +597,28 @@ fn handle_tools_list(allow_apply: bool) -> Value {
     json!({ "tools": tools })
 }
 
+#[cfg(test)]
 fn handle_tools_call_with_check_context(
     params: Option<&Value>,
     allow_apply: bool,
     _err: &mut impl Write,
     check_context: Option<&crate::catalog::Context>,
+) -> Result<Value, (i64, String)> {
+    handle_tools_call(
+        params,
+        allow_apply,
+        check_context,
+        false,
+        &clean_confirm::LiveCleanHost,
+    )
+}
+
+fn handle_tools_call(
+    params: Option<&Value>,
+    allow_apply: bool,
+    check_context: Option<&crate::catalog::Context>,
+    form_elicitation: bool,
+    clean_host: &dyn clean_confirm::CleanHost,
 ) -> Result<Value, (i64, String)> {
     let params = params.ok_or((-32602, "Missing params".to_owned()))?;
     let name = params
@@ -587,8 +630,30 @@ fn handle_tools_call_with_check_context(
         Some(_) => return Err((-32602, "Tool arguments must be an object".to_owned())),
         None => json!({}),
     };
+    let responses = match params.get("inputResponses") {
+        None => None,
+        Some(Value::Object(responses)) => Some(responses),
+        Some(_) => return Err((-32602, "inputResponses must be an object".to_owned())),
+    };
+    let state = match params.get("requestState") {
+        None => None,
+        Some(Value::String(state)) => Some(state.as_str()),
+        Some(_) => return Err((-32602, "requestState must be a string".to_owned())),
+    };
+    let elicitation = clean_confirm::Elicitation {
+        form: form_elicitation,
+        responses,
+        state,
+    };
 
-    match dispatch_tool(name, arguments, allow_apply, check_context) {
+    match dispatch_tool(
+        name,
+        arguments,
+        allow_apply,
+        check_context,
+        elicitation,
+        clean_host,
+    ) {
         Err((-32600 | -32602, message)) => tool_error(message),
         response => response,
     }
@@ -599,6 +664,8 @@ fn dispatch_tool(
     arguments: Value,
     allow_apply: bool,
     check_context: Option<&crate::catalog::Context>,
+    elicitation: clean_confirm::Elicitation<'_>,
+    clean_host: &dyn clean_confirm::CleanHost,
 ) -> Result<Value, (i64, String)> {
     match name {
         "privr_status" => {
@@ -1618,149 +1685,7 @@ fn dispatch_tool(
             }
         }
         "privr_clean" => {
-            let dry_run = arguments
-                .get("dry_run")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let polite = arguments
-                .get("polite")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let trim = arguments
-                .get("trim")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let category_filter: Vec<String> = arguments
-                .get("category")
-                .and_then(Value::as_str)
-                .map(|s| s.split(',').map(|c| c.trim().to_owned()).collect())
-                .unwrap_or_default();
-            let control_filter: Vec<String> = arguments
-                .get("control")
-                .and_then(Value::as_str)
-                .map(|s| s.split(',').map(|c| c.trim().to_owned()).collect())
-                .unwrap_or_default();
-            let accept_risks: Vec<String> = arguments
-                .get("accept_risk")
-                .and_then(Value::as_str)
-                .map(|s| s.split(',').map(|r| r.trim().to_owned()).collect())
-                .unwrap_or_default();
-
-            if !dry_run {
-                if !allow_apply {
-                    return Err((
-                        -32600,
-                        "privr_clean mutating purge requires server launched with --allow-apply"
-                            .to_owned(),
-                    ));
-                }
-                let yes = arguments
-                    .get("yes")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                if !yes {
-                    return Err((
-                        -32602,
-                        "Explicit confirmation 'yes': true required to execute residue clean"
-                            .to_owned(),
-                    ));
-                }
-            }
-
-            let mode = if polite {
-                crate::model::residue::PurgeMode::Polite
-            } else {
-                crate::model::residue::PurgeMode::Aggressive
-            };
-
-            if let Err(msg) = crate::catalog::residue::validate_residue_selectors(
-                &control_filter,
-                &category_filter,
-            ) {
-                return tool_error(msg);
-            }
-
-            let target_specs = crate::catalog::residue::select_residue_targets(
-                mode,
-                &control_filter,
-                &category_filter,
-            );
-
-            if let Err(reason) = crate::platform::validate_residue_roots(&target_specs) {
-                return tool_error(reason);
-            }
-
-            let root = match crate::journal::transactions_dir() {
-                Ok(root) => root,
-                Err(error) => return tool_error(error.to_string()),
-            };
-            let trim_status = if trim && dry_run {
-                Some(crate::platform::check_volume_trim_support())
-            } else {
-                None
-            };
-
-            if dry_run {
-                let mut preview_items = Vec::new();
-                for (spec, selected, reason) in &target_specs {
-                    let item =
-                        crate::platform::inspect_residue_target(spec, *selected, reason.clone());
-                    preview_items.push(item);
-                }
-                let report = crate::report::purge_preview_report(mode, &preview_items, trim_status);
-                tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
-            } else {
-                for (spec, selected, _) in &target_specs {
-                    if *selected && spec.requires_risk_ack && !accept_risks.contains(&spec.id) {
-                        return tool_error(format!(
-                            "Target '{}' requires explicit acknowledgement via 'accept_risk'",
-                            spec.id
-                        ));
-                    }
-                }
-
-                let selected: Vec<_> = target_specs
-                    .into_iter()
-                    .filter_map(|(spec, selected, _)| selected.then_some(spec))
-                    .collect();
-                if selected.is_empty() && !trim {
-                    let report = crate::model::residue::PurgeReport {
-                        schema: 1,
-                        mode,
-                        dry_run: false,
-                        status: Some(crate::model::residue::CleanupStatus::Completed),
-                        transaction_id: None,
-                        journal_error: None,
-                        total_files_affected: 0,
-                        total_bytes_affected: 0,
-                        items: Vec::new(),
-                        trim: None,
-                        elevated_transaction_id: None,
-                        not_run_requires_elevation: Vec::new(),
-                    };
-                    return tool_success(serde_json::to_string_pretty(&report).unwrap_or_default());
-                }
-                // The MCP server never raises a UAC prompt. Machine-scope
-                // targets run only when the server itself is elevated.
-                let elevated =
-                    crate::platform::discover().elevated == crate::model::host::Fact::Known(true);
-                let (machine, selected): (Vec<_>, Vec<_>) = selected
-                    .into_iter()
-                    .partition(|spec| spec.requires_elevation && !elevated);
-                let not_run: Vec<String> = machine.into_iter().map(|spec| spec.id).collect();
-                match crate::cleanup::execute(mode, &selected, trim, &root) {
-                    Ok(mut report) => {
-                        report.not_run_requires_elevation = not_run;
-                        let json = serde_json::to_string_pretty(&report).unwrap_or_default();
-                        if report.status == Some(crate::model::residue::CleanupStatus::Completed) {
-                            tool_success(json)
-                        } else {
-                            tool_error(json)
-                        }
-                    }
-                    Err(reason) => tool_error(reason),
-                }
-            }
+            clean_confirm::clean_tool(&arguments, allow_apply, elicitation, clean_host)
         }
         unknown => Err((-32601, format!("Unknown tool '{unknown}'"))),
     }
@@ -2039,7 +1964,8 @@ mod tests {
                     && params["arguments"]["yes"] == true)
                 || (params["name"].as_str() == Some("privr_clean")
                     && params["arguments"]["dry_run"] == false
-                    && params["arguments"]["yes"] == true));
+                    && (params["arguments"]["yes"] == true
+                        || params.get("inputResponses").is_some())));
         assert!(
             !confirmed_mutation,
             "unit tests must not execute confirmed live mutations"
@@ -3096,6 +3022,352 @@ expires = "2029-01-01"
         let text = res["result"]["content"][0]["text"].as_str().expect("text");
         let parsed: Value = serde_json::from_str(text).expect("valid json report");
         assert_eq!(parsed["dry_run"], true);
+    }
+
+    fn form_capabilities() -> Value {
+        json!({"elicitation": {"form": {}}})
+    }
+
+    /// A 2026-07-28 `tools/call` against a disposable clean host.
+    fn modern_call(
+        host: &clean_confirm::tests::DisposableHost,
+        allow_apply: bool,
+        capabilities: Value,
+        name: &str,
+        arguments: Value,
+        retry: Value,
+    ) -> Value {
+        let mut params = json!({
+            "_meta": {VERSION_KEY: MODERN_PROTOCOL_VERSION, CAPABILITIES_KEY: capabilities},
+            "name": name,
+            "arguments": arguments,
+        });
+        if let Value::Object(extra) = retry {
+            for (key, value) in extra {
+                params[key] = value;
+            }
+        }
+        let request = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": params});
+        let mut version = PROTOCOL_VERSION;
+        super::handle_message_with_host(
+            &request,
+            allow_apply,
+            &mut Vec::new(),
+            None,
+            &mut version,
+            host,
+        )
+        .expect("response")
+    }
+
+    fn accept(state: &Value, confirm: bool) -> Value {
+        json!({
+            "inputResponses": {"privr_clean_confirm": {"action": "accept", "content": {"confirm": confirm}}},
+            "requestState": state,
+        })
+    }
+
+    fn assert_form(response: &Value) -> Value {
+        let result = &response["result"];
+        assert_eq!(result["resultType"], "input_required", "{response}");
+        assert!(result.get("isError").is_none());
+        let request = &result["inputRequests"]["privr_clean_confirm"];
+        assert_eq!(request["method"], "elicitation/create");
+        assert_eq!(request["params"]["mode"], "form");
+        assert_eq!(
+            request["params"]["requestedSchema"]["properties"]["confirm"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            request["params"]["requestedSchema"]["required"],
+            json!(["confirm"])
+        );
+        assert!(result["requestState"].is_string());
+        result["requestState"].clone()
+    }
+
+    fn tool_text(response: &Value) -> &str {
+        response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("tool text")
+    }
+
+    #[test]
+    fn elicited_clean_removes_nothing_until_the_person_accepts_and_confirms() {
+        let host = clean_confirm::tests::DisposableHost::new("accept", &["test.a", "test.b"]);
+        let clean = json!({"dry_run": false});
+        let first = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            clean.clone(),
+            json!({}),
+        );
+        let state = assert_form(&first);
+        let message = first["result"]["inputRequests"]["privr_clean_confirm"]["params"]["message"]
+            .as_str()
+            .unwrap();
+        for expected in [
+            "test.a (2 files",
+            "test.b (2 files",
+            "permanently",
+            "held open",
+        ] {
+            assert!(message.contains(expected), "{expected} missing: {message}");
+        }
+        assert_eq!(host.files_left(), 4);
+
+        // Refusals and unconfirmed accepts remove nothing.
+        for (retry, said) in [
+            (
+                json!({"inputResponses": {"privr_clean_confirm": {"action": "decline"}}, "requestState": state}),
+                "declined",
+            ),
+            (
+                json!({"inputResponses": {"privr_clean_confirm": {"action": "cancel"}}}),
+                "cancelled",
+            ),
+            (accept(&state, false), "not confirmed"),
+        ] {
+            let response = modern_call(
+                &host,
+                true,
+                form_capabilities(),
+                "privr_clean",
+                clean.clone(),
+                retry,
+            );
+            assert_eq!(response["result"]["isError"], true, "{response}");
+            assert_eq!(response["result"]["resultType"], "complete");
+            assert!(tool_text(&response).contains(said));
+            assert!(tool_text(&response).contains("Nothing was removed"));
+        }
+
+        // Accepts without a state, with a forged state, or without a response
+        // ask again. So does an agent-set "yes".
+        for retry in [
+            json!({"inputResponses": {"privr_clean_confirm": {"action": "accept", "content": {"confirm": true}}}}),
+            accept(
+                &json!(format!(
+                    "v1.99999999999.{}.{}",
+                    "0".repeat(64),
+                    "0".repeat(64)
+                )),
+                true,
+            ),
+            json!({"inputResponses": {}, "requestState": state}),
+            json!({"inputResponses": {"privr_clean_confirm": {"action": "allow"}}, "requestState": state}),
+        ] {
+            let response = modern_call(
+                &host,
+                true,
+                form_capabilities(),
+                "privr_clean",
+                clean.clone(),
+                retry,
+            );
+            assert_form(&response);
+        }
+        let with_yes = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            json!({"dry_run": false, "yes": true}),
+            json!({}),
+        );
+        assert_form(&with_yes);
+        assert_eq!(host.files_left(), 4);
+        assert_eq!(host.executions.get(), 0);
+
+        let confirmed = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            clean,
+            accept(&state, true),
+        );
+        assert_eq!(confirmed["result"]["resultType"], "complete");
+        assert_eq!(confirmed["result"]["isError"], false, "{confirmed}");
+        assert_eq!(host.executions.get(), 1);
+        assert_eq!(host.files_left(), 0);
+
+        // A replayed confirmation asks again instead of cleaning twice.
+        let replay = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            json!({"dry_run": false}),
+            accept(&state, true),
+        );
+        assert_form(&replay);
+        assert_eq!(host.executions.get(), 1);
+    }
+
+    #[test]
+    fn a_changed_target_set_or_filter_asks_again_instead_of_cleaning() {
+        let mut host = clean_confirm::tests::DisposableHost::new("changed", &["test.a", "test.b"]);
+        let first = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            json!({"dry_run": false}),
+            json!({}),
+        );
+        let state = assert_form(&first);
+
+        // The same form cannot confirm a narrower filter.
+        let narrowed = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            json!({"dry_run": false, "control": "test.a"}),
+            accept(&state, true),
+        );
+        let narrowed_state = assert_form(&narrowed);
+        assert_ne!(narrowed_state, state);
+
+        // A target that appears between preview and retry needs a new form.
+        host.add_target("test.c");
+        let grown = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            json!({"dry_run": false}),
+            accept(&state, true),
+        );
+        let fresh = assert_form(&grown);
+        assert_ne!(fresh, state);
+        assert!(
+            grown["result"]["inputRequests"]["privr_clean_confirm"]["params"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("test.c")
+        );
+        assert_eq!(host.executions.get(), 0);
+        assert_eq!(host.files_left(), 5);
+
+        let confirmed = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            json!({"dry_run": false}),
+            accept(&fresh, true),
+        );
+        assert_eq!(confirmed["result"]["isError"], false, "{confirmed}");
+        assert_eq!(host.files_left(), 0);
+    }
+
+    #[test]
+    fn clients_without_form_elicitation_keep_the_yes_gate_and_error_shapes() {
+        let host = clean_confirm::tests::DisposableHost::new("fallback", &["test.a"]);
+        let legacy = super::handle_message(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "privr_clean", "arguments": {"dry_run": false}
+            }}),
+            true,
+            &mut Vec::new(),
+        )
+        .expect("response");
+        let expected = "Explicit confirmation 'yes': true required to execute residue clean";
+        assert_eq!(legacy["result"]["isError"], true);
+        assert_eq!(tool_text(&legacy), expected);
+        for capabilities in [
+            json!({}),
+            json!({"elicitation": {"url": {}}}),
+            json!({"sampling": {}}),
+        ] {
+            let response = modern_call(
+                &host,
+                true,
+                capabilities,
+                "privr_clean",
+                json!({"dry_run": false}),
+                json!({}),
+            );
+            assert_eq!(response["result"]["resultType"], "complete");
+            assert_eq!(response["result"]["isError"], true);
+            assert_eq!(tool_text(&response), expected);
+            assert!(response["result"].get("inputRequests").is_none());
+        }
+        // --allow-apply stays required even when the client can elicit.
+        let disallowed = modern_call(
+            &host,
+            false,
+            form_capabilities(),
+            "privr_clean",
+            json!({"dry_run": false}),
+            json!({}),
+        );
+        assert_eq!(disallowed["result"]["isError"], true);
+        assert!(tool_text(&disallowed).contains("--allow-apply"));
+        assert!(disallowed["result"].get("inputRequests").is_none());
+        // A preview never asks.
+        let preview = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            json!({"dry_run": true}),
+            json!({}),
+        );
+        assert_eq!(preview["result"]["isError"], false);
+        assert!(preview["result"].get("inputRequests").is_none());
+        assert_eq!(host.executions.get(), 0);
+        assert_eq!(host.files_left(), 2);
+    }
+
+    #[test]
+    fn apply_rollback_history_purge_and_trim_never_elicit() {
+        let host = clean_confirm::tests::DisposableHost::new("never", &["test.a"]);
+        for (name, arguments) in [
+            ("privr_apply", json!({})),
+            ("privr_rollback", json!({"transaction_id": "tx-fake"})),
+            ("privr_history", json!({"purge": true})),
+            ("privr_clean", json!({"dry_run": false, "trim": true})),
+        ] {
+            let response = modern_call(
+                &host,
+                true,
+                form_capabilities(),
+                name,
+                arguments,
+                accept(&json!("v1.0.x.y"), true),
+            );
+            assert_eq!(response["result"]["resultType"], "complete", "{name}");
+            assert_eq!(response["result"]["isError"], true, "{name}: {response}");
+            assert!(response["result"].get("inputRequests").is_none(), "{name}");
+            assert!(tool_text(&response).contains("'yes': true"), "{name}");
+        }
+        assert_eq!(host.executions.get(), 0);
+        assert_eq!(host.files_left(), 2);
+    }
+
+    #[test]
+    fn malformed_input_responses_are_protocol_errors() {
+        let host = clean_confirm::tests::DisposableHost::new("malformed", &["test.a"]);
+        for retry in [
+            json!({"inputResponses": []}),
+            json!({"inputResponses": {}, "requestState": 7}),
+        ] {
+            let response = modern_call(
+                &host,
+                true,
+                form_capabilities(),
+                "privr_clean",
+                json!({"dry_run": false}),
+                retry,
+            );
+            assert_eq!(response["error"]["code"], -32602, "{response}");
+        }
+        assert_eq!(host.executions.get(), 0);
     }
 
     #[test]

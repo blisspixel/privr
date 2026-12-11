@@ -404,7 +404,10 @@ a write.
 
 Approval is structural. The confirmation token required to apply cannot be
 obtained through any tool call and originates from a terminal on the machine
-being changed, so a caller cannot approve on the operator's behalf.
+being changed, so a caller cannot approve on the operator's behalf. The one
+exception is a non-preview `privr_clean` without TRIM, which a client that
+declares form elicitation confirms with the person in its own form
+([docs/AGENT_INTERFACE.md](AGENT_INTERFACE.md#approval)).
 
 `privr` makes no network requests and never calls a language model. The server
 speaks over standard input and output only. `privr_check`, `privr_plan`, `privr_simulate`,

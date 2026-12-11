@@ -39,7 +39,7 @@ results should not be trusted yet.
 | `update` | Release installs: tested (checksum-verified download, in-place replace, no downgrade); first live run with the next release. Source installs: tested and validated (`git` fast-forward plus rebuild). |
 | Linux `check` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests; never validated against a full desktop session. |
 | macOS `check` | Experimental. 6 controls. Compiled and tested in CI; never run on a real Mac. |
-| Agent server (`mcp`) | Tested. Read-only tools by default; mutation needs `--allow-apply` and an explicit `yes`. |
+| Agent server (`mcp`) | Tested. Read-only tools by default; mutation needs `--allow-apply` and an explicit `yes`. A non-preview `privr_clean` without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
 | Policy files | Tested. TOML and JSON, profile inheritance, per-control overrides, dated exceptions. |
 | Fixtures | Synthetic observation fixtures for 10 Windows controls (96 states). Native captures and full coverage are still owed. |
 | Distribution | Tagged releases build unsigned binaries for 6 targets with `SHA256SUMS` and build attestations; `install.sh` and `install.ps1`. No code signing or notarization yet. |
@@ -82,7 +82,8 @@ Ordered by what makes privr most useful to a person on their own machine.
    (GNOME and KDE on Ubuntu, Fedora, Debian). Promote each control to
    `apply` only with exact rollback and evidence.
 5. **MCP consent in the user's app** for cleanup only
-   ([#88](https://github.com/blisspixel/privr/issues/88)).
+   ([#88](https://github.com/blisspixel/privr/issues/88)). The server side is
+   in place; next is verifying the confirm and refuse flow in a shipping host.
 6. **1.0: stable contracts.** Frozen control IDs, report, policy, and journal
    schemas; a documented support matrix; scheduled re-verification of every
    cited source, reviewed by a person.

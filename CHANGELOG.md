@@ -12,6 +12,10 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
   evaluate against the level that says no to it. Pass `--profile baseline` for
   the previous default. No-argument `apply` still stays within its friction
   ceiling.
+- `check` ends with one next step: `privr apply` shows the fixes and applies the
+  approved ones, with a single admin prompt for those that need it.
+- README screenshots are synthetic example output, not captures of a real
+  machine.
 
 ### Added
 - `privr clean` covers at least everything Windows Disk Cleanup covers: a

@@ -11,7 +11,7 @@ in effect, and can undo every change it made.
 No telemetry, no ads, no account, no background service, no web UI. It works
 offline.
 
-![privr check on Windows 11](docs/assets/check.svg)
+![privr check on Windows 11 (synthetic example output)](docs/assets/check.svg)
 
 ## Install
 
@@ -48,7 +48,7 @@ Every command takes `--format json` for scripts and agents, `--help` for
 details, and `--no-input` to never prompt. Full reference:
 [docs/CLI.md](docs/CLI.md).
 
-![privr clean preview](docs/assets/clean.svg)
+![privr clean preview (synthetic example output)](docs/assets/clean.svg)
 
 ## What it does
 

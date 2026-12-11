@@ -470,6 +470,10 @@ fn dispatch(
                 | Command::Rollback {
                     elevated_output: Some(path),
                     ..
+                }
+                | Command::Clean {
+                    elevated_output: Some(path),
+                    ..
                 },
             ),
             JournalAccess::Available(_),
@@ -732,6 +736,8 @@ fn dispatch(
                                                 controls: Vec::new(),
                                                 accept_risks: Vec::new(),
                                                 trim: false,
+                                                elevate: false,
+                                                elevated_output: None,
                                             }),
                                         },
                                         out,
@@ -848,6 +854,8 @@ fn dispatch(
                                                 controls: Vec::new(),
                                                 accept_risks: Vec::new(),
                                                 trim: false,
+                                                elevate: false,
+                                                elevated_output: None,
                                             }),
                                         },
                                         out,
@@ -880,6 +888,8 @@ fn dispatch(
                                                 controls: Vec::new(),
                                                 accept_risks: Vec::new(),
                                                 trim: false,
+                                                elevate: false,
+                                                elevated_output: None,
                                             }),
                                         },
                                         out,
@@ -3180,6 +3190,8 @@ Run privr explain without arguments for the posture overview, or privr list to s
             controls,
             accept_risks,
             trim,
+            elevate,
+            elevated_output: _,
         } => {
             let Some(journal_dir) = journal.require(err) else {
                 return 5;
@@ -3323,6 +3335,8 @@ Run privr explain without arguments for the posture overview, or privr list to s
                             total_bytes_affected: 0,
                             items: Vec::new(),
                             trim: None,
+                            elevated_transaction_id: None,
+                            not_run_requires_elevation: Vec::new(),
                         };
                         let json = serde_json::to_string_pretty(&report).unwrap_or_default();
                         let _ = writeln!(out, "{}", json);
@@ -3333,19 +3347,58 @@ Run privr explain without arguments for the posture overview, or privr list to s
                 }
                 return 0;
             }
-            let report = match crate::cleanup::execute(mode, &selected, trim, journal_dir) {
-                Ok(report) => report,
-                Err(reason) => {
-                    let _ = writeln!(err, "privr: {reason}");
-                    return 5;
+            // Machine-scope targets run in one elevated child after the
+            // user-scope targets, so a declined UAC prompt still leaves the
+            // user-scope cleanup done and reported.
+            let elevated =
+                crate::platform::discover().elevated == crate::model::host::Fact::Known(true);
+            let (machine, local): (Vec<_>, Vec<_>) = selected
+                .into_iter()
+                .partition(|spec| spec.requires_elevation && !elevated);
+            let mut report = if local.is_empty() && !trim {
+                empty_purge_report(mode)
+            } else {
+                match crate::cleanup::execute(mode, &local, trim, journal_dir) {
+                    Ok(report) => report,
+                    Err(reason) => {
+                        let _ = writeln!(err, "privr: {reason}");
+                        return 5;
+                    }
                 }
             };
-            let exit_code =
-                if report.status == Some(crate::model::residue::CleanupStatus::Completed) {
-                    0
+            let mut elevation_failed = false;
+            if !machine.is_empty() {
+                let ids: Vec<String> = machine.iter().map(|spec| spec.id.clone()).collect();
+                if elevate || is_terminal {
+                    let mut progress = ui.spinner_for(
+                        "Running system cleanup as administrator (approve the UAC prompt)...",
+                        cli.format,
+                    );
+                    let result = run_elevated_clean(mode, &ids);
+                    progress.finish();
+                    match result {
+                        Ok(child) => merge_purge_reports(&mut report, child),
+                        Err(ElevatedCleanError::Declined) => {
+                            report.not_run_requires_elevation = ids;
+                        }
+                        Err(ElevatedCleanError::Failed(reason)) => {
+                            let _ = writeln!(err, "privr: system cleanup did not run: {reason}");
+                            report.not_run_requires_elevation = ids;
+                            elevation_failed = true;
+                        }
+                    }
                 } else {
-                    4
-                };
+                    report.not_run_requires_elevation = ids;
+                }
+            }
+            let exit_code = if report.status
+                == Some(crate::model::residue::CleanupStatus::Completed)
+                && !elevation_failed
+            {
+                0
+            } else {
+                4
+            };
 
             match cli.format {
                 OutputFormat::Json => {
@@ -3367,9 +3420,180 @@ Run privr explain without arguments for the posture overview, or privr list to s
     }
 }
 
+fn empty_purge_report(
+    mode: crate::model::residue::PurgeMode,
+) -> crate::model::residue::PurgeReport {
+    crate::model::residue::PurgeReport {
+        schema: 1,
+        mode,
+        dry_run: false,
+        status: Some(crate::model::residue::CleanupStatus::Completed),
+        transaction_id: None,
+        journal_error: None,
+        total_files_affected: 0,
+        total_bytes_affected: 0,
+        items: Vec::new(),
+        trim: None,
+        elevated_transaction_id: None,
+        not_run_requires_elevation: Vec::new(),
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum ElevatedCleanError {
+    Declined,
+    Failed(String),
+}
+
+/// Fixed argument list for the elevated child: exact compiled target IDs only.
+fn elevated_clean_args(mode: crate::model::residue::PurgeMode, ids: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "--no-input",
+        "--format",
+        "json",
+        "--color",
+        "never",
+        "clean",
+        "--yes",
+    ]
+    .iter()
+    .map(|arg| (*arg).to_owned())
+    .collect();
+    if mode == crate::model::residue::PurgeMode::Polite {
+        args.push("--polite".to_owned());
+    }
+    for id in ids {
+        args.push("--control".to_owned());
+        args.push(id.clone());
+    }
+    args
+}
+
+fn run_elevated_clean(
+    mode: crate::model::residue::PurgeMode,
+    ids: &[String],
+) -> Result<crate::model::residue::PurgeReport, ElevatedCleanError> {
+    let args = elevated_clean_args(mode, ids);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let temp_file = crate::platform::elevation::generate_elevated_output_path("privr-clean");
+    let result = crate::platform::elevation::run_elevated(&args, Some(&temp_file));
+    let _ = std::fs::remove_file(&temp_file);
+    match result {
+        crate::platform::elevation::ElevationResult::Success { exit_code, output } => {
+            parse_elevated_clean_output(exit_code, &output)
+        }
+        crate::platform::elevation::ElevationResult::Cancelled => Err(ElevatedCleanError::Declined),
+        crate::platform::elevation::ElevationResult::Failed(reason) => {
+            Err(ElevatedCleanError::Failed(reason))
+        }
+    }
+}
+
+/// Accept only an executed (non-preview) report from the elevated child.
+fn parse_elevated_clean_output(
+    exit_code: i32,
+    output: &str,
+) -> Result<crate::model::residue::PurgeReport, ElevatedCleanError> {
+    match serde_json::from_str::<crate::model::residue::PurgeReport>(output.trim()) {
+        Ok(report) if !report.dry_run && report.status.is_some() => Ok(report),
+        _ => Err(ElevatedCleanError::Failed(format!(
+            "the elevated session returned no cleanup report (exit {exit_code})"
+        ))),
+    }
+}
+
+/// Fold the elevated child's results into the parent report. Any child status
+/// other than completed makes the combined run not completed.
+fn merge_purge_reports(
+    report: &mut crate::model::residue::PurgeReport,
+    child: crate::model::residue::PurgeReport,
+) {
+    use crate::model::residue::CleanupStatus;
+    report.total_files_affected += child.total_files_affected;
+    report.total_bytes_affected += child.total_bytes_affected;
+    report.items.extend(child.items);
+    if report.status == Some(CleanupStatus::Completed) || report.status.is_none() {
+        report.status = child.status;
+    }
+    if report.journal_error.is_none() {
+        report.journal_error = child.journal_error;
+    }
+    report.elevated_transaction_id = child.transaction_id;
+    report
+        .not_run_requires_elevation
+        .extend(child.not_run_requires_elevation);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elevated_clean_child_gets_fixed_arguments_and_exact_ids() {
+        let args = elevated_clean_args(
+            crate::model::residue::PurgeMode::Aggressive,
+            &["windows.system.temp".to_owned()],
+        );
+        assert_eq!(
+            args,
+            [
+                "--no-input",
+                "--format",
+                "json",
+                "--color",
+                "never",
+                "clean",
+                "--yes",
+                "--control",
+                "windows.system.temp"
+            ]
+        );
+        let polite =
+            elevated_clean_args(crate::model::residue::PurgeMode::Polite, &["a".to_owned()]);
+        assert!(polite.contains(&"--polite".to_owned()));
+    }
+
+    #[test]
+    fn elevated_clean_output_must_be_an_executed_report() {
+        // A preview or garbage from the child must never count as cleaned.
+        let mut preview = empty_purge_report(crate::model::residue::PurgeMode::Aggressive);
+        preview.dry_run = true;
+        let preview = serde_json::to_string(&preview).unwrap();
+        assert!(parse_elevated_clean_output(0, &preview).is_err());
+        assert!(parse_elevated_clean_output(0, "").is_err());
+        assert!(parse_elevated_clean_output(0, "not json").is_err());
+        let ran = serde_json::to_string(&empty_purge_report(
+            crate::model::residue::PurgeMode::Aggressive,
+        ))
+        .unwrap();
+        assert!(parse_elevated_clean_output(0, &ran).is_ok());
+    }
+
+    #[test]
+    fn merged_report_is_not_completed_when_the_elevated_child_failed() {
+        use crate::model::residue::CleanupStatus;
+        let mut parent = empty_purge_report(crate::model::residue::PurgeMode::Aggressive);
+        parent.total_bytes_affected = 10;
+        parent.transaction_id = Some("parent".to_owned());
+        let mut child = empty_purge_report(crate::model::residue::PurgeMode::Aggressive);
+        child.status = Some(CleanupStatus::Failed);
+        child.total_bytes_affected = 5;
+        child.transaction_id = Some("child".to_owned());
+        merge_purge_reports(&mut parent, child);
+        assert_eq!(parent.status, Some(CleanupStatus::Failed));
+        assert_eq!(parent.total_bytes_affected, 15);
+        assert_eq!(parent.transaction_id.as_deref(), Some("parent"));
+        assert_eq!(parent.elevated_transaction_id.as_deref(), Some("child"));
+
+        // A failed parent stays failed even when the child completed.
+        let mut failed = empty_purge_report(crate::model::residue::PurgeMode::Aggressive);
+        failed.status = Some(CleanupStatus::Failed);
+        merge_purge_reports(
+            &mut failed,
+            empty_purge_report(crate::model::residue::PurgeMode::Aggressive),
+        );
+        assert_eq!(failed.status, Some(CleanupStatus::Failed));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -4684,6 +4908,8 @@ desired = "disabled"
                 controls: Vec::new(),
                 accept_risks: Vec::new(),
                 trim: false,
+                elevate: false,
+                elevated_output: None,
             },
             Command::Clean {
                 polite: false,
@@ -4694,6 +4920,8 @@ desired = "disabled"
                 controls: Vec::new(),
                 accept_risks: Vec::new(),
                 trim: false,
+                elevate: false,
+                elevated_output: None,
             },
             Command::Clean {
                 polite: false,
@@ -4704,6 +4932,8 @@ desired = "disabled"
                 controls: vec!["nonexistent.residue.target".to_owned()],
                 accept_risks: Vec::new(),
                 trim: false,
+                elevate: false,
+                elevated_output: None,
             },
         ] {
             let mut out = Vec::new();

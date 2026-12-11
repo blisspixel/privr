@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use crate::model::residue::{ResiduePreviewItem, ResiduePurgeItem, ResidueSpec, TrimStatus};
 
+pub(super) const DISK_CLEANUP_TARGET: &str = "windows.system.disk-cleanup";
+
 /// Internal target descriptor mapping a spec ID to filesystem locations and filters.
 struct TargetPathRule {
     target_id: &'static str,
@@ -48,9 +50,6 @@ fn crash_dump_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(lad) = local_app_data() {
         v.push(lad.join("CrashDumps"));
-    }
-    if let Ok(sr) = std::env::var("SystemRoot") {
-        v.push(PathBuf::from(sr).join("Minidump"));
     }
     v
 }
@@ -339,11 +338,6 @@ fn wer_report_paths() -> Vec<PathBuf> {
         v.push(wer.join("ReportArchive"));
         v.push(wer.join("ReportQueue"));
     }
-    if let Some(pdata) = env_path("ProgramData") {
-        let wer = pdata.join("Microsoft").join("Windows").join("WER");
-        v.push(wer.join("ReportArchive"));
-        v.push(wer.join("ReportQueue"));
-    }
     v
 }
 
@@ -474,6 +468,90 @@ fn go_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(lad) = local_app_data() {
         v.push(lad.join("go-build"));
+    }
+    v
+}
+
+/// The Windows directory, read from the machine registry rather than the
+/// environment. Machine-scope cleanup runs elevated, so a caller-controlled
+/// `%SystemRoot%` must never redirect deletion.
+pub(super) fn system_root() -> Option<PathBuf> {
+    let key = windows_registry::LOCAL_MACHINE
+        .open("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+        .ok()?;
+    validated_system_root(&key.get_string("SystemRoot").ok()?)
+}
+
+/// Accept only an absolute local `X:\Dir` path that is not a drive root.
+fn validated_system_root(raw: &str) -> Option<PathBuf> {
+    let raw = raw.trim().trim_end_matches('\\');
+    let bytes = raw.as_bytes();
+    let well_formed = bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\'
+        && !raw.contains("..")
+        && !raw.contains('/');
+    well_formed.then(|| PathBuf::from(raw))
+}
+
+/// The root of the system volume, derived from the validated Windows directory.
+pub(super) fn system_drive_root() -> Option<PathBuf> {
+    let root = system_root()?;
+    let drive = root.to_str()?.get(..3)?.to_owned();
+    Some(PathBuf::from(drive))
+}
+
+fn system_temp_paths() -> Vec<PathBuf> {
+    system_root().map(|r| r.join("Temp")).into_iter().collect()
+}
+
+fn update_download_paths() -> Vec<PathBuf> {
+    system_root()
+        .map(|r| r.join("SoftwareDistribution").join("Download"))
+        .into_iter()
+        .collect()
+}
+
+fn system_crash_dump_paths() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(root) = system_root() {
+        v.push(root.join("MEMORY.DMP"));
+        v.push(root.join("Minidump"));
+        v.push(root.join("LiveKernelReports"));
+    }
+    v
+}
+
+fn system_error_report_paths() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(drive) = system_drive_root() {
+        let wer = drive
+            .join("ProgramData")
+            .join("Microsoft")
+            .join("Windows")
+            .join("WER");
+        v.push(wer.join("ReportArchive"));
+        v.push(wer.join("ReportQueue"));
+        v.push(wer.join("Temp"));
+    }
+    v
+}
+
+/// Locations Disk Cleanup removes that can be measured before it runs. Windows
+/// Update Cleanup and driver package sizes are computed by Windows itself.
+fn disk_cleanup_estimate_paths() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(drive) = system_drive_root() {
+        for name in [
+            "Windows.old",
+            "$Windows.~BT",
+            "$Windows.~WS",
+            "ESD",
+            "$Recycle.Bin",
+        ] {
+            v.push(drive.join(name));
+        }
     }
     v
 }
@@ -661,7 +739,46 @@ static TARGET_RULES: &[TargetPathRule] = &[
         file_filter: None,
         recurse_filter: None,
     },
+    TargetPathRule {
+        target_id: "windows.system.temp",
+        path_display: "%SystemRoot%\\Temp",
+        resolve_paths: system_temp_paths,
+        file_filter: None,
+        recurse_filter: None,
+    },
+    TargetPathRule {
+        target_id: "windows.system.update-download",
+        path_display: "%SystemRoot%\\SoftwareDistribution\\Download",
+        resolve_paths: update_download_paths,
+        file_filter: None,
+        recurse_filter: None,
+    },
+    TargetPathRule {
+        target_id: "windows.system.crash-dumps",
+        path_display: "%SystemRoot%\\MEMORY.DMP, Minidump, LiveKernelReports",
+        resolve_paths: system_crash_dump_paths,
+        file_filter: None,
+        recurse_filter: None,
+    },
+    TargetPathRule {
+        target_id: "windows.system.error-reports",
+        path_display: "%ProgramData%\\Microsoft\\Windows\\WER",
+        resolve_paths: system_error_report_paths,
+        file_filter: None,
+        recurse_filter: None,
+    },
+    TargetPathRule {
+        target_id: DISK_CLEANUP_TARGET,
+        path_display: "cleanmgr /sagerun (every handler except Downloads and File History)",
+        resolve_paths: disk_cleanup_estimate_paths,
+        file_filter: None,
+        recurse_filter: None,
+    },
 ];
+
+/// Traversal depth for cleanup. Reparse points are never followed, so depth
+/// only bounds genuinely nested trees such as package caches.
+const MAX_DEPTH: usize = 64;
 
 fn find_rule(id: &str) -> Option<&'static TargetPathRule> {
     TARGET_RULES.iter().find(|r| r.target_id == id)
@@ -800,7 +917,7 @@ pub fn inspect_target(
             let mut total_count = 0;
             let mut total_bytes = 0;
             for p in paths {
-                let (c, b) = scan_path(&p, r.file_filter, r.recurse_filter, true, 8);
+                let (c, b) = scan_path(&p, r.file_filter, r.recurse_filter, true, MAX_DEPTH);
                 total_count += c;
                 total_bytes += b;
             }
@@ -820,6 +937,7 @@ pub fn inspect_target(
         selected,
         retained_reason,
         requires_risk_ack: spec.requires_risk_ack,
+        requires_elevation: spec.requires_elevation,
     }
 }
 
@@ -1014,6 +1132,9 @@ pub fn purge_target(
     spec: &ResidueSpec,
     cancellation: &crate::platform::cancellation::Cancellation,
 ) -> ResiduePurgeItem {
+    if spec.id == DISK_CLEANUP_TARGET {
+        return super::disk_cleanup::run(spec);
+    }
     let rule = find_rule(&spec.id);
     match rule {
         Some(r) => {
@@ -1024,8 +1145,14 @@ pub fn purge_target(
             let mut total_denied = 0;
 
             for p in paths {
-                let (rem, b, ret, den) =
-                    purge_path(&p, r.file_filter, r.recurse_filter, true, 8, cancellation);
+                let (rem, b, ret, den) = purge_path(
+                    &p,
+                    r.file_filter,
+                    r.recurse_filter,
+                    true,
+                    MAX_DEPTH,
+                    cancellation,
+                );
                 total_removed += rem;
                 total_bytes += b;
                 total_retained += ret;
@@ -1182,6 +1309,45 @@ pub fn execute_volume_trim(drive_letter: char) -> TrimStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_root_accepts_only_an_absolute_local_windows_directory() {
+        assert_eq!(
+            validated_system_root("C:\\WINDOWS"),
+            Some(PathBuf::from("C:\\WINDOWS"))
+        );
+        assert_eq!(
+            validated_system_root("D:\\Windows\\"),
+            Some(PathBuf::from("D:\\Windows"))
+        );
+        // Elevated deletion must never be redirected to a drive root, a
+        // relative path, a UNC share, or a traversal.
+        for bad in [
+            "",
+            "C:\\",
+            "C:",
+            "Windows",
+            "\\\\server\\share\\Windows",
+            "C:\\Windows\\..\\Users",
+            "C:/Windows",
+            "%SystemRoot%",
+        ] {
+            assert_eq!(validated_system_root(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn user_scope_targets_no_longer_reach_machine_locations() {
+        for path in crash_dump_paths()
+            .into_iter()
+            .chain(wer_report_paths())
+            .chain(temp_paths())
+        {
+            let text = path.to_string_lossy().to_ascii_lowercase();
+            assert!(!text.contains("minidump"), "{text}");
+            assert!(!text.contains("programdata"), "{text}");
+        }
+    }
 
     #[test]
     fn system_drive_letter_is_alphabetic() {

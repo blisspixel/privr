@@ -337,6 +337,39 @@ Do not stage removed traces in a hidden quarantine or pretend cleanup is
 reversible. File removal does not prove physical-media sanitization. Reports
 state the actual operation and its limits, not that the machine is trace-free.
 
+## 13a. Cleanup covers at least what Windows Disk Cleanup covers
+
+Status: decided by the owner 2026-12-11. Amends decision 13 for Windows.
+
+`clean` exists to clean. Its thorough default on Windows covers at minimum
+everything the built-in Disk Cleanup covers, without per-item opt-in. Locked and
+access-denied files are skipped, counted, and summarized; they never stop the
+run or fail it.
+
+- privr drives Disk Cleanup itself (`cleanmgr.exe /sagerun` with a slot privr
+  owns), selecting every registered handler, so Windows Update Cleanup,
+  previous installations, temporary setup files, the Recycle Bin, old driver
+  packages, and the rest run through Microsoft's own handlers. privr restores
+  every handler value it set after the run.
+- Two handlers stay excluded because their data is the owner's files, not
+  residue: `DownloadsFolder` and `User file versions` (File History backups).
+  Disk Cleanup leaves both unselected by default. This keeps decision 13's
+  protection of downloaded files and backups.
+- This amends decision 13's exclusions for this one route: superseded update
+  backups, `Windows.old`, and the Recycle Bin are removed after the single
+  preview and confirmation. Updates themselves are never disabled, and restore
+  points, audit logs, and cloud data stay out of scope.
+- privr also removes machine-wide residue that Disk Cleanup handles timidly:
+  system Temp of any age, the Windows Update download cache, system memory
+  dumps, and system error reports. Their paths come from the machine registry,
+  never from the environment, because they run elevated.
+- Machine-scope targets run in one elevated child after the user-scope targets.
+  A terminal confirmation requests elevation; scripts pass `--elevate`. Without
+  elevation they are reported as not run, never as cleaned. The MCP server
+  never raises an elevation prompt.
+
+`--polite` keeps the Disk Cleanup sweep out of scope.
+
 ## 14. No webview, and no promise of three native applications
 
 Status: decided.

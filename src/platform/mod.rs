@@ -100,6 +100,7 @@ pub fn inspect_residue_target(
             selected,
             retained_reason,
             requires_risk_ack: spec.requires_risk_ack,
+            requires_elevation: spec.requires_elevation,
         }
     }
 }

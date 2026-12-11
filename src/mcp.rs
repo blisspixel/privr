@@ -1799,11 +1799,22 @@ fn dispatch_tool(
                         total_bytes_affected: 0,
                         items: Vec::new(),
                         trim: None,
+                        elevated_transaction_id: None,
+                        not_run_requires_elevation: Vec::new(),
                     };
                     return tool_success(serde_json::to_string_pretty(&report).unwrap_or_default());
                 }
+                // The MCP server never raises a UAC prompt. Machine-scope
+                // targets run only when the server itself is elevated.
+                let elevated =
+                    crate::platform::discover().elevated == crate::model::host::Fact::Known(true);
+                let (machine, selected): (Vec<_>, Vec<_>) = selected
+                    .into_iter()
+                    .partition(|spec| spec.requires_elevation && !elevated);
+                let not_run: Vec<String> = machine.into_iter().map(|spec| spec.id).collect();
                 match crate::cleanup::execute(mode, &selected, trim, &root) {
-                    Ok(report) => {
+                    Ok(mut report) => {
+                        report.not_run_requires_elevation = not_run;
                         let json = serde_json::to_string_pretty(&report).unwrap_or_default();
                         if report.status == Some(crate::model::residue::CleanupStatus::Completed) {
                             tool_success(json)

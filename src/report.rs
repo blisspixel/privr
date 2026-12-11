@@ -1242,6 +1242,16 @@ pub fn render_purge_preview(
     }) {
         out.push_str("Selected history and recent activity will be removed. Close affected applications first; open applications can recreate records.\n");
     }
+    let machine = items
+        .iter()
+        .filter(|item| item.selected && item.requires_elevation)
+        .count();
+    if machine > 0 {
+        out.push_str(&format!(
+            "{machine} system {} run as administrator after confirmation (one UAC prompt). Disk Cleanup sizes are a lower bound; Windows measures update cleanup itself.\n",
+            count_label(machine, "target", "targets")
+        ));
+    }
     out.push_str(&format!(
         "Plan: {} to clean ({}, {} {}), {} retained ({}).\n",
         selected_count,
@@ -1342,9 +1352,11 @@ pub fn render_purge_report(
     > = std::collections::BTreeMap::new();
     for item in &report.items {
         if item.files_removed > 0
+            || item.bytes_reclaimed > 0
             || item.files_retained > 0
             || item.files_denied > 0
             || item.error.is_some()
+            || item.category == crate::model::residue::ResidueCategory::SystemMaintenance
         {
             let key = (item.category.group_rank(), item.category.group_title());
             group_map.entry(key).or_default().push(item);
@@ -1381,6 +1393,18 @@ pub fn render_purge_report(
                     item.files_removed,
                     count_label(item.files_removed, "file", "files"),
                     reasons.join(", ")
+                ));
+            } else if item.error.is_some() {
+                // The error line above already reports this target.
+            } else if item.files_removed == 0
+                && item.category == crate::model::residue::ResidueCategory::SystemMaintenance
+            {
+                // Disk Cleanup reports no file counts; the size is the
+                // measured free-space gain on the system volume.
+                out.push_str(&format!(
+                    "    {tag} {}: {} freed (free-space gain on the system volume)\n",
+                    item.title,
+                    format_byte_size(item.bytes_reclaimed),
                 ));
             } else {
                 out.push_str(&format!(
@@ -1421,7 +1445,7 @@ pub fn render_purge_report(
     let changed = report
         .items
         .iter()
-        .filter(|item| item.files_removed > 0)
+        .filter(|item| item.files_removed > 0 || item.bytes_reclaimed > 0)
         .count();
     out.push_str(&format!(
         "Summary: {} {} removed across {changed} of {attempted} attempted {}, {} reclaimed.\n",
@@ -1441,8 +1465,17 @@ pub fn render_purge_report(
     if let Some(error) = &report.journal_error {
         out.push_str(&format!("Journal error: {error}\n"));
     }
+    if !report.not_run_requires_elevation.is_empty() {
+        out.push_str(&format!(
+            "Not run (administrator rights required): {}. Approve the UAC prompt, run with --elevate, or run from an Administrator terminal.\n",
+            report.not_run_requires_elevation.join(", ")
+        ));
+    }
     if let Some(tx) = tx_id {
         out.push_str(&format!("Transaction: {}\n", tx));
+    }
+    if let Some(tx) = &report.elevated_transaction_id {
+        out.push_str(&format!("Elevated transaction: {}\n", tx));
     }
 
     out
@@ -3430,6 +3463,8 @@ mod tests {
             status: None,
             journal_error: None,
             transaction_id: None,
+            elevated_transaction_id: None,
+            not_run_requires_elevation: Vec::new(),
         };
 
         let rendered = render_purge_report(&Ui::plain(), &report, None);

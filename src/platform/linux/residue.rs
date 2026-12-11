@@ -364,6 +364,10 @@ fn go_cache_paths() -> Vec<PathBuf> {
     v
 }
 
+/// Traversal depth for cleanup. Symlinks are never followed, so depth only
+/// bounds genuinely nested trees such as package caches.
+const MAX_DEPTH: usize = 64;
+
 static TARGET_RULES: &[TargetPathRule] = &[
     TargetPathRule {
         target_id: "linux.residue.thumbnails",
@@ -808,6 +812,7 @@ pub fn inspect_target(
             selected: false,
             retained_reason: Some(INVALID_ROOT.to_owned()),
             requires_risk_ack: spec.requires_risk_ack,
+            requires_elevation: spec.requires_elevation,
         };
     }
     let (path_display, file_count, size_bytes) = match rule {
@@ -816,7 +821,7 @@ pub fn inspect_target(
             let mut total_count = 0;
             let mut total_bytes = 0;
             for p in paths {
-                let (c, b) = scan_path(&p, r.file_filter, r.recurse_filter, true, 8);
+                let (c, b) = scan_path(&p, r.file_filter, r.recurse_filter, true, MAX_DEPTH);
                 total_count += c;
                 total_bytes += b;
             }
@@ -836,6 +841,7 @@ pub fn inspect_target(
         selected,
         retained_reason,
         requires_risk_ack: spec.requires_risk_ack,
+        requires_elevation: spec.requires_elevation,
     }
 }
 
@@ -865,8 +871,14 @@ pub fn purge_target(
             let mut total_denied = 0;
 
             for p in paths {
-                let (rem, b, ret, den) =
-                    purge_path(&p, r.file_filter, r.recurse_filter, true, 8, cancellation);
+                let (rem, b, ret, den) = purge_path(
+                    &p,
+                    r.file_filter,
+                    r.recurse_filter,
+                    true,
+                    MAX_DEPTH,
+                    cancellation,
+                );
                 total_removed += rem;
                 total_bytes += b;
                 total_retained += ret;

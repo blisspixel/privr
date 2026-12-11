@@ -170,6 +170,8 @@ fn run_with(
         total_bytes_affected: items.iter().map(|item| item.bytes_reclaimed).sum(),
         items,
         trim: trim_result,
+        elevated_transaction_id: None,
+        not_run_requires_elevation: Vec::new(),
     })
 }
 
@@ -190,6 +192,7 @@ mod tests {
                 trade_off: "fixture".to_owned(),
                 polite_retained: false,
                 requires_risk_ack: false,
+                requires_elevation: false,
             })
             .collect();
         let journal = TransactionJournal {

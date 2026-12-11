@@ -24,6 +24,8 @@ pub enum ResidueCategory {
     RecentActivity,
     /// Downloaded package archives from developer package managers.
     PackageCache,
+    /// Machine-wide operating system cleanup that needs administrative rights.
+    SystemMaintenance,
 }
 
 impl ResidueCategory {
@@ -38,6 +40,7 @@ impl ResidueCategory {
             Self::AgentResidue => "agent residue",
             Self::RecentActivity => "recent activity",
             Self::PackageCache => "package cache",
+            Self::SystemMaintenance => "system maintenance",
         }
     }
 
@@ -51,6 +54,7 @@ impl ResidueCategory {
             Self::RecentActivity => "Recent Activity & Jump Lists",
             Self::PackageCache => "Developer Caches",
             Self::AppCache => "Application Caches",
+            Self::SystemMaintenance => "System Cleanup (administrator)",
         }
     }
 
@@ -62,6 +66,7 @@ impl ResidueCategory {
             Self::RecentActivity => 4,
             Self::PackageCache => 5,
             Self::AppCache => 6,
+            Self::SystemMaintenance => 7,
         }
     }
 }
@@ -105,6 +110,9 @@ pub struct ResidueSpec {
     pub polite_retained: bool,
     /// Whether this target requires an explicit `--accept-risk <id>` flag.
     pub requires_risk_ack: bool,
+    /// Whether this target is machine scope and needs administrative rights.
+    #[serde(default)]
+    pub requires_elevation: bool,
 }
 
 /// An inspected item preview prior to any deletion.
@@ -122,6 +130,9 @@ pub struct ResiduePreviewItem {
     pub selected: bool,
     pub retained_reason: Option<String>,
     pub requires_risk_ack: bool,
+    /// Machine-scope target that runs in an elevated session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_elevation: bool,
 }
 
 /// The result of executing a purge operation on a single target.
@@ -168,6 +179,14 @@ pub struct PurgeReport {
     pub items: Vec<ResiduePurgeItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim: Option<TrimStatus>,
+    /// Transaction recorded by the elevated session that ran machine-scope
+    /// targets, when one ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevated_transaction_id: Option<String>,
+    /// Selected machine-scope targets that did not run because the session
+    /// was not elevated. Never counted as cleaned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_run_requires_elevation: Vec<String>,
 }
 
 /// Durable cleanup progress. Running is unfinished, never proof of completion.

@@ -36,13 +36,13 @@ results should not be trusted yet.
 | Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 31 controls across 5 posture dimensions. Default profile `strict`. |
 | Windows `plan`, `apply`, `rollback` | Tested. 27 controls carry verified apply and rollback with pre/postimage checks, UAC elevation, section approval, and section rollback. |
 | `clean` | Windows: tested and validated, including a Disk Cleanup sweep with every handler and machine-wide system targets (one UAC prompt). Linux and macOS: implemented, experimental. Locked files are skipped and counted. |
-| `update` | Source installs: tested and validated (`git` fast-forward plus rebuild). Release binaries and installers: in progress. |
+| `update` | Release installs: tested (checksum-verified download, in-place replace, no downgrade); first live run with the next release. Source installs: tested and validated (`git` fast-forward plus rebuild). |
 | Linux `check` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests; never validated against a full desktop session. |
 | macOS `check` | Experimental. 6 controls. Compiled and tested in CI; never run on a real Mac. |
 | Agent server (`mcp`) | Tested. Read-only tools by default; mutation needs `--allow-apply` and an explicit `yes`. |
 | Policy files | Tested. TOML and JSON, profile inheritance, per-control overrides, dated exceptions. |
 | Fixtures | Synthetic observation fixtures for 10 Windows controls (96 states). Native captures and full coverage are still owed. |
-| Distribution | Source build and GitHub source tags. No signed binaries yet. |
+| Distribution | Tagged releases build unsigned binaries for 6 targets with `SHA256SUMS` and build attestations; `install.sh` and `install.ps1`. No code signing or notarization yet. |
 
 ### Known issues
 
@@ -61,11 +61,9 @@ Open defects in code already on `main`. Each blocks the milestone named.
 
 Ordered by what makes privr most useful to a person on their own machine.
 
-1. **Install and update in one command.** Release binaries for Windows, macOS,
-   and Linux with checksums and build provenance; `install.sh` and
-   `install.ps1`; `privr update` that downloads and verifies the latest release.
-   Then WinGet, Homebrew, and Scoop entries. Code signing for Windows and macOS
-   notarization follow as soon as certificates exist.
+1. **Install and update in one command.** Binaries, installers, and release
+   `update` are in place; next are WinGet, Homebrew, and Scoop entries, and
+   Windows code signing and macOS notarization as soon as certificates exist.
 2. **A CLI that is easy and powerful.** One obvious entry point (`privr` shows
    your state and the next step), help grouped by workflow, consistent meters
    and wording, shell completions ([#104](https://github.com/blisspixel/privr/issues/104)),

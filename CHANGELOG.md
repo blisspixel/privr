@@ -21,9 +21,20 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
   machine-wide system Temp, the Windows Update download cache, system memory
   dumps, and system error reports. Downloads and File History are never touched.
   Machine targets run in one elevated session after confirmation (#123).
-- `privr update` brings a source install up to date with `origin/main`:
-  fetch, show incoming commits, confirm, fast-forward, rebuild (#124).
+- Release binaries for Windows, macOS, and Linux (x64 and ARM64), with
+  `SHA256SUMS` and GitHub build attestations, built by a tagged release
+  workflow (#126).
+- One-line installers, `install.sh` and `install.ps1`: download the latest
+  release, verify its checksum (and attestation when `gh` is available), and
+  install for the current user without admin rights (#126).
+- `privr update` downloads, verifies, and installs the latest release in place,
+  never downgrading. A source install instead fast-forwards its checkout and
+  rebuilds (#124, #126). `privr version` reports the build channel.
 - `privr clean --elevate` for scripted machine-wide cleanup.
+
+- Grouped top-level help, a scope meter and a one-line next step in `check`,
+  and a compact `clean` preview that ends in a single plan line.
+- `CHANGELOG.md`, and a shorter README with a use-at-your-own-risk notice.
 
 ### Fixed
 - `privr clean` no longer stops at the first locked or access-denied file.

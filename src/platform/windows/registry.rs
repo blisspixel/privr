@@ -224,6 +224,62 @@ fn read_live(target: &Target, source: ManagementSource) -> Evidence {
     }
 }
 
+/// The outcome of listing the subkeys of a compiled key.
+///
+/// Absent and unreadable stay apart for the same reason they do for values: an
+/// absent key is evidence, a key we were not allowed to open is not.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Subkeys {
+    Listed(Vec<String>),
+    Absent,
+    Unreadable,
+}
+
+fn open_machine_read(path: &str) -> windows_registry::Result<Key> {
+    let mut options = LOCAL_MACHINE.options();
+    options.read();
+    options.open(path)
+}
+
+/// List the subkeys of a compiled machine-scope key, read-only.
+///
+/// Used only by host discovery, which reduces what it finds to a boolean and a
+/// coarse kind before anything leaves the platform module.
+pub fn machine_subkeys(path: &'static str) -> Subkeys {
+    let key = match open_machine_read(path) {
+        Ok(key) => key,
+        Err(error) => {
+            return match win32_code(&error) {
+                ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Subkeys::Absent,
+                _ => Subkeys::Unreadable,
+            };
+        }
+    };
+    match key.keys() {
+        Ok(names) => Subkeys::Listed(names.collect()),
+        Err(_) => Subkeys::Unreadable,
+    }
+}
+
+/// Read one value from a child of a compiled machine-scope key, read-only.
+///
+/// The child name comes from [`machine_subkeys`] on the same parent, never from
+/// a caller, a catalogue, or input.
+pub fn machine_child_value(parent: &'static str, child: &str, value: &'static str) -> Evidence {
+    let source = ManagementSource::Default;
+    let key = match open_machine_read(&format!(r"{parent}\{child}")) {
+        Ok(key) => key,
+        Err(error) => return evidence_for_code(win32_code(&error), source),
+    };
+    match key.get_value(value) {
+        Ok(found) => Evidence::Present {
+            source,
+            value: RawValue::new(kind_of(found.ty()), found.to_vec()),
+        },
+        Err(error) => evidence_for_code(win32_code(&error), source),
+    }
+}
+
 /// Whether this process can open a machine-scope key for writing.
 ///
 /// This answers the question applicability actually needs, which is whether a

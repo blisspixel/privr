@@ -8,7 +8,7 @@ use crate::catalog;
 use crate::engine::evaluate::{Mode, Resolution, evaluate};
 use crate::model::Profile;
 use crate::model::applicability::Applies;
-use crate::model::host::HostFacts;
+use crate::model::host::{Fact, HostFacts, ManagementAuthority};
 use crate::model::outcome::{ControlResult, Exception, Outcome, Summary};
 use crate::model::posture::{FrictionTier, PostureVector};
 use crate::ui::{Ui, style};
@@ -280,6 +280,105 @@ pub struct SourceEntry {
     pub reviewed: String,
 }
 
+/// Whether an organization manages this host, as far as `privr` can tell.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagementState {
+    Managed,
+    Unmanaged,
+    #[default]
+    Unknown,
+}
+
+/// Host management, reduced to a state and the kinds of evidence found.
+///
+/// Carries no identifier: no tenant, domain, enrollment, or policy object
+/// name ever reaches a report.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ManagementSummary {
+    pub state: ManagementState,
+    /// The kinds of authority found, when managed: `mdm`, `group_policy`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<ManagementAuthority>,
+}
+
+impl ManagementSummary {
+    pub fn from_host(host: &HostFacts) -> Self {
+        match &host.managed {
+            Fact::Known(management) if management.is_managed() => Self {
+                state: ManagementState::Managed,
+                evidence: management.authorities().to_vec(),
+            },
+            Fact::Known(_) => Self {
+                state: ManagementState::Unmanaged,
+                evidence: Vec::new(),
+            },
+            Fact::NotPresent | Fact::Unknown => Self::default(),
+        }
+    }
+
+    /// The operator-facing lines for this state, if any.
+    ///
+    /// A managed host gets a plain warning in the caveat style. An unknown
+    /// state gets a muted note that claims nothing. An unmanaged host gets
+    /// nothing, because that is the ordinary case.
+    pub fn render(&self, ui: &Ui) -> Option<String> {
+        match self.state {
+            ManagementState::Managed => {
+                let kinds = self
+                    .evidence
+                    .iter()
+                    .map(|kind| kind.display_name())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let headline = if kinds.is_empty() {
+                    "Warning: this device is managed by an organization.".to_owned()
+                } else {
+                    format!("Warning: this device is managed by an organization ({kinds}).")
+                };
+                let body = "The organization can set policies, collect diagnostics, and may                             monitor this device. privr cannot make a managed device private,                             so do not assume privacy on it. Settings in policy stores are                             reported but never changed.";
+                Some(format!(
+                    "{}
+{}
+",
+                    ui.paint(style::CAVEAT, &ui.wrap(&headline, 0)),
+                    ui.paint_lines(style::CAVEAT, &ui.wrap(body, 0))
+                ))
+            }
+            ManagementState::Unknown => Some(format!(
+                "{}
+",
+                ui.paint_lines(
+                    style::MUTED,
+                    &ui.wrap(
+                        "Note: whether an organization manages this device could not be                          established, so machine policy settings are left unchanged.",
+                        0,
+                    )
+                )
+            )),
+            ManagementState::Unmanaged => None,
+        }
+    }
+}
+
+/// The management lines for plan and apply output.
+///
+/// `withheld` counts drifting controls whose remediation was refused because
+/// an organization manages the host.
+pub fn management_notice(ui: &Ui, management: &ManagementSummary, withheld: usize) -> String {
+    let mut out = management.render(ui).unwrap_or_default();
+    if withheld > 0 {
+        let line = format!(
+            "{withheld} {} withheld: this device is managed, and privr does not override Group \
+             Policy or MDM.",
+            count_label(withheld, "change", "changes")
+        );
+        out.push_str(&ui.paint_lines(style::CAVEAT, &ui.wrap(&line, 0)));
+        out.push('\n');
+    }
+    out
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
     pub schema: u8,
@@ -304,6 +403,10 @@ pub struct Report {
     /// different claims, and a consumer that sees only the first will overstate
     /// what the report established.
     pub carried: usize,
+    /// Whether an organization manages this host. Shown with every summary,
+    /// because no posture on a managed device amounts to privacy.
+    #[serde(default)]
+    pub management: ManagementSummary,
     pub summary: Summary,
     pub posture: PostureVector,
     /// Compiled source metadata cited by `results`, in first-seen catalogue order.
@@ -482,6 +585,7 @@ impl Report {
             tool_version: env!("CARGO_PKG_VERSION").to_owned(),
             os_version: host.version.known().map(|v| v.display.clone()),
             edition: host.edition.known().cloned(),
+            management: ManagementSummary::from_host(host),
             carried: all_controls.len(),
             summary,
             posture,
@@ -584,6 +688,7 @@ impl Report {
             tool_version: env!("CARGO_PKG_VERSION").to_owned(),
             os_version: host.version.known().map(|v| v.display.clone()),
             edition: host.edition.known().cloned(),
+            management: ManagementSummary::from_host(host),
             summary,
             posture,
             carried: catalog::all().len(),
@@ -629,6 +734,12 @@ impl Report {
             _ => crate::ui::platform_name(&self.platform).to_owned(),
         };
         push_field(&mut out, "Platform", &platform);
+
+        // Before any count or meter, so no posture reads as privacy on a
+        // device an organization controls.
+        if let Some(lines) = self.management.render(ui) {
+            out.push_str(&lines);
+        }
 
         // Completeness and coverage are separate claims, and only showing the
         // first lets a thin catalogue read as a clean machine.
@@ -2964,6 +3075,93 @@ mod tests {
         assert!(!json.contains("secret-user"));
     }
 
+    fn host_with(managed: Fact<crate::model::host::Management>) -> HostFacts {
+        let mut host = HostFacts::unknown(Platform::Windows);
+        host.managed = managed;
+        host
+    }
+
+    #[test]
+    fn a_managed_host_is_warned_about_in_text_and_json() {
+        let host = host_with(Fact::Known(crate::model::host::Management::Managed(vec![
+            ManagementAuthority::Mdm,
+            ManagementAuthority::GroupPolicy,
+        ])));
+        let mut report = empty_report();
+        report.management = ManagementSummary::from_host(&host);
+
+        let text = report.to_text(&Ui::plain(), false);
+        let warning = text.find("Warning: this device is managed by an organization");
+        let posture = text.find("Posture");
+        assert!(warning.is_some(), "missing warning: {text}");
+        assert!(
+            warning < posture,
+            "the warning must precede any posture claim: {text}"
+        );
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains("cannot make a managed device private"),
+            "{flat}"
+        );
+        assert!(flat.contains("may monitor this device"), "{flat}");
+        assert!(flat.contains("do not assume privacy"), "{flat}");
+
+        let json = serde_json::to_value(&report).expect("report serializes");
+        assert_eq!(json["management"]["state"], "managed");
+        assert_eq!(
+            json["management"]["evidence"],
+            serde_json::json!(["mdm", "group_policy"])
+        );
+    }
+
+    #[test]
+    fn an_unmanaged_host_carries_no_warning() {
+        let host = host_with(Fact::Known(crate::model::host::Management::Unmanaged));
+        let mut report = empty_report();
+        report.management = ManagementSummary::from_host(&host);
+        let text = report.to_text(&Ui::plain(), false);
+        assert!(!text.contains("managed by an organization"), "{text}");
+        assert!(!text.contains("could not be established, so machine"));
+        let json = serde_json::to_value(&report).expect("report serializes");
+        assert_eq!(json["management"]["state"], "unmanaged");
+        assert!(json["management"].get("evidence").is_none());
+    }
+
+    #[test]
+    fn unknown_management_is_never_stated_as_fact() {
+        let host = host_with(Fact::Unknown);
+        let mut report = empty_report();
+        report.management = ManagementSummary::from_host(&host);
+        let text = report.to_text(&Ui::plain(), false);
+        assert!(!text.contains("Warning"), "{text}");
+        assert!(!text.contains("is managed by an organization"), "{text}");
+        assert!(text.contains("could not be established"));
+        let json = serde_json::to_value(&report).expect("report serializes");
+        assert_eq!(json["management"]["state"], "unknown");
+
+        // A report written before this field existed reads as unknown.
+        let mut legacy = json.clone();
+        legacy.as_object_mut().expect("object").remove("management");
+        let parsed: Report = serde_json::from_value(legacy).expect("legacy report parses");
+        assert_eq!(parsed.management.state, ManagementState::Unknown);
+    }
+
+    #[test]
+    fn plan_and_apply_say_when_management_withholds_changes() {
+        let managed = ManagementSummary::from_host(&host_with(Fact::Known(
+            crate::model::host::Management::Managed(vec![ManagementAuthority::GroupPolicy]),
+        )));
+        let notice = management_notice(&Ui::plain(), &managed, 2);
+        let flat = notice.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("managed by an organization (directory Group Policy)"));
+        assert!(flat.contains("2 changes withheld"), "{flat}");
+
+        let unmanaged = ManagementSummary::from_host(&host_with(Fact::Known(
+            crate::model::host::Management::Unmanaged,
+        )));
+        assert!(management_notice(&Ui::plain(), &unmanaged, 0).is_empty());
+    }
+
     fn empty_report() -> Report {
         Report {
             schema: SCHEMA,
@@ -2976,6 +3174,7 @@ mod tests {
             os_version: None,
             edition: None,
             carried: 0,
+            management: ManagementSummary::default(),
             summary: Summary::default(),
             posture: PostureVector::new(),
             sources: Vec::new(),

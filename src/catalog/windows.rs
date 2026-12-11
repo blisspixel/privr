@@ -10,10 +10,10 @@
 //! Education, and Server.
 
 use super::{Context, Control, Source};
-use crate::engine::evaluate::{ControlSpec, Resolution, SemanticState, Uncertainty};
+use crate::engine::evaluate::{ControlSpec, Resolution, SemanticState, Uncertainty, WriteGuard};
 use crate::model::applicability::{Applicability, Predicate, Variant};
 use crate::model::evidence::{Evidence, Observation, RawValue};
-use crate::model::host::{Fact, HostFacts, ManagementSource, OsVersion, Platform};
+use crate::model::host::{Fact, HostFacts, ManagementSource, OsVersion, Platform, PolicyStore};
 use crate::model::outcome::{Ineffective, Maturity, Remediation, Reversibility};
 use crate::model::posture::{FrictionTier, PostureDimension};
 use crate::model::profile::Profile;
@@ -232,7 +232,7 @@ fn probe_diagnostics_level(ctx: &Context) -> Resolution {
         Some(false) => Resolution::determined(SemanticState::new("required"), source)
             .configured_but_ineffective(
             Ineffective::EditionGated,
-            "A level of 0 is configured, but this Windows edition does not honor it.              Microsoft documents value 0 as applying only to Enterprise, Education, and              Server, and as equivalent to 1 elsewhere. This machine sends required              diagnostic data.",
+            "A level of 0 is configured, but this Windows edition does not honor it. Microsoft documents value 0 as applying only to Enterprise, Education, and Server, and as equivalent to 1 elsewhere. This machine sends required diagnostic data.",
         ),
         // Without knowing the edition we cannot say which of two different
         // states is in effect, and guessing either way would be a false claim.
@@ -265,18 +265,18 @@ fn diagnostics_level() -> Control {
         },
 
         title: "Diagnostic data level",
-        summary: "Windows sends diagnostic data about how the machine and its apps                   behave. The optional level adds browsing and typing activity,                   inventory, and memory captured when something crashes.",
-        rationale: "Microsoft's own field lists for the optional level include text                     typed in the address bar and search box, available network names,                     the device serial number, files identified as a possible cause of a                     crash, and memory dumps that can contain everything in use at the                     time. The required level is the floor on ordinary editions.",
+        summary: "Windows sends diagnostic data about how the machine and its apps behave. The optional level adds browsing and typing activity, inventory, and memory captured when something crashes.",
+        rationale: "Microsoft's own field lists for the optional level include text typed in the address bar and search box, available network names, the device serial number, files identified as a possible cause of a crash, and memory dumps that can contain everything in use at the time. The required level is the floor on ordinary editions.",
         tradeoff: Some(
-            "Microsoft receives less information about faults you encounter, which              can mean a problem specific to your setup takes longer to be noticed.",
+            "Microsoft receives less information about faults you encounter, which can mean a problem specific to your setup takes longer to be noticed.",
         ),
         mitigation: Some(
-            "Local crash diagnosis is unaffected. Reliability history and the event              log continue to work, and you can still report a problem deliberately.",
+            "Local crash diagnosis is unaffected. Reliability history and the event log continue to work, and you can still report a problem deliberately.",
         ),
         sources: &[
             Source {
                 url: "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-system",
-                claim: "States that value 0 applies only to Enterprise, Education, and                         Server, and is equivalent to 1 on other editions.",
+                claim: "States that value 0 applies only to Enterprise, Education, and Server, and is equivalent to 1 on other editions.",
                 reviewed: "2026-09-07",
             },
             Source {
@@ -342,6 +342,126 @@ fn advertising_id() -> Control {
     }
 }
 
+// Policy stores and management.
+//
+// Group Policy and MDM deliver registry-backed settings into policy stores:
+// `SOFTWARE\Policies` and the older `CurrentVersion\Policies` keys, in either
+// hive. A value there on a managed host may belong to the managing authority,
+// and `privr` never overrides Group Policy or MDM. On a host whose management
+// could not be established, a machine-scope policy store is treated as
+// possibly managed.
+
+/// Whether a target lives in a policy store, and in which scope.
+fn policy_store(target: &Target) -> Option<PolicyStore> {
+    let path = target.path.to_ascii_lowercase();
+    let in_store =
+        path.starts_with(r"software\policies\") || path.contains(r"\currentversion\policies\");
+    in_store.then_some(match target.hive {
+        Hive::LocalMachine => PolicyStore::Machine,
+        Hive::CurrentUser => PolicyStore::User,
+    })
+}
+
+/// The authority to record for a value read from this target.
+///
+/// A value in a policy store on a managed host, or on a host whose management
+/// is unknown, has an authority `privr` cannot name: it may be the
+/// organization's or a local administrator's.
+fn read_source(host: &HostFacts, target: &Target) -> ManagementSource {
+    let local = match target.hive {
+        Hive::LocalMachine => ManagementSource::LocalPolicy,
+        Hive::CurrentUser => ManagementSource::User,
+    };
+    match policy_store(target) {
+        None => local,
+        Some(_) => match host.is_managed() {
+            Fact::Known(false) => local,
+            _ => ManagementSource::Unknown,
+        },
+    }
+}
+
+/// Attach the policy-store write guard for a control that writes `target`.
+fn guard_for(resolution: Resolution, target: &Target) -> Resolution {
+    match policy_store(target) {
+        Some(store) => resolution.guarded(WriteGuard::PolicyStore(store)),
+        None => resolution,
+    }
+}
+
+/// Why a write to `target` must be refused on this host, if it must.
+///
+/// The evaluator already withholds remediation in these cases. This is the
+/// second, independent check at the point of writing.
+fn policy_write_refusal(host: &HostFacts, target: &Target) -> Option<String> {
+    let store = policy_store(target)?;
+    match (host.is_managed(), store) {
+        (Fact::Known(true), _) => Some(
+            "Refused: this device is managed by an organization and the setting lives in a \
+             policy store. privr does not override Group Policy or MDM."
+                .to_owned(),
+        ),
+        (Fact::Known(false), _) | (_, PolicyStore::User) => None,
+        (_, PolicyStore::Machine) => Some(
+            "Refused: whether this device is managed could not be established, and the setting \
+             lives in a machine policy store. privr does not write it in case an organization \
+             governs it."
+                .to_owned(),
+        ),
+    }
+}
+
+/// Every probe outcome other than present or absent, as uncertainty.
+///
+/// A source we could not read might be the one governing a value, so nothing
+/// but a clean present or absent read may fall through to a lower-precedence
+/// source or to a documented default.
+fn unreadable(evidence: &Evidence, source: ManagementSource) -> Option<Resolution> {
+    match evidence {
+        Evidence::Present { .. } | Evidence::Absent { .. } => None,
+        Evidence::Denied { .. } => Some(Resolution::uncertain(Uncertainty::Denied, source)),
+        Evidence::Malformed { .. } => Some(Resolution::uncertain(Uncertainty::Malformed, source)),
+        Evidence::Unsupported { .. } => {
+            Some(Resolution::uncertain(Uncertainty::Unsupported, source))
+        }
+        Evidence::Undetermined { .. } => {
+            Some(Resolution::uncertain(Uncertainty::Undetermined, source))
+        }
+    }
+}
+
+/// Windows editions at Pro or above, which act on the Pro-and-above policies.
+///
+/// Enumerated rather than negated, so an edition nobody has checked is treated
+/// as not honouring the policy, which is the safe direction.
+const PRO_OR_HIGHER_EDITIONS: &[&str] = &[
+    "Professional",
+    "ProfessionalN",
+    "ProfessionalWorkstation",
+    "ProfessionalWorkstationN",
+    "ProfessionalEducation",
+    "ProfessionalEducationN",
+    "Enterprise",
+    "EnterpriseN",
+    "EnterpriseS",
+    "EnterpriseSN",
+    "EnterpriseG",
+    "EnterpriseGN",
+    "Education",
+    "EducationN",
+    "IoTEnterprise",
+    "IoTEnterpriseS",
+];
+
+fn pro_or_higher() -> Predicate {
+    Predicate::EditionIn(
+        PRO_OR_HIGHER_EDITIONS
+            .iter()
+            .map(|edition| (*edition).to_owned())
+            .collect(),
+    )
+}
+
 // User-scope toggles.
 //
 // These are preferred over machine-scope equivalents wherever both exist. A
@@ -361,20 +481,22 @@ struct Toggle {
 }
 
 impl Toggle {
-    fn source(&self) -> ManagementSource {
-        match self.target.hive {
-            Hive::LocalMachine => ManagementSource::LocalPolicy,
-            Hive::CurrentUser => ManagementSource::User,
-        }
+    fn source(&self, host: &HostFacts) -> ManagementSource {
+        read_source(host, &self.target)
     }
 
     fn probe(&self, ctx: &Context) -> Resolution {
+        guard_for(self.probe_value(ctx), &self.target)
+    }
+
+    fn probe_value(&self, ctx: &Context) -> Resolution {
+        let source = self.source(ctx.host);
         let other_state = if self.desired_state == "disabled" {
             "enabled"
         } else {
             "disabled"
         };
-        match ctx.registry.read(&self.target, self.source()) {
+        match ctx.registry.read(&self.target, source) {
             Evidence::Present { value, .. } => match value.as_u32() {
                 Some(stored) => Resolution::determined(
                     if stored == self.private_value {
@@ -382,29 +504,28 @@ impl Toggle {
                     } else {
                         SemanticState::new(other_state)
                     },
-                    self.source(),
+                    source,
                 ),
                 // A value we cannot interpret is malformed evidence, never a
                 // silent fallback to the documented default.
-                None => Resolution::uncertain(Uncertainty::Malformed, self.source()),
+                None => Resolution::uncertain(Uncertainty::Malformed, source),
             },
             Evidence::Absent { .. } => Resolution::determined(
                 SemanticState::new(self.absent_means),
                 ManagementSource::Default,
             ),
-            Evidence::Denied { .. } => Resolution::uncertain(Uncertainty::Denied, self.source()),
-            Evidence::Malformed { .. } => {
-                Resolution::uncertain(Uncertainty::Malformed, self.source())
-            }
-            Evidence::Unsupported { .. } => {
-                Resolution::uncertain(Uncertainty::Unsupported, self.source())
-            }
-            _ => Resolution::uncertain(Uncertainty::Undetermined, self.source()),
+            Evidence::Denied { .. } => Resolution::uncertain(Uncertainty::Denied, source),
+            Evidence::Malformed { .. } => Resolution::uncertain(Uncertainty::Malformed, source),
+            Evidence::Unsupported { .. } => Resolution::uncertain(Uncertainty::Unsupported, source),
+            _ => Resolution::uncertain(Uncertainty::Undetermined, source),
         }
     }
 
     fn apply(&self, ctx: &Context, prepare: &mut super::PrepareOperation) -> Result<(), String> {
-        let current = ctx.registry.read(&self.target, self.source());
+        if let Some(refusal) = policy_write_refusal(ctx.host, &self.target) {
+            return Err(refusal);
+        }
+        let current = ctx.registry.read(&self.target, self.source(ctx.host));
         let preimage = match current {
             Evidence::Present { value, .. } => {
                 if value.as_u32() == Some(self.private_value) {
@@ -450,7 +571,7 @@ impl Toggle {
     ) -> Result<bool, String> {
         let preimage = &op.preimage;
         let postimage = &op.postimage;
-        let current = ctx.registry.read(&self.target, self.source());
+        let current = ctx.registry.read(&self.target, self.source(ctx.host));
         if !op.verified
             && match (&current, preimage) {
                 (Evidence::Present { value, .. }, Some(expected)) => value == expected,
@@ -486,7 +607,7 @@ impl Toggle {
                 }
             }
         }
-        let restored = ctx.registry.read(&self.target, self.source());
+        let restored = ctx.registry.read(&self.target, self.source(ctx.host));
         let verified = match (preimage, &restored) {
             (Some(expected), Evidence::Present { value, .. }) => value == expected,
             (None, Evidence::Absent { .. }) => true,
@@ -526,10 +647,9 @@ impl StringToggle {
                 SemanticState::new(self.absent_means),
                 ManagementSource::Default,
             ),
-            Evidence::Denied { .. } => {
-                Resolution::uncertain(Uncertainty::Denied, ManagementSource::User)
-            }
-            _ => Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::User),
+            evidence => unreadable(&evidence, ManagementSource::User).unwrap_or_else(|| {
+                Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::User)
+            }),
         }
     }
 
@@ -833,17 +953,210 @@ const THUMBNAIL_CACHE: Toggle = Toggle {
     desired_state: "disabled",
 };
 
-const EDGE_METRICS: Toggle = Toggle {
-    target: Target::new(
-        Hive::CurrentUser,
-        r"Software\Policies\Microsoft\Edge",
-        "MetricsReportingEnabled",
-        View::Native,
-    ),
-    private_value: 0,
-    absent_means: "enabled",
+// Microsoft Edge diagnostic data.
+//
+// `MetricsReportingEnabled`, which this control used to read and write, is
+// documented as obsolete and ignored after Edge 88. Edge 122 and later honour
+// `DiagnosticData` on Windows 10 and 11: 0 off, 1 required only, 2 optional.
+// Machine policy takes precedence over user policy, and without either Edge
+// follows its own optional diagnostic data setting, which `privr` cannot read.
+
+/// The policy as an administrator sets it for every user.
+const EDGE_DIAGNOSTIC_MACHINE: Target = Target::new(
+    Hive::LocalMachine,
+    r"SOFTWARE\Policies\Microsoft\Edge",
+    "DiagnosticData",
+    View::Native,
+);
+
+/// The policy for this user, which `privr` writes.
+const EDGE_DIAGNOSTIC_USER: Target = Target::new(
+    Hive::CurrentUser,
+    r"Software\Policies\Microsoft\Edge",
+    "DiagnosticData",
+    View::Native,
+);
+
+/// The obsolete policy, read only to say that it does nothing.
+const EDGE_METRICS_OBSOLETE: Target = Target::new(
+    Hive::CurrentUser,
+    r"Software\Policies\Microsoft\Edge",
+    "MetricsReportingEnabled",
+    View::Native,
+);
+
+/// The installed Microsoft Edge (Stable) version, recorded by Edge Update.
+const EDGE_STABLE_VERSION: Target = Target::new(
+    Hive::LocalMachine,
+    r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}",
+    "pv",
+    View::Wow6432,
+);
+
+/// The first Edge version that honours `DiagnosticData` on Windows 10 and 11.
+const EDGE_DIAGNOSTIC_DATA_MINIMUM: u32 = 122;
+
+/// Writes the required-only value for this user. Verification and rollback go
+/// through the same target the probe reads.
+const EDGE_DIAGNOSTIC: Toggle = Toggle {
+    target: EDGE_DIAGNOSTIC_USER,
+    private_value: 1,
+    absent_means: "user-choice",
     desired_state: "disabled",
 };
+
+fn decode_edge_diagnostic(value: &RawValue) -> Option<(SemanticState, Option<&'static str>)> {
+    match value.as_u32()? {
+        0 => Some((
+            disabled(),
+            Some(
+                "DiagnosticData is 0, which also turns off required diagnostic data. Microsoft \
+                 does not recommend it, and privr's own fix sets 1 (required only).",
+            ),
+        )),
+        1 => Some((disabled(), None)),
+        2 => Some((enabled(), None)),
+        _ => None,
+    }
+}
+
+/// Whether the installed Edge honours `DiagnosticData`.
+///
+/// `Ok(true)` for 122 or later, `Ok(false)` for an older Edge, and an error
+/// resolution when the version cannot be read. An absent version means Edge
+/// (Stable) is not installed, so there is nothing to govern.
+fn edge_honours_diagnostic_data(ctx: &Context) -> Result<bool, Resolution> {
+    let evidence = ctx
+        .registry
+        .read(&EDGE_STABLE_VERSION, ManagementSource::Default);
+    if let Some(resolution) = unreadable(&evidence, ManagementSource::Default) {
+        return Err(resolution);
+    }
+    match evidence {
+        Evidence::Present { value, .. } => {
+            let major = value
+                .as_str_lossy()
+                .and_then(|text| text.split('.').next().map(str::to_owned))
+                .and_then(|major| major.trim().parse::<u32>().ok());
+            match major {
+                Some(major) => Ok(major >= EDGE_DIAGNOSTIC_DATA_MINIMUM),
+                None => Err(Resolution::uncertain(
+                    Uncertainty::Malformed,
+                    ManagementSource::Default,
+                )),
+            }
+        }
+        _ => {
+            let mut resolution =
+                Resolution::uncertain(Uncertainty::Unsupported, ManagementSource::Default)
+                    .with_note("Microsoft Edge (Stable) is not installed for all users here.");
+            resolution.honored = false;
+            Err(resolution)
+        }
+    }
+}
+
+/// Write the required-only value for this user, refusing when machine policy
+/// is set, because machine policy takes precedence and the write would change
+/// nothing in effect.
+fn apply_edge_diagnostic_data(
+    ctx: &Context,
+    prepare: &mut super::PrepareOperation,
+) -> Result<(), String> {
+    let machine_source = read_source(ctx.host, &EDGE_DIAGNOSTIC_MACHINE);
+    match ctx.registry.read(&EDGE_DIAGNOSTIC_MACHINE, machine_source) {
+        Evidence::Absent { .. } => EDGE_DIAGNOSTIC.apply(ctx, prepare),
+        Evidence::Present { .. } => Err(
+            "Refused: a machine-wide DiagnosticData policy takes precedence over the per-user \
+             value privr writes."
+                .to_owned(),
+        ),
+        _ => Err("Refused: the machine-wide DiagnosticData policy could not be read.".to_owned()),
+    }
+}
+
+fn probe_edge_diagnostic_data(ctx: &Context) -> Resolution {
+    let honoured = match edge_honours_diagnostic_data(ctx) {
+        Ok(honoured) => honoured,
+        Err(resolution) => return resolution,
+    };
+
+    let obsolete_note = match ctx
+        .registry
+        .read(&EDGE_METRICS_OBSOLETE, ManagementSource::User)
+    {
+        Evidence::Present { .. } => Some(
+            "MetricsReportingEnabled is also set for this user. Microsoft documents it as \
+             obsolete after Edge 88, so it has no effect.",
+        ),
+        _ => None,
+    };
+
+    let machine_source = read_source(ctx.host, &EDGE_DIAGNOSTIC_MACHINE);
+    let machine = ctx.registry.read(&EDGE_DIAGNOSTIC_MACHINE, machine_source);
+    if let Some(resolution) = unreadable(&machine, machine_source) {
+        return resolution;
+    }
+    let (resolution, value_note) = if let Evidence::Present { value, .. } = machine {
+        // Machine policy wins, so a per-user write would change nothing.
+        match decode_edge_diagnostic(&value) {
+            Some((state, note)) => (
+                Resolution::determined(state, machine_source)
+                    .guarded(WriteGuard::ShadowedByMachinePolicy),
+                note,
+            ),
+            None => return Resolution::uncertain(Uncertainty::Malformed, machine_source),
+        }
+    } else {
+        let user_source = read_source(ctx.host, &EDGE_DIAGNOSTIC_USER);
+        let user = ctx.registry.read(&EDGE_DIAGNOSTIC_USER, user_source);
+        if let Some(resolution) = unreadable(&user, user_source) {
+            return guard_for(resolution, &EDGE_DIAGNOSTIC_USER);
+        }
+        let (resolution, note) = match user {
+            Evidence::Present { value, .. } => match decode_edge_diagnostic(&value) {
+                Some((state, note)) => (Resolution::determined(state, user_source), note),
+                None => return Resolution::uncertain(Uncertainty::Malformed, user_source),
+            },
+            _ => (
+                Resolution::determined(
+                    SemanticState::new("user-choice"),
+                    ManagementSource::Default,
+                ),
+                Some(
+                    "No DiagnosticData policy is set, so Edge follows its own optional \
+                     diagnostic data setting, which privr cannot read. It is not reported as \
+                     off.",
+                ),
+            ),
+        };
+        (guard_for(resolution, &EDGE_DIAGNOSTIC_USER), note)
+    };
+
+    let note = [value_note, obsolete_note]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let resolution = if note.is_empty() {
+        resolution
+    } else {
+        resolution.with_note(note)
+    };
+
+    if honoured {
+        resolution
+    } else {
+        let mut inert = resolution.configured_but_ineffective(
+            Ineffective::SupersededBySetting,
+            "The installed Microsoft Edge is older than version 122, which ignores the \
+             DiagnosticData policy on Windows 10 and 11. Windows diagnostic data settings \
+             govern it instead.",
+        );
+        inert.honored = false;
+        inert
+    }
+}
 
 /// Typing and inking personalisation, which is two values rather than one.
 ///
@@ -1049,6 +1362,79 @@ fn requires_elevation_for_control(id: &str, section: &str) -> bool {
     }
 }
 
+fn version(components: &[u32], display: &str) -> OsVersion {
+    OsVersion::new(components.to_vec(), display)
+}
+
+/// Where a control applies.
+///
+/// Most controls apply to every Windows host. The exceptions carry the edition
+/// and build range their vendor documentation states, so a host outside it
+/// reports not applicable instead of a pass on a value the platform ignores.
+fn applicability_for_control(id: &str) -> Applicability {
+    let windows = Predicate::Platform(Platform::Windows);
+    match id {
+        "windows.ai.recall-snapshot" => Applicability::new(vec![Variant::new(
+            "windows",
+            vec![
+                windows,
+                Predicate::VersionAtLeast(version(&[10, 0, 26100], "10.0.26100")),
+            ],
+        )]),
+        // TurnOffWindowsCopilot is deprecated, Pro and above only, and does not
+        // govern the Copilot app that replaced the Copilot pane in Windows 11
+        // version 24H2. It is listed for 21H2 and 22H2 of Windows 10 from the
+        // November 2023 update, and for Windows 11 22H2 and 23H2.
+        "windows.ai.copilot-shell" => Applicability::new(vec![
+            Variant::new(
+                "windows-10-21h2",
+                vec![
+                    windows.clone(),
+                    pro_or_higher(),
+                    Predicate::VersionAtLeast(version(&[10, 0, 19044, 3758], "10.0.19044.3758")),
+                    Predicate::VersionBelow(version(&[10, 0, 19045], "10.0.19045")),
+                ],
+            ),
+            Variant::new(
+                "windows-10-22h2",
+                vec![
+                    windows.clone(),
+                    pro_or_higher(),
+                    Predicate::VersionAtLeast(version(&[10, 0, 19045, 3758], "10.0.19045.3758")),
+                    Predicate::VersionBelow(version(&[10, 0, 19046], "10.0.19046")),
+                ],
+            ),
+            Variant::new(
+                "windows-11-22h2-23h2",
+                vec![
+                    windows,
+                    pro_or_higher(),
+                    Predicate::VersionAtLeast(version(&[10, 0, 22621, 2361], "10.0.22621.2361")),
+                    Predicate::VersionBelow(version(&[10, 0, 26100], "10.0.26100")),
+                ],
+            ),
+        ]),
+        // BitLocker policy and Kernel DMA Protection policy are Pro and above.
+        "windows.storage.bitlocker-cipher" | "windows.storage.dma-protection" => {
+            Applicability::new(vec![Variant::new(
+                "windows-pro-or-higher",
+                vec![windows, pro_or_higher()],
+            )])
+        }
+        _ => Applicability::new(vec![Variant::new("windows", vec![windows])]),
+    }
+}
+
+/// A control whose observation cannot establish the behaviour on its own.
+///
+/// The evaluator reports a manual control for review whatever it reads, and a
+/// manual control never offers automatic remediation.
+fn manual(mut control: Control) -> Control {
+    control.spec.maturity = Maturity::Manual;
+    control.spec.remediation = Remediation::Guided;
+    control
+}
+
 /// Build a control with a specified desired state.
 #[allow(clippy::too_many_arguments)]
 fn toggle_control_with_desired(
@@ -1066,14 +1452,6 @@ fn toggle_control_with_desired(
     rollback: Option<super::RollbackFn>,
 ) -> Control {
     let (dimension, friction) = dimension_and_friction_for_control(id, section);
-    let predicates = if id == "windows.ai.recall-snapshot" {
-        vec![
-            Predicate::Platform(Platform::Windows),
-            Predicate::VersionAtLeast(OsVersion::new(vec![10, 0, 26100], "10.0.26100")),
-        ]
-    } else {
-        vec![Predicate::Platform(Platform::Windows)]
-    };
     Control {
         spec: ControlSpec {
             id: id.to_owned(),
@@ -1081,7 +1459,7 @@ fn toggle_control_with_desired(
             section: section.to_owned(),
             dimension,
             friction,
-            applicability: Applicability::new(vec![Variant::new("windows", predicates)]),
+            applicability: applicability_for_control(id),
 
             desired,
             reversibility: Reversibility::Exact,
@@ -1170,24 +1548,19 @@ const DELIVERY_OPTIMIZATION: Toggle = Toggle {
 };
 
 fn probe_delivery_optimization(ctx: &Context) -> Resolution {
-    match ctx
-        .registry
-        .read(&DELIVERY_OPTIMIZATION_POLICY, ManagementSource::LocalPolicy)
-    {
+    let source = read_source(ctx.host, &DELIVERY_OPTIMIZATION_POLICY);
+    let evidence = ctx.registry.read(&DELIVERY_OPTIMIZATION_POLICY, source);
+    let resolution = match evidence {
         Evidence::Present { value, .. } => match value.as_u32() {
-            Some(0) | Some(99) => Resolution::determined(disabled(), ManagementSource::LocalPolicy),
-            Some(_) => Resolution::determined(enabled(), ManagementSource::LocalPolicy),
-            None => Resolution::uncertain(Uncertainty::Malformed, ManagementSource::LocalPolicy),
+            Some(0) | Some(99) => Resolution::determined(disabled(), source),
+            Some(_) => Resolution::determined(enabled(), source),
+            None => Resolution::uncertain(Uncertainty::Malformed, source),
         },
         Evidence::Absent { .. } => Resolution::determined(enabled(), ManagementSource::Default),
-        Evidence::Denied { .. } => {
-            Resolution::uncertain(Uncertainty::Denied, ManagementSource::LocalPolicy)
-        }
-        Evidence::Malformed { .. } => {
-            Resolution::uncertain(Uncertainty::Malformed, ManagementSource::LocalPolicy)
-        }
-        _ => Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::LocalPolicy),
-    }
+        evidence => unreadable(&evidence, source)
+            .unwrap_or_else(|| Resolution::uncertain(Uncertainty::Undetermined, source)),
+    };
+    guard_for(resolution, &DELIVERY_OPTIMIZATION_POLICY)
 }
 
 const WPAD_POLICY: Target = Target::new(
@@ -1276,14 +1649,22 @@ const NCSI_PROBING: Toggle = Toggle {
 };
 
 fn probe_ncsi_probing(ctx: &Context) -> Resolution {
-    if let Evidence::Present { value, .. } = ctx
-        .registry
-        .read(&NCSI_POLICY_OVERRIDE, ManagementSource::LocalPolicy)
-    {
+    guard_for(probe_ncsi_value(ctx), &NCSI_POLICY_OVERRIDE)
+}
+
+fn probe_ncsi_value(ctx: &Context) -> Resolution {
+    let policy_source = read_source(ctx.host, &NCSI_POLICY_OVERRIDE);
+    let policy = ctx.registry.read(&NCSI_POLICY_OVERRIDE, policy_source);
+    // Only a clean absent policy may fall through to the service setting. A
+    // denied or undetermined policy read might be the value in force.
+    if let Some(resolution) = unreadable(&policy, policy_source) {
+        return resolution;
+    }
+    if let Evidence::Present { value, .. } = policy {
         return match value.as_u32() {
-            Some(1) => Resolution::determined(disabled(), ManagementSource::LocalPolicy),
-            Some(_) => Resolution::determined(enabled(), ManagementSource::LocalPolicy),
-            None => Resolution::uncertain(Uncertainty::Malformed, ManagementSource::LocalPolicy),
+            Some(1) => Resolution::determined(disabled(), policy_source),
+            Some(_) => Resolution::determined(enabled(), policy_source),
+            None => Resolution::uncertain(Uncertainty::Malformed, policy_source),
         };
     }
     match ctx
@@ -1326,7 +1707,16 @@ const DNS_CLIENT_CSP: &str =
 const FILE_EXPLORER_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-fileexplorer";
 const EDGE_POLICY_DOCS: &str =
+    "https://learn.microsoft.com/deployedge/microsoft-edge-browser-policies/diagnosticdata";
+const EDGE_OBSOLETE_POLICY_DOCS: &str =
     "https://learn.microsoft.com/deployedge/microsoft-edge-policies/metricsreportingenabled";
+const EDGE_UPDATE_POLICY_DOCS: &str =
+    "https://learn.microsoft.com/deployedge/microsoft-edge-update-policies";
+const DMAGUARD_CSP: &str =
+    "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-dmaguard";
+const BITLOCKER_CONFIGURE_DOCS: &str = "https://learn.microsoft.com/windows/security/operating-system-security/data-protection/bitlocker/configure";
+const BITLOCKER_CSP: &str =
+    "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-bitlocker";
 const ERROR_REPORTING_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-errorreporting";
 const PAGEFILE_CLEAR_DOCS: &str = "https://learn.microsoft.com/windows/security/threat-protection/security-policy-settings/shutdown-clear-virtual-memory-pagefile";
@@ -1379,6 +1769,9 @@ const BITLOCKER_CIPHER_POLICY: Target = Target::new(
     View::Native,
 );
 
+/// Kept so a change journaled by an earlier release can still be rolled back.
+/// This control no longer applies anything: the policy alone proves nothing
+/// about the cipher the operating system volume actually uses.
 const BITLOCKER_CIPHER: Toggle = Toggle {
     target: BITLOCKER_CIPHER_POLICY,
     private_value: 7,
@@ -1386,8 +1779,41 @@ const BITLOCKER_CIPHER: Toggle = Toggle {
     desired_state: "enabled",
 };
 
+fn decode_bitlocker_cipher(method: u32) -> Option<SemanticState> {
+    match method {
+        3 => Some(SemanticState::new("aes-cbc-128")),
+        4 => Some(SemanticState::new("aes-cbc-256")),
+        6 => Some(SemanticState::new("xts-aes-128")),
+        7 => Some(SemanticState::new("xts-aes-256")),
+        _ => None,
+    }
+}
+
+const BITLOCKER_POLICY_ONLY_NOTE: &str = "This is the cipher policy for drives encrypted from now \
+     on, not the cipher of the operating system drive. It has no effect on a drive that is \
+     already encrypted, and none when BitLocker is off. privr cannot read the drive's actual \
+     encryption method without administrator WMI access. To check it, run \
+     'manage-bde -status C:' in an elevated terminal and read Encryption Method.";
+
+/// Read the configured BitLocker cipher policy for operating system drives.
+///
+/// The control is manual: the evaluator reports it for review whatever this
+/// returns, because a policy value is never evidence of the cipher in use.
 fn probe_bitlocker_cipher(ctx: &Context) -> Resolution {
-    BITLOCKER_CIPHER.probe(ctx)
+    let source = read_source(ctx.host, &BITLOCKER_CIPHER_POLICY);
+    let evidence = ctx.registry.read(&BITLOCKER_CIPHER_POLICY, source);
+    if let Some(resolution) = unreadable(&evidence, source) {
+        return resolution;
+    }
+    let resolution = match evidence {
+        Evidence::Present { value, .. } => match value.as_u32().and_then(decode_bitlocker_cipher) {
+            Some(state) => Resolution::determined(state, source),
+            None => return Resolution::uncertain(Uncertainty::Malformed, source),
+        },
+        // Microsoft documents XTS-AES 128 as the method when unconfigured.
+        _ => Resolution::determined(SemanticState::new("xts-aes-128"), ManagementSource::Default),
+    };
+    guard_for(resolution, &BITLOCKER_CIPHER_POLICY).with_note(BITLOCKER_POLICY_ONLY_NOTE)
 }
 
 const DMA_PROTECTION_POLICY: Target = Target::new(
@@ -1397,6 +1823,10 @@ const DMA_PROTECTION_POLICY: Target = Target::new(
     View::Native,
 );
 
+/// Kept so a change journaled by an earlier release can still be rolled back.
+/// This control no longer applies anything: value 1 is the documented default,
+/// and the policy is inert unless firmware Kernel DMA Protection is on, which
+/// `privr` cannot read safely.
 const DMA_PROTECTION: Toggle = Toggle {
     target: DMA_PROTECTION_POLICY,
     private_value: 1,
@@ -1404,8 +1834,32 @@ const DMA_PROTECTION: Toggle = Toggle {
     desired_state: "enabled",
 };
 
+const DMA_FIRMWARE_NOTE: &str = "This policy only takes effect when the firmware supports and \
+     enables Kernel DMA Protection, which privr cannot read safely. Open System Information \
+     (msinfo32) and check that Kernel DMA Protection is On. Value 0 blocks every incompatible \
+     external device, 1 (the default) allows them after sign-in or unlock, and 2 allows them \
+     always.";
+
+/// Read the external device enumeration policy for Kernel DMA Protection.
+///
+/// 0 (block all) and 1 (after sign-in, the documented default when absent) are
+/// both restricted. 2 allows every incompatible device. The control is manual
+/// because the policy is inert without firmware support privr cannot confirm.
 fn probe_dma_protection(ctx: &Context) -> Resolution {
-    DMA_PROTECTION.probe(ctx)
+    let source = read_source(ctx.host, &DMA_PROTECTION_POLICY);
+    let evidence = ctx.registry.read(&DMA_PROTECTION_POLICY, source);
+    if let Some(resolution) = unreadable(&evidence, source) {
+        return resolution;
+    }
+    let resolution = match evidence {
+        Evidence::Present { value, .. } => match value.as_u32() {
+            Some(0 | 1) => Resolution::determined(SemanticState::new("restricted"), source),
+            Some(2) => Resolution::determined(SemanticState::new("allow-all"), source),
+            _ => return Resolution::uncertain(Uncertainty::Malformed, source),
+        },
+        _ => Resolution::determined(SemanticState::new("restricted"), ManagementSource::Default),
+    };
+    guard_for(resolution, &DMA_PROTECTION_POLICY).with_note(DMA_FIRMWARE_NOTE)
 }
 
 const TRIM_NOTIFY_POLICY: Target = Target::new(
@@ -1501,11 +1955,21 @@ pub fn controls() -> Vec<Control> {
             "Desktop Copilot integration sends user context, prompts, and active application references to Microsoft cloud services.",
             Some("The Copilot taskbar button and Win+C shortcut are deactivated."),
             Some("Copilot remains accessible through a web browser when deliberately visited."),
-            &[Source {
-                url: COPILOT_CSP,
-                claim: "Documents Windows Copilot policy configuration.",
-                reviewed: "2026-09-22",
-            }],
+            &[
+                Source {
+                    url: COPILOT_CSP,
+                    claim: "Documents Windows Copilot policy configuration.",
+                    reviewed: "2026-09-22",
+                },
+                Source {
+                    url: WINDOWS_AI_CSP,
+                    claim: "States that TurnOffWindowsCopilot is deprecated, applies to Pro, \
+                            Enterprise, Education, and IoT Enterprise, lists Windows 10 21H2 \
+                            and 22H2 and Windows 11 22H2 and 23H2, and is not for the new \
+                            Copilot experience.",
+                    reviewed: "2026-12-11",
+                },
+            ],
             |ctx| COPILOT_SHELL.probe(ctx),
             Some(|ctx, prepare| COPILOT_SHELL.apply(ctx, prepare)),
             Some(|ctx, op| COPILOT_SHELL.rollback(ctx, op)),
@@ -1914,19 +2378,41 @@ pub fn controls() -> Vec<Control> {
         toggle_control(
             "windows.browser.edge.telemetry",
             "browser",
-            "Microsoft Edge diagnostic reporting",
-            "Microsoft Edge collects browsing diagnostic metrics and uncompressed crash memory dumps.",
-            "Edge transmits usage telemetry and stores crash memory dumps in Crashpad containing visited URLs, cookies, and active DOM contents.",
-            Some("Automatic crash dump and diagnostic transmission to Microsoft is disabled."),
-            Some("Web browsing, extensions, and developer tools continue to function normally."),
-            &[Source {
-                url: EDGE_POLICY_DOCS,
-                claim: "Documents Microsoft Edge metrics and diagnostic reporting policy.",
-                reviewed: "2026-10-01",
-            }],
-            |ctx| EDGE_METRICS.probe(ctx),
-            Some(|ctx, prepare| EDGE_METRICS.apply(ctx, prepare)),
-            Some(|ctx, op| EDGE_METRICS.rollback(ctx, op)),
+            "Microsoft Edge optional diagnostic data",
+            "Microsoft Edge can send optional diagnostic data about browser usage, the websites \
+             you visit, and crash reports to Microsoft.",
+            "Optional diagnostic data includes the websites visited and crash reports, which can \
+             carry page contents. Setting the DiagnosticData policy to required only keeps the \
+             data Edge needs to stay secure and up to date and stops the rest.",
+            Some("Microsoft receives less information about how Edge behaves for you."),
+            Some(
+                "Web browsing, extensions, and developer tools continue to function normally, \
+                 and Edge still sends the required data that keeps it updated.",
+            ),
+            &[
+                Source {
+                    url: EDGE_POLICY_DOCS,
+                    claim: "Documents DiagnosticData (0 off, 1 required, 2 optional), supported \
+                            on Windows 10 and later from Edge 122, with the user's preference \
+                            governing when unset.",
+                    reviewed: "2026-12-11",
+                },
+                Source {
+                    url: EDGE_OBSOLETE_POLICY_DOCS,
+                    claim: "States that MetricsReportingEnabled is obsolete and does not work \
+                            after Edge 88.",
+                    reviewed: "2026-12-11",
+                },
+                Source {
+                    url: EDGE_UPDATE_POLICY_DOCS,
+                    claim: "Identifies Microsoft Edge (Stable) by the application identifier \
+                            whose installed version Edge Update records.",
+                    reviewed: "2026-12-11",
+                },
+            ],
+            probe_edge_diagnostic_data,
+            Some(apply_edge_diagnostic_data),
+            Some(|ctx, op| EDGE_DIAGNOSTIC.rollback(ctx, op)),
         ),
         toggle_control_with_desired(
             "windows.storage.pagefile-clear",
@@ -1969,48 +2455,81 @@ pub fn controls() -> Vec<Control> {
             Some(|ctx, prepare| THUMBNAIL_CACHE.apply(ctx, prepare)),
             Some(|ctx, op| THUMBNAIL_CACHE.rollback(ctx, op)),
         ),
-        toggle_control_with_desired(
+        manual(toggle_control_with_desired(
             "windows.storage.bitlocker-cipher",
             "storage",
-            "BitLocker encryption cipher strength (XTS-AES 256)",
-            enabled(),
-            "Windows configures operating system volume encryption with XTS-AES 256-bit cipher strength.",
-            "BitLocker defaults to XTS-AES 128-bit encryption when unconfigured. Enforcing XTS-AES 256-bit provides maximum cryptographic security against offline analysis of physical NAND flash cells.",
-            Some("New BitLocker volume encryption enforces XTS-AES 256-bit cipher strength."),
+            "BitLocker cipher policy for new OS drive encryption (policy only)",
+            SemanticState::new("xts-aes-256"),
+            "The BitLocker policy that chooses the cipher for operating system drives encrypted \
+             from now on. It says nothing about a drive that is already encrypted.",
+            "BitLocker uses XTS-AES 128-bit when the policy is unset. XTS-AES 256-bit uses a \
+             longer key. The policy is applied only when encryption starts, so the cipher in \
+             use must be confirmed on the drive itself.",
+            Some("Encrypting with a 256-bit key can be slower on older or less capable hardware."),
             Some(
-                "Existing encrypted volumes remain encrypted at their initial strength until re-encrypted.",
+                "A drive already encrypted keeps its cipher. Decrypting and re-encrypting it is \
+                 the only way to change it.",
             ),
-            &[Source {
-                url: BITLOCKER_POLICY_DOCS,
-                claim: "Documents BitLocker drive encryption method and cipher strength policy.",
-                reviewed: "2026-10-01",
-            }],
+            &[
+                Source {
+                    url: BITLOCKER_CONFIGURE_DOCS,
+                    claim: "States that XTS-AES 128-bit is used when the policy is unset and \
+                            that the policy does not apply to encrypted drives.",
+                    reviewed: "2026-12-11",
+                },
+                Source {
+                    url: BITLOCKER_CSP,
+                    claim: "Lists the method values (3, 4, 6, 7) and that the policy applies to \
+                            Pro, Enterprise, Education, and IoT Enterprise.",
+                    reviewed: "2026-12-11",
+                },
+                Source {
+                    url: BITLOCKER_POLICY_DOCS,
+                    claim: "Documents BitLocker drive encryption method and cipher strength policy.",
+                    reviewed: "2026-10-01",
+                },
+            ],
             probe_bitlocker_cipher,
-            Some(|ctx, prepare| BITLOCKER_CIPHER.apply(ctx, prepare)),
+            None,
             Some(|ctx, op| BITLOCKER_CIPHER.rollback(ctx, op)),
-        ),
-        toggle_control_with_desired(
+        )),
+        manual(toggle_control_with_desired(
             "windows.storage.dma-protection",
             "storage",
             "Kernel DMA Protection for external devices",
-            enabled(),
-            "Windows restricts external Thunderbolt and USB4 direct memory access while locked.",
-            "Direct Memory Access (DMA) over external PCIe ports allows malicious physical peripherals to dump system RAM and extract BitLocker encryption keys. Restricting enumeration blocks DMA while locked.",
+            SemanticState::new("restricted"),
+            "Windows can keep external Thunderbolt and USB4 devices whose drivers do not support \
+             DMA remapping from starting until you sign in or unlock.",
+            "Direct memory access over external PCIe ports lets a malicious peripheral read \
+             system memory, including encryption keys. The enumeration policy only acts when \
+             the firmware supports and enables Kernel DMA Protection.",
             Some(
-                "External Thunderbolt docks and high-speed peripherals connect only after user authentication.",
+                "Incompatible external Thunderbolt docks and high-speed peripherals connect only \
+                 after sign-in, or never if every incompatible device is blocked.",
             ),
             Some(
-                "Standard USB keyboards, mice, and display outputs continue functioning normally.",
+                "Devices whose drivers support DMA remapping, and ordinary USB keyboards, mice, \
+                 and displays, are unaffected.",
             ),
-            &[Source {
-                url: KERNEL_DMA_DOCS,
-                claim: "Documents Kernel DMA Protection external device enumeration policy.",
-                reviewed: "2026-10-01",
-            }],
+            &[
+                Source {
+                    url: DMAGUARD_CSP,
+                    claim: "Documents DeviceEnumerationPolicy (0 block all, 1 default after \
+                            sign-in, 2 allow all), Pro and above, effective only when firmware \
+                            Kernel DMA Protection is supported and enabled.",
+                    reviewed: "2026-12-11",
+                },
+                Source {
+                    url: KERNEL_DMA_DOCS,
+                    claim: "Documents Kernel DMA Protection and how to check it in System \
+                            Information.",
+                    reviewed: "2026-10-01",
+                },
+            ],
             probe_dma_protection,
-            Some(|ctx, prepare| DMA_PROTECTION.apply(ctx, prepare)),
+            None,
             Some(|ctx, op| DMA_PROTECTION.rollback(ctx, op)),
-        ),
+        )),
         toggle_control_with_desired(
             "windows.storage.trim-notify",
             "storage",
@@ -2047,7 +2566,7 @@ mod tests {
     use crate::model::host::{
         Architecture, ContainerKind, Fact, OsVersion, SessionFacts, WriteModel,
     };
-    use crate::model::outcome::{Exception, Outcome};
+    use crate::model::outcome::{ControlResult, Exception, Outcome};
     use crate::platform::windows::registry::{Registry, key};
     use std::collections::BTreeMap;
 
@@ -2076,7 +2595,7 @@ mod tests {
             architecture: Fact::Known(Architecture::X86_64),
             edition: Fact::Known("Professional".to_owned()),
             distribution: Fact::NotPresent,
-            managed: Fact::Unknown,
+            managed: Fact::Known(crate::model::host::Management::Unmanaged),
             write_model: Fact::Known(WriteModel::Mutable),
             container: Fact::Known(ContainerKind::None),
             session: SessionFacts::not_present(),
@@ -2450,7 +2969,7 @@ mod tests {
             let registry = recording(vec![(
                 toggle.target,
                 Evidence::Present {
-                    source: toggle.source(),
+                    source: toggle.source(&host),
                     value: RawValue::u32(toggle.private_value),
                 },
             )]);
@@ -2800,82 +3319,559 @@ mod tests {
         );
     }
 
-    #[test]
-    fn bitlocker_cipher_probe_reads_policy() {
-        let host = windows_host();
-        let present = recording(vec![(
-            BITLOCKER_CIPHER_POLICY,
+    fn u32_at(target: Target, value: u32) -> (Target, Evidence) {
+        (
+            target,
             Evidence::Present {
-                source: ManagementSource::LocalPolicy,
-                value: RawValue::u32(7),
+                source: ManagementSource::Unknown,
+                value: RawValue::u32(value),
             },
-        )]);
-        assert_eq!(
-            probe_bitlocker_cipher(&recorded(&host, &present)).state,
-            Some(enabled())
-        );
+        )
+    }
 
-        let default_cipher = recording(vec![(
-            BITLOCKER_CIPHER_POLICY,
-            Evidence::Present {
-                source: ManagementSource::LocalPolicy,
-                value: RawValue::u32(6),
-            },
-        )]);
-        assert_eq!(
-            probe_bitlocker_cipher(&recorded(&host, &default_cipher)).state,
-            Some(disabled())
-        );
-
-        let absent = recording(vec![(
-            BITLOCKER_CIPHER_POLICY,
+    fn absent_at(target: Target) -> (Target, Evidence) {
+        (
+            target,
             Evidence::Absent {
-                source: ManagementSource::LocalPolicy,
+                source: ManagementSource::Unknown,
             },
-        )]);
-        assert_eq!(
-            probe_bitlocker_cipher(&recorded(&host, &absent)).state,
-            Some(disabled())
+        )
+    }
+
+    fn denied_at(target: Target) -> (Target, Evidence) {
+        (
+            target,
+            Evidence::Denied {
+                source: ManagementSource::Unknown,
+                reason: crate::model::evidence::DenialReason::Permission,
+            },
+        )
+    }
+
+    fn undetermined_at(target: Target) -> (Target, Evidence) {
+        (
+            target,
+            Evidence::Undetermined {
+                source: ManagementSource::Unknown,
+                reason: crate::model::evidence::UndeterminedReason::ProbeFailed,
+            },
+        )
+    }
+
+    fn string_at(target: Target, value: &str) -> (Target, Evidence) {
+        (
+            target,
+            Evidence::Present {
+                source: ManagementSource::Unknown,
+                value: RawValue::string_utf16(value),
+            },
+        )
+    }
+
+    fn control(id: &str) -> Control {
+        controls()
+            .into_iter()
+            .find(|c| c.spec.id == id)
+            .expect("control exists")
+    }
+
+    /// Observe and evaluate one control against recorded evidence.
+    fn run(id: &str, host: &HostFacts, entries: Vec<(Target, Evidence)>) -> ControlResult {
+        let control = control(id);
+        let registry = recording(entries);
+        let resolution = control.observe(&recorded(host, &registry));
+        let result = evaluate(
+            &control.spec,
+            Mode::Enforce,
+            &resolution,
+            host,
+            Exception::None,
+        );
+        assert!(result.is_coherent(), "{id}: incoherent result {result:?}");
+        result
+    }
+
+    fn managed_host() -> HostFacts {
+        let mut host = windows_host();
+        host.managed = Fact::Known(crate::model::host::Management::Managed(vec![
+            crate::model::host::ManagementAuthority::GroupPolicy,
+        ]));
+        host
+    }
+
+    fn unknown_management_host() -> HostFacts {
+        let mut host = windows_host();
+        host.managed = Fact::Unknown;
+        host
+    }
+
+    #[test]
+    fn bitlocker_cipher_is_never_a_pass_on_policy_alone() {
+        // XTS-AES 256 in policy says nothing about the drive: BitLocker may be
+        // off, or the drive encrypted earlier at 128 bits.
+        let host = windows_host();
+        for value in [3, 4, 6, 7] {
+            let result = run(
+                "windows.storage.bitlocker-cipher",
+                &host,
+                vec![u32_at(BITLOCKER_CIPHER_POLICY, value)],
+            );
+            assert_eq!(result.outcome, Outcome::Review, "method {value}");
+            assert_ne!(result.outcome, Outcome::Pass);
+            assert_ne!(result.remediation, Remediation::Automatic);
+            assert!(
+                result
+                    .note
+                    .as_deref()
+                    .is_some_and(|note| note.contains("manage-bde")),
+                "the note must say how to confirm the drive itself"
+            );
+        }
+
+        let result = run(
+            "windows.storage.bitlocker-cipher",
+            &host,
+            vec![u32_at(BITLOCKER_CIPHER_POLICY, 7)],
+        );
+        assert_eq!(result.observed.as_deref(), Some("xts-aes-256"));
+
+        let absent = run(
+            "windows.storage.bitlocker-cipher",
+            &host,
+            vec![absent_at(BITLOCKER_CIPHER_POLICY)],
+        );
+        assert_eq!(absent.observed.as_deref(), Some("xts-aes-128"));
+
+        let undocumented = run(
+            "windows.storage.bitlocker-cipher",
+            &host,
+            vec![u32_at(BITLOCKER_CIPHER_POLICY, 5)],
+        );
+        assert_eq!(undocumented.outcome, Outcome::Unknown);
+    }
+
+    #[test]
+    fn bitlocker_cipher_does_not_apply_to_home() {
+        let mut host = windows_host();
+        host.edition = Fact::Known("Core".to_owned());
+        let result = run(
+            "windows.storage.bitlocker-cipher",
+            &host,
+            vec![u32_at(BITLOCKER_CIPHER_POLICY, 7)],
+        );
+        assert_eq!(result.outcome, Outcome::NotApplicable);
+        assert!(control("windows.storage.bitlocker-cipher").apply.is_none());
+        assert!(
+            control("windows.storage.bitlocker-cipher")
+                .title
+                .contains("policy only")
         );
     }
 
     #[test]
-    fn dma_protection_probe_reads_policy() {
+    fn dma_enumeration_values_follow_the_documented_semantics() {
+        // 0 block all and 1 the default are both restricted; 2 allows all;
+        // absent is the default 1, never "disabled".
         let host = windows_host();
-        let present = recording(vec![(
-            DMA_PROTECTION_POLICY,
-            Evidence::Present {
-                source: ManagementSource::LocalPolicy,
-                value: RawValue::u32(1),
-            },
-        )]);
+        let probe = |entries| probe_dma_protection(&recorded(&host, &recording(entries))).state;
         assert_eq!(
-            probe_dma_protection(&recorded(&host, &present)).state,
-            Some(enabled())
+            probe(vec![u32_at(DMA_PROTECTION_POLICY, 0)]),
+            Some(SemanticState::new("restricted"))
+        );
+        assert_eq!(
+            probe(vec![u32_at(DMA_PROTECTION_POLICY, 1)]),
+            Some(SemanticState::new("restricted"))
+        );
+        assert_eq!(
+            probe(vec![absent_at(DMA_PROTECTION_POLICY)]),
+            Some(SemanticState::new("restricted"))
+        );
+        assert_eq!(
+            probe(vec![u32_at(DMA_PROTECTION_POLICY, 2)]),
+            Some(SemanticState::new("allow-all"))
+        );
+        assert_eq!(probe(vec![u32_at(DMA_PROTECTION_POLICY, 3)]), None);
+    }
+
+    #[test]
+    fn dma_protection_is_never_a_pass_without_firmware_evidence() {
+        let host = windows_host();
+        for entries in [
+            vec![u32_at(DMA_PROTECTION_POLICY, 0)],
+            vec![u32_at(DMA_PROTECTION_POLICY, 1)],
+            vec![absent_at(DMA_PROTECTION_POLICY)],
+        ] {
+            let result = run("windows.storage.dma-protection", &host, entries);
+            assert_eq!(result.outcome, Outcome::Review);
+            assert_ne!(result.remediation, Remediation::Automatic);
+            assert!(
+                result
+                    .note
+                    .as_deref()
+                    .is_some_and(|note| note.contains("msinfo32"))
+            );
+        }
+        let denied = run(
+            "windows.storage.dma-protection",
+            &host,
+            vec![denied_at(DMA_PROTECTION_POLICY)],
+        );
+        assert_eq!(denied.outcome, Outcome::Unknown);
+
+        let mut home = windows_host();
+        home.edition = Fact::Known("Core".to_owned());
+        let result = run(
+            "windows.storage.dma-protection",
+            &home,
+            vec![u32_at(DMA_PROTECTION_POLICY, 0)],
+        );
+        assert_eq!(result.outcome, Outcome::NotApplicable);
+        assert!(control("windows.storage.dma-protection").apply.is_none());
+        assert!(control("windows.storage.dma-protection").rollback.is_some());
+    }
+
+    #[test]
+    fn copilot_policy_never_passes_where_windows_ignores_it() {
+        let disabled_by_policy = || vec![u32_at(COPILOT_SHELL.target, 1)];
+
+        // Windows 11 24H2 and later replaced the pane the policy governs.
+        for build in [vec![10, 0, 26100], vec![10, 0, 26300]] {
+            let mut host = windows_host();
+            host.version = Fact::Known(OsVersion::new(build, "new"));
+            let result = run("windows.ai.copilot-shell", &host, disabled_by_policy());
+            assert_eq!(result.outcome, Outcome::NotApplicable);
+        }
+
+        // Home does not act on the policy at all.
+        let mut home = windows_host();
+        home.version = Fact::Known(OsVersion::new(vec![10, 0, 22631, 4460], "23H2"));
+        home.edition = Fact::Known("Core".to_owned());
+        let result = run("windows.ai.copilot-shell", &home, disabled_by_policy());
+        assert_eq!(result.outcome, Outcome::NotApplicable);
+
+        // Before the servicing update that introduced it.
+        let mut early = windows_host();
+        early.version = Fact::Known(OsVersion::new(vec![10, 0, 22621, 2000], "22H2"));
+        let result = run("windows.ai.copilot-shell", &early, disabled_by_policy());
+        assert_eq!(result.outcome, Outcome::NotApplicable);
+
+        // An unknown edition is never assumed to honour it.
+        let mut unknown = windows_host();
+        unknown.version = Fact::Known(OsVersion::new(vec![10, 0, 22631, 4460], "23H2"));
+        unknown.edition = Fact::Unknown;
+        let result = run("windows.ai.copilot-shell", &unknown, disabled_by_policy());
+        assert_ne!(result.outcome, Outcome::Pass);
+
+        // Where it is honoured, it can pass.
+        let mut pro = windows_host();
+        pro.version = Fact::Known(OsVersion::new(vec![10, 0, 22631, 4460], "23H2"));
+        let result = run("windows.ai.copilot-shell", &pro, disabled_by_policy());
+        assert_eq!(result.outcome, Outcome::Pass);
+        let mut win10 = windows_host();
+        win10.version = Fact::Known(OsVersion::new(vec![10, 0, 19045, 5000], "22H2"));
+        let result = run("windows.ai.copilot-shell", &win10, disabled_by_policy());
+        assert_eq!(result.outcome, Outcome::Pass);
+    }
+
+    fn edge_installed(version: &str) -> (Target, Evidence) {
+        string_at(EDGE_STABLE_VERSION, version)
+    }
+
+    #[test]
+    fn the_obsolete_edge_metrics_value_never_passes() {
+        // MetricsReportingEnabled = 0 is what earlier releases wrote. Edge
+        // ignores it after version 88, so it must not read as compliant.
+        let host = windows_host();
+        let result = run(
+            "windows.browser.edge.telemetry",
+            &host,
+            vec![
+                edge_installed("158.0.4370.61"),
+                u32_at(EDGE_METRICS_OBSOLETE, 0),
+                absent_at(EDGE_DIAGNOSTIC_MACHINE),
+                absent_at(EDGE_DIAGNOSTIC_USER),
+            ],
+        );
+        assert_eq!(result.outcome, Outcome::Drift);
+        assert_eq!(result.observed.as_deref(), Some("user-choice"));
+        assert_eq!(result.remediation, Remediation::Automatic);
+        assert!(
+            result
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("obsolete"))
+        );
+    }
+
+    #[test]
+    fn edge_diagnostic_data_decodes_the_documented_values() {
+        let host = windows_host();
+        let user = |value| {
+            run(
+                "windows.browser.edge.telemetry",
+                &host,
+                vec![
+                    edge_installed("158.0.4370.61"),
+                    absent_at(EDGE_METRICS_OBSOLETE),
+                    absent_at(EDGE_DIAGNOSTIC_MACHINE),
+                    u32_at(EDGE_DIAGNOSTIC_USER, value),
+                ],
+            )
+        };
+        assert_eq!(user(1).outcome, Outcome::Pass);
+        assert_eq!(user(0).outcome, Outcome::Pass);
+        assert!(
+            user(0)
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("not recommend"))
+        );
+        assert_eq!(user(2).outcome, Outcome::Drift);
+        assert_eq!(user(9).outcome, Outcome::Unknown);
+    }
+
+    #[test]
+    fn edge_machine_policy_governs_and_blocks_a_per_user_write() {
+        let host = windows_host();
+        let result = run(
+            "windows.browser.edge.telemetry",
+            &host,
+            vec![
+                edge_installed("158.0.4370.61"),
+                absent_at(EDGE_METRICS_OBSOLETE),
+                u32_at(EDGE_DIAGNOSTIC_MACHINE, 2),
+                u32_at(EDGE_DIAGNOSTIC_USER, 1),
+            ],
+        );
+        assert_eq!(result.outcome, Outcome::Drift);
+        assert_ne!(result.remediation, Remediation::Automatic);
+
+        // A machine policy we could not read must not fall through to the
+        // user value.
+        let result = run(
+            "windows.browser.edge.telemetry",
+            &host,
+            vec![
+                edge_installed("158.0.4370.61"),
+                absent_at(EDGE_METRICS_OBSOLETE),
+                denied_at(EDGE_DIAGNOSTIC_MACHINE),
+                u32_at(EDGE_DIAGNOSTIC_USER, 1),
+            ],
+        );
+        assert_eq!(result.outcome, Outcome::Unknown);
+    }
+
+    #[test]
+    fn an_old_or_missing_edge_never_passes() {
+        let host = windows_host();
+        let compliant = |version: Option<(Target, Evidence)>| {
+            let mut entries = vec![
+                absent_at(EDGE_METRICS_OBSOLETE),
+                absent_at(EDGE_DIAGNOSTIC_MACHINE),
+                u32_at(EDGE_DIAGNOSTIC_USER, 1),
+            ];
+            entries.extend(version);
+            run("windows.browser.edge.telemetry", &host, entries)
+        };
+        assert_eq!(
+            compliant(Some(edge_installed("121.0.2277.128"))).outcome,
+            Outcome::NotApplicable
+        );
+        assert_eq!(
+            compliant(Some(absent_at(EDGE_STABLE_VERSION))).outcome,
+            Outcome::NotApplicable
+        );
+        assert_eq!(
+            compliant(Some(denied_at(EDGE_STABLE_VERSION))).outcome,
+            Outcome::Unknown
+        );
+        assert_eq!(
+            compliant(Some(edge_installed("not a version"))).outcome,
+            Outcome::Unknown
+        );
+        assert_eq!(compliant(None).outcome, Outcome::Unknown);
+        assert_eq!(
+            compliant(Some(edge_installed("122.0.0.0"))).outcome,
+            Outcome::Pass
+        );
+    }
+
+    #[test]
+    fn ncsi_never_falls_through_an_unreadable_policy() {
+        // EnableActiveProbing = 0 would pass, but a policy we could not read
+        // might be the value in force.
+        let host = windows_host();
+        for policy in [
+            denied_at(NCSI_POLICY_OVERRIDE),
+            undetermined_at(NCSI_POLICY_OVERRIDE),
+            (
+                NCSI_POLICY_OVERRIDE,
+                Evidence::Unsupported {
+                    source: ManagementSource::Unknown,
+                },
+            ),
+            (
+                NCSI_POLICY_OVERRIDE,
+                Evidence::Malformed {
+                    source: ManagementSource::Unknown,
+                    expected: crate::model::evidence::ValueKind::U32,
+                    found: crate::model::evidence::ValueKind::String,
+                },
+            ),
+        ] {
+            let result = run(
+                "windows.security.ncsi-probing",
+                &host,
+                vec![policy, u32_at(NCSI_ACTIVE_PROBE, 0)],
+            );
+            assert_eq!(result.outcome, Outcome::Unknown);
+            assert_ne!(result.outcome, Outcome::Pass);
+        }
+        // An omitted policy read is not an absent one either.
+        let result = run(
+            "windows.security.ncsi-probing",
+            &host,
+            vec![u32_at(NCSI_ACTIVE_PROBE, 0)],
+        );
+        assert_eq!(result.outcome, Outcome::Unknown);
+
+        // A clean absent policy does fall through to the service setting.
+        let result = run(
+            "windows.security.ncsi-probing",
+            &host,
+            vec![
+                absent_at(NCSI_POLICY_OVERRIDE),
+                u32_at(NCSI_ACTIVE_PROBE, 0),
+            ],
+        );
+        assert_eq!(result.outcome, Outcome::Pass);
+    }
+
+    #[test]
+    fn policy_store_controls_are_never_written_on_a_managed_host() {
+        // A Group Policy-set value on a domain-joined machine: the probe still
+        // reports drift, but remediation is refused rather than offered.
+        let host = managed_host();
+        let result = run(
+            "windows.security.llmnr",
+            &host,
+            vec![u32_at(LLMNR_MULTICAST, 1)],
+        );
+        assert_eq!(result.outcome, Outcome::Drift);
+        assert_eq!(result.remediation, Remediation::None);
+        assert_eq!(
+            result.remediation_reason,
+            Some(crate::model::outcome::RemediationReason::ManagedExternally)
+        );
+        assert_eq!(result.management_source, ManagementSource::Unknown);
+
+        // Absent is no different: the organization still owns the store.
+        let result = run(
+            "windows.security.llmnr",
+            &host,
+            vec![absent_at(LLMNR_MULTICAST)],
+        );
+        assert_eq!(result.remediation, Remediation::None);
+
+        // Per-user policy stores are covered too on a managed host.
+        let result = run(
+            "windows.storage.thumbnail-cache",
+            &host,
+            vec![absent_at(THUMBNAIL_CACHE.target)],
+        );
+        assert_eq!(result.remediation, Remediation::None);
+
+        // And the write itself refuses, independently of the evaluator.
+        let registry = recording(vec![absent_at(LLMNR_MULTICAST)]);
+        let refused = LLMNR.apply(&recorded(&host, &registry), &mut |_| {
+            panic!("a refused apply must not journal anything")
+        });
+        assert!(refused.is_err());
+    }
+
+    #[test]
+    fn machine_policy_stores_are_not_written_when_management_is_unknown() {
+        let host = unknown_management_host();
+        let result = run(
+            "windows.security.llmnr",
+            &host,
+            vec![absent_at(LLMNR_MULTICAST)],
+        );
+        assert_eq!(result.outcome, Outcome::Drift);
+        assert_eq!(result.remediation, Remediation::AuditOnly);
+        let registry = recording(vec![absent_at(LLMNR_MULTICAST)]);
+        assert!(
+            LLMNR
+                .apply(&recorded(&host, &registry), &mut |_| {
+                    panic!("a refused apply must not journal anything")
+                })
+                .is_err()
         );
 
-        let unrestricted = recording(vec![(
-            DMA_PROTECTION_POLICY,
-            Evidence::Present {
-                source: ManagementSource::LocalPolicy,
-                value: RawValue::u32(2),
-            },
-        )]);
-        assert_eq!(
-            probe_dma_protection(&recorded(&host, &unrestricted)).state,
-            Some(disabled())
+        // A per-user policy store stays writable, as does an ordinary setting.
+        let result = run(
+            "windows.storage.thumbnail-cache",
+            &host,
+            vec![absent_at(THUMBNAIL_CACHE.target)],
         );
+        assert_eq!(result.remediation, Remediation::Automatic);
+        let result = run(
+            "windows.search.web",
+            &host,
+            vec![absent_at(WEB_SEARCH.target)],
+        );
+        assert_eq!(result.remediation, Remediation::Automatic);
+    }
 
-        let absent = recording(vec![(
-            DMA_PROTECTION_POLICY,
-            Evidence::Absent {
-                source: ManagementSource::LocalPolicy,
-            },
-        )]);
-        assert_eq!(
-            probe_dma_protection(&recorded(&host, &absent)).state,
-            Some(disabled())
+    #[test]
+    fn a_standalone_unmanaged_machine_can_still_apply() {
+        let host = windows_host();
+        let result = run(
+            "windows.security.llmnr",
+            &host,
+            vec![absent_at(LLMNR_MULTICAST)],
         );
+        assert_eq!(result.outcome, Outcome::Drift);
+        assert_eq!(result.remediation, Remediation::Automatic);
+        let result = run(
+            "windows.security.llmnr",
+            &host,
+            vec![u32_at(LLMNR_MULTICAST, 0)],
+        );
+        assert_eq!(result.outcome, Outcome::Pass);
+        assert_eq!(result.management_source, ManagementSource::LocalPolicy);
+    }
+
+    #[test]
+    fn catalogue_text_has_no_runs_of_embedded_spaces() {
+        // A string continued across lines without a trailing backslash keeps
+        // the indentation of the next line inside the text.
+        for control in controls() {
+            let mut texts = vec![control.title, control.summary, control.rationale];
+            texts.extend(control.tradeoff);
+            texts.extend(control.mitigation);
+            texts.extend(control.sources.iter().map(|source| source.claim));
+            for text in texts {
+                assert!(
+                    !text.contains("  "),
+                    "{}: embedded spaces in {text:?}",
+                    control.spec.id
+                );
+            }
+        }
+        let mut host = windows_host();
+        host.edition = Fact::Known("Professional".to_owned());
+        let registry = recording(vec![
+            u32_at(DIAGNOSTICS_POLICY, 0),
+            absent_at(DIAGNOSTICS_SETTING),
+        ]);
+        let note = probe_diagnostics_level(&recorded(&host, &registry))
+            .note
+            .expect("gated note");
+        assert!(!note.contains("  "), "embedded spaces in {note:?}");
+        for note in [BITLOCKER_POLICY_ONLY_NOTE, DMA_FIRMWARE_NOTE] {
+            assert!(!note.contains("  "), "embedded spaces in {note:?}");
+        }
     }
 
     #[test]

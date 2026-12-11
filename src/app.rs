@@ -33,6 +33,8 @@ struct PlanReport {
     unresolved_controls: Vec<String>,
     unautomated_drift: usize,
     requires_elevation_drift: usize,
+    management: crate::report::ManagementSummary,
+    managed_withheld: usize,
     changes: Vec<PlanItem>,
 }
 
@@ -46,6 +48,8 @@ struct ApplyReport {
     applied_changes: usize,
     unautomated_drift: usize,
     requires_elevation_drift: usize,
+    management: crate::report::ManagementSummary,
+    managed_withheld: usize,
 }
 
 #[derive(Serialize)]
@@ -1035,6 +1039,7 @@ fn dispatch(
 
             let mut planned = Vec::new();
             let mut unautomated_drift = 0;
+            let mut managed_withheld = 0;
             let mut requires_elevation_drift = 0;
             let mut scope = crate::report::PlanScope::default();
 
@@ -1133,6 +1138,11 @@ fn dispatch(
                         });
                     } else {
                         unautomated_drift += 1;
+                        if eval.remediation_reason
+                            == Some(crate::model::outcome::RemediationReason::ManagedExternally)
+                        {
+                            managed_withheld += 1;
+                        }
                     }
                 }
             }
@@ -1158,6 +1168,8 @@ fn dispatch(
                 unresolved_controls: scope.unresolved_controls,
                 unautomated_drift,
                 requires_elevation_drift,
+                management: crate::report::ManagementSummary::from_host(host),
+                managed_withheld,
                 changes: planned,
             };
 
@@ -1177,6 +1189,15 @@ fn dispatch(
                         out,
                         "{}",
                         ui.wrap_after(crate::ui::platform_name(&plan_report.platform), width + 1)
+                    );
+                    let _ = write!(
+                        out,
+                        "{}",
+                        crate::report::management_notice(
+                            &ui,
+                            &plan_report.management,
+                            plan_report.managed_withheld
+                        )
                     );
                     if plan_report.planned_changes == 0 {
                         let _ = writeln!(
@@ -2093,6 +2114,7 @@ fn dispatch(
             }
 
             let mut unautomated_drift = 0;
+            let mut managed_withheld = 0;
             let mut requires_elevation_drift_applied = 0;
             let mut explicit_elevation_failure = None;
             let mut apply_summary = crate::model::outcome::Summary::default();
@@ -2226,6 +2248,11 @@ fn dispatch(
                         }
                     } else {
                         unautomated_drift += 1;
+                        if eval.remediation_reason
+                            == Some(crate::model::outcome::RemediationReason::ManagedExternally)
+                        {
+                            managed_withheld += 1;
+                        }
                     }
                 }
             }
@@ -2248,6 +2275,15 @@ fn dispatch(
                 let _ = std::fs::remove_file(initial_path);
                 match format {
                     OutputFormat::Text => {
+                        let _ = write!(
+                            out,
+                            "{}",
+                            crate::report::management_notice(
+                                &ui,
+                                &crate::report::ManagementSummary::from_host(&host),
+                                managed_withheld
+                            )
+                        );
                         let _ = writeln!(
                             out,
                             "{}",
@@ -2268,6 +2304,8 @@ fn dispatch(
                             applied_changes: 0,
                             unautomated_drift,
                             requires_elevation_drift: requires_elevation_drift_applied,
+                            management: crate::report::ManagementSummary::from_host(&host),
+                            managed_withheld,
                         };
                         let _ = serde_json::to_writer_pretty(&mut *out, &rep);
                         let _ = writeln!(out);
@@ -2285,10 +2323,21 @@ fn dispatch(
                 applied_changes: journal.operations.len(),
                 unautomated_drift,
                 requires_elevation_drift: requires_elevation_drift_applied,
+                management: crate::report::ManagementSummary::from_host(&host),
+                managed_withheld,
             };
 
             match format {
                 OutputFormat::Text => {
+                    let _ = write!(
+                        out,
+                        "{}",
+                        crate::report::management_notice(
+                            &ui,
+                            &apply_report.management,
+                            managed_withheld
+                        )
+                    );
                     let _ = write!(out, "{}", verified_block_for(&ui, &journal, None));
                     if requires_elevation_drift_applied > 0 {
                         let _ = writeln!(

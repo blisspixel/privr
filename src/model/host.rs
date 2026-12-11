@@ -175,6 +175,75 @@ impl ManagementSource {
     }
 }
 
+/// A kind of external management authority found on the host.
+///
+/// Only the kind travels. Enrollment identifiers, tenant identifiers, domain
+/// names, and policy object identifiers are reduced to this at discovery and
+/// never leave the platform module.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagementAuthority {
+    /// Enrolled in a mobile device management service.
+    Mdm,
+    /// Receives Group Policy from a directory (site, domain, or OU links).
+    GroupPolicy,
+}
+
+impl ManagementAuthority {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mdm => "mdm",
+            Self::GroupPolicy => "group_policy",
+        }
+    }
+
+    /// The operator-facing name.
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Mdm => "device management (MDM) enrollment",
+            Self::GroupPolicy => "directory Group Policy",
+        }
+    }
+}
+
+/// What host-level management discovery established.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Management {
+    /// No signal privr reads shows an external authority.
+    Unmanaged,
+    /// At least one external authority is present, with the kinds found.
+    Managed(Vec<ManagementAuthority>),
+}
+
+impl Management {
+    pub const fn is_managed(&self) -> bool {
+        matches!(self, Self::Managed(_))
+    }
+
+    /// The kinds of authority found, empty when unmanaged.
+    pub fn authorities(&self) -> &[ManagementAuthority] {
+        match self {
+            Self::Managed(kinds) => kinds,
+            Self::Unmanaged => &[],
+        }
+    }
+}
+
+/// Where a setting lives when that location is a policy store.
+///
+/// Group Policy and MDM write their registry-backed settings into policy
+/// stores. A value there on a managed host may belong to the managing
+/// authority, so `privr` must not write it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyStore {
+    /// A machine-scope policy store.
+    Machine,
+    /// A per-user policy store.
+    User,
+}
+
 /// How the system's configuration is expected to be modified.
 ///
 /// A declarative or image-based system cannot be remediated by editing files in
@@ -242,8 +311,9 @@ pub struct HostFacts {
     pub edition: Fact<String>,
     /// Distribution or product identifier where it differs from the platform.
     pub distribution: Fact<String>,
-    /// Whether an external management authority is present at all.
-    pub managed: Fact<bool>,
+    /// Whether an external management authority is present at all, and which
+    /// kinds of authority were found. Never carries an identifier.
+    pub managed: Fact<Management>,
     pub write_model: Fact<WriteModel>,
     pub container: Fact<ContainerKind>,
     pub session: SessionFacts,
@@ -252,6 +322,15 @@ pub struct HostFacts {
 }
 
 impl HostFacts {
+    /// Whether an external authority manages this host, as a plain fact.
+    pub fn is_managed(&self) -> Fact<bool> {
+        match &self.managed {
+            Fact::Known(management) => Fact::Known(management.is_managed()),
+            Fact::NotPresent => Fact::NotPresent,
+            Fact::Unknown => Fact::Unknown,
+        }
+    }
+
     /// Facts for a host about which nothing has been determined.
     ///
     /// Every control evaluated against this is undetermined, never

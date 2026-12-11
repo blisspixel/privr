@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::applicability::{Applicability, Applies};
 use crate::model::evidence::Observation;
-use crate::model::host::{HostFacts, ManagementSource, OsVersion};
+use crate::model::host::{Fact, HostFacts, ManagementSource, OsVersion, PolicyStore};
 use crate::model::outcome::{
     ControlResult, Effect, Exception, Ineffective, Maturity, ObservationBasis, Outcome,
     Remediation, RemediationReason, Reversibility, Support,
@@ -33,6 +33,22 @@ impl SemanticState {
     pub fn new(name: impl Into<String>) -> Self {
         Self(name.into())
     }
+}
+
+/// Why `privr` must hold back from writing a value, even when it drifts.
+///
+/// The observation is unaffected: a guarded value still passes or drifts. Only
+/// the offer to remediate changes, so a plan never proposes a write that would
+/// fight an external authority or that a higher-precedence value would mask.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteGuard {
+    /// The control writes into a policy store. On a managed host the value may
+    /// belong to Group Policy or MDM, which `privr` never overrides.
+    PolicyStore(PolicyStore),
+    /// A machine-scope value takes precedence over the per-user value this
+    /// control writes, so the write would change nothing in effect.
+    ShadowedByMachinePolicy,
 }
 
 /// What an adapter concluded from an observation.
@@ -66,6 +82,9 @@ pub struct Resolution {
     /// skips the probe. That placeholder is not a failed observation.
     #[serde(default = "probe_ran", skip_serializing)]
     pub probed: bool,
+    /// Why remediation must be held back here, if it must.
+    #[serde(default, skip_serializing)]
+    pub write_guard: Option<WriteGuard>,
 }
 
 fn probe_ran() -> bool {
@@ -83,6 +102,7 @@ impl Resolution {
             note: None,
             ineffective: None,
             probed: true,
+            write_guard: None,
         }
     }
 
@@ -98,6 +118,13 @@ impl Resolution {
     ) -> Self {
         self.ineffective = Some(reason);
         self.note = Some(note.into());
+        self
+    }
+
+    /// Record why remediation must be held back for this value.
+    #[must_use]
+    pub const fn guarded(mut self, guard: WriteGuard) -> Self {
+        self.write_guard = Some(guard);
         self
     }
 
@@ -118,6 +145,7 @@ impl Resolution {
             note: None,
             ineffective: None,
             probed: true,
+            write_guard: None,
         }
     }
 
@@ -135,6 +163,7 @@ impl Resolution {
             note: None,
             ineffective: None,
             probed: false,
+            write_guard: None,
         }
     }
 
@@ -149,6 +178,7 @@ impl Resolution {
             note: None,
             ineffective: None,
             probed: true,
+            write_guard: None,
         }
     }
 
@@ -185,6 +215,7 @@ impl Resolution {
                         note: None,
                         ineffective: None,
                         probed: true,
+                        write_guard: None,
                     },
                     // A value we cannot interpret is malformed evidence, never
                     // a fallback to the documented default.
@@ -199,6 +230,7 @@ impl Resolution {
                     note: None,
                     ineffective: None,
                     probed: true,
+                    write_guard: None,
                 },
                 Evidence::Denied { source, .. } => Self::uncertain(Uncertainty::Denied, *source),
                 Evidence::Malformed { source, .. } => {
@@ -247,6 +279,41 @@ pub struct ControlSpec {
     pub min_profile: Profile,
     /// Whether applying or rolling back this control requires elevated administrative privileges.
     pub requires_elevation: bool,
+}
+
+/// The remediation a write guard imposes on this host, if any.
+///
+/// A policy store on a managed host belongs to the managing authority, so
+/// remediation is withheld with that reason. Where management could not be
+/// established, a machine-scope policy store is treated as possibly managed:
+/// the write is withheld and the control stays audit-only. A per-user policy
+/// store on such a host is left writable, because user-scope policy written by
+/// an authority is reapplied at sign-in and a home machine whose management is
+/// merely unreadable should not lose every per-user fix.
+fn guarded_remediation(
+    guard: Option<WriteGuard>,
+    host: &HostFacts,
+) -> Option<(Remediation, Option<RemediationReason>)> {
+    match guard? {
+        WriteGuard::PolicyStore(store) => match host.is_managed() {
+            Fact::Known(true) => Some((
+                Remediation::None,
+                Some(RemediationReason::ManagedExternally),
+            )),
+            Fact::Known(false) => None,
+            Fact::Unknown | Fact::NotPresent => match store {
+                PolicyStore::Machine => Some((Remediation::AuditOnly, None)),
+                PolicyStore::User => None,
+            },
+        },
+        WriteGuard::ShadowedByMachinePolicy => match host.is_managed() {
+            Fact::Known(true) => Some((
+                Remediation::None,
+                Some(RemediationReason::ManagedExternally),
+            )),
+            _ => Some((Remediation::AuditOnly, None)),
+        },
+    }
 }
 
 /// Evaluate one control.
@@ -440,6 +507,8 @@ pub fn evaluate(
             Remediation::None,
             Some(RemediationReason::ManagedExternally),
         )
+    } else if let Some(held) = guarded_remediation(resolution.write_guard, host) {
+        held
     } else if stale || spec.reversibility != Reversibility::Exact {
         // Degraded support and irreversible changes both fall back to
         // audit-only rather than offering a write that cannot be trusted or
@@ -483,7 +552,7 @@ mod tests {
             architecture: Fact::Known(Architecture::X86_64),
             edition: Fact::Known("Professional".to_owned()),
             distribution: Fact::NotPresent,
-            managed: Fact::Known(false),
+            managed: Fact::Known(crate::model::host::Management::Unmanaged),
             write_model: Fact::Known(WriteModel::Mutable),
             container: Fact::Known(ContainerKind::None),
             session: SessionFacts::not_present(),

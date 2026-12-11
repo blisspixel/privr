@@ -33,8 +33,8 @@ results should not be trusted yet.
 
 | Area | State |
 |---|---|
-| Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 31 controls across 5 posture dimensions. Default profile `strict`. |
-| Windows `plan`, `apply`, `rollback` | Tested. 27 controls carry verified apply and rollback with pre/postimage checks, UAC elevation, section approval, and section rollback. |
+| Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 31 controls across 5 posture dimensions. Default profile `strict`. Detects MDM enrollment and directory Group Policy, warns on a managed device, and never writes a policy store there. |
+| Windows `plan`, `apply`, `rollback` | Tested. 25 controls carry verified apply and rollback with pre/postimage checks, UAC elevation, section approval, and section rollback. |
 | `clean` | Windows: tested and validated, including a Disk Cleanup sweep with every handler and machine-wide system targets (one UAC prompt). Linux and macOS: implemented, experimental. Locked files are skipped and counted. |
 | `update` | Release installs: tested (checksum-verified download, in-place replace, no downgrade); first live run with the next release. Source installs: tested and validated (`git` fast-forward plus rebuild). |
 | Linux `check` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests; never validated against a full desktop session. |

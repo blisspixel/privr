@@ -227,7 +227,11 @@ control to be named.
 
 Only controls with verified observation, a compiled typed adapter, exact
 rollback, and successful native tests are eligible for automatic remediation.
-Externally managed controls are not overwritten.
+Externally managed controls are not overwritten. On a device managed by an
+organization (MDM enrollment or directory Group Policy), no control that writes
+a policy store is applied; `plan` and `apply` warn about the management and
+report `managed_withheld` in JSON. When management cannot be established,
+machine policy stores are left unchanged.
 
 ## `recommend`
 
@@ -606,6 +610,11 @@ membership; source references; warnings; and redaction metadata.
 
 Results are emitted in a stable documented order so two runs can be diffed
 without normalization.
+
+`check`, `plan`, and `apply` JSON include `management`: `state` is `managed`,
+`unmanaged`, or `unknown`, and `evidence` lists the kinds of authority found
+(`mdm`, `group_policy`) when managed. No tenant, domain, or enrollment
+identifier is included.
 
 Stable machine IDs, usernames, security identifiers, tenant IDs, enrollment IDs,
 policy object identifiers, recovery material, raw command output, and unreviewed

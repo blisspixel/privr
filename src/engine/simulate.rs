@@ -49,7 +49,7 @@ pub fn simulate_profile(
         let is_explicitly_targeted = !control_filter.is_empty()
             && control_filter
                 .iter()
-                .any(|c| spec.id == *c || spec.id.starts_with(c));
+                .any(|c| crate::model::id_selector_matches(&spec.id, c));
 
         let resolution = control.observe(context);
         let mode = if is_explicitly_targeted || spec.min_profile <= profile {
@@ -135,7 +135,7 @@ pub fn simulate_with_policy(
         let is_explicitly_targeted = !control_filter.is_empty()
             && control_filter
                 .iter()
-                .any(|c| control.spec.id == *c || control.spec.id.starts_with(c));
+                .any(|c| crate::model::id_selector_matches(&control.spec.id, c));
 
         let mode = if let Some(ov) = override_opt
             && let Some(m) = ov.mode

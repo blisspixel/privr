@@ -156,7 +156,7 @@ fn explicit_elevation_required(
         && !elevated
         && selected
             .iter()
-            .any(|id| control.spec.id == *id || control.spec.id.starts_with(id))
+            .any(|id| crate::model::id_selector_matches(&control.spec.id, id))
 }
 
 /// Scope of approval when confirming all sections at once.
@@ -345,7 +345,7 @@ fn validate_control_selectors(
     for sel in controls {
         let matches = all_controls
             .iter()
-            .any(|c| c.spec.id == *sel || c.spec.id.starts_with(sel));
+            .any(|c| crate::model::id_selector_matches(&c.spec.id, sel));
         if !matches {
             let _ = writeln!(err, "privr: no control matching '{sel}'");
             let suggestions = crate::explain::suggestions(sel);
@@ -992,7 +992,7 @@ fn dispatch(
                 let matches_control = controls.is_empty()
                     || controls
                         .iter()
-                        .any(|sel| c.spec.id == *sel || c.spec.id.starts_with(sel));
+                        .any(|sel| crate::model::id_selector_matches(&c.spec.id, sel));
                 let matches_section = sections.is_empty()
                     || sections.iter().any(|sec| {
                         c.spec.section.eq_ignore_ascii_case(sec)
@@ -1358,7 +1358,7 @@ fn dispatch(
                     let matches_control = controls.is_empty()
                         || controls
                             .iter()
-                            .any(|sel| c.spec.id == *sel || c.spec.id.starts_with(sel));
+                            .any(|sel| crate::model::id_selector_matches(&c.spec.id, sel));
                     let matches_section = sections.is_empty()
                         || sections.iter().any(|sec| {
                             c.spec.section.eq_ignore_ascii_case(sec)
@@ -1791,7 +1791,7 @@ fn dispatch(
                 let matches_control = controls.is_empty()
                     || controls
                         .iter()
-                        .any(|sel| c.spec.id == *sel || c.spec.id.starts_with(sel));
+                        .any(|sel| crate::model::id_selector_matches(&c.spec.id, sel));
                 let matches_section = sections.is_empty()
                     || sections.iter().any(|sec| {
                         c.spec.section.eq_ignore_ascii_case(sec)
@@ -1836,10 +1836,8 @@ fn dispatch(
                 {
                     continue;
                 }
-                let is_risk_accepted = force
-                    || accept_risk
-                        .iter()
-                        .any(|r| c.spec.id == *r || c.spec.id.starts_with(r));
+                let is_risk_accepted =
+                    force || accept_risk.iter().any(|r| r == "all" || *r == c.spec.id);
                 if !force
                     && c.spec.friction >= FrictionTier::Tier2WorkflowAltering
                     && !is_risk_accepted
@@ -2044,7 +2042,7 @@ fn dispatch(
                 let matches_control = controls.is_empty()
                     || controls
                         .iter()
-                        .any(|sel| c.spec.id == *sel || c.spec.id.starts_with(sel));
+                        .any(|sel| crate::model::id_selector_matches(&c.spec.id, sel));
                 let matches_section = sections.is_empty()
                     || sections.iter().any(|sec| {
                         c.spec.section.eq_ignore_ascii_case(sec)
@@ -4910,6 +4908,37 @@ desired = "disabled"
         assert!(!stdout.contains("SecretUser"));
         assert!(!stdout.contains("HKCU"));
         assert!(!stdout.contains("--yes"));
+    }
+
+    #[test]
+    fn control_selectors_reject_partial_segments_and_accept_whole_segments() {
+        let all_controls = crate::catalog::all();
+        let Some(first) = all_controls.first() else {
+            return;
+        };
+        let mut segments = first.spec.id.split('.');
+        let platform = segments.next().unwrap_or_default().to_owned();
+        let section = segments.next().unwrap_or_default().to_owned();
+        let mut err = Vec::new();
+        for partial in [
+            platform[..1].to_owned(),
+            format!("{platform}.{}", &section[..section.len() - 1]),
+        ] {
+            assert!(
+                !validate_control_selectors(
+                    std::slice::from_ref(&partial),
+                    &all_controls,
+                    &mut err
+                ),
+                "{partial} must not select any control"
+            );
+        }
+        let whole = format!("{platform}.{section}");
+        assert!(validate_control_selectors(
+            std::slice::from_ref(&whole),
+            &all_controls,
+            &mut err
+        ));
     }
 
     #[test]

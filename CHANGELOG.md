@@ -6,6 +6,17 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-11
+
+The first release with downloadable binaries. Install with one line (see the
+README), then keep current with `privr update`.
+
+**Before you upgrade:** the default profile is now `strict`, so `privr check`
+evaluates more settings than before. Binaries are not yet code-signed or
+notarized; integrity rests on `SHA256SUMS` and GitHub build attestations
+([docs/INSTALL.md](docs/INSTALL.md)). MCP form confirmation is tested with a
+scripted client and not yet in a shipping host (#88).
+
 ### Changed
 - The default profile is now `strict`. privr is opinionated toward refusing
   optional telemetry, so `check`, `plan`, `apply`, `simulate`, and the MCP tools
@@ -43,7 +54,6 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 - `privr completions <shell>` prints completion scripts for bash, zsh, fish,
   PowerShell, and elvish (#104).
 - `privr clean --elevate` for scripted machine-wide cleanup.
-
 - Grouped top-level help, a scope meter and a one-line next step in `check`,
   and a compact `clean` preview that ends in a single plan line.
 - `CHANGELOG.md`, and a shorter README with a use-at-your-own-risk notice.

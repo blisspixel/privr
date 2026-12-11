@@ -53,6 +53,15 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 - Disk Cleanup handler selections are restored even if the sweep panics.
 - Choosing `[c]` at the `check` prompt keeps check's exit 1 or 3 unless the
   clean itself fails.
+- `avahi.mdns.publishing` could pass when it should not. It now reads only
+  `/etc/avahi/avahi-daemon.conf` with the daemon's own parsing (the first
+  character decides a boolean, so `on` is no), reports unknown when a vendor
+  or drop-in layer exists, and passes only on `disable-publishing=yes`:
+  turning off address, hinfo, and workstation records still leaves static and
+  D-Bus services announced.
+- `systemd.fstrim.timer` passed from unit files alone. It now passes only when
+  systemd is the running init system and `fstrim.service` is not masked;
+  containers, chroots, and WSL without systemd report unknown.
 
 ### Security
 - Elevated Windows cleanup can no longer be redirected by swapping a folder
@@ -65,6 +74,14 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
   parent creates that file's folder fresh with a random name.
 - PowerShell, defrag, and the update tools run by absolute System32 path and
   fail closed when the system copy is missing.
+- MCP `policy` and `compare` file arguments must be absolute local paths to
+  regular files of at most 1 MiB. Network (UNC), device, and FIFO paths are
+  refused before anything is opened, and parse errors no longer quote file
+  content. The CLI policy loader has the same size cap.
+- The release workflow never replaces a published asset, and its publish job
+  runs in the `release` environment so reviewers can gate uploads.
+- `privr update` hashes the archive again immediately before extracting it,
+  and on Windows holds it open against other writers until extraction ends.
 
 ## 0.1.25 - 2026-12-07
 - Hardened the elevated output handoff, updated vulnerable crates, fixed

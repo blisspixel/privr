@@ -848,6 +848,7 @@ pub(super) mod tests {
                     files_retained: 0,
                     files_denied: 0,
                     error: None,
+                    skipped_reason: None,
                 });
             }
             Ok(PurgeReport {

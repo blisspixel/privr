@@ -1020,6 +1020,52 @@ fn scan_path_under(
     (0, 0)
 }
 
+/// Count files under every root not reached through a junction, symlink, or
+/// other reparse point, and say whether any root was skipped for that reason.
+fn scan_roots(
+    paths: Vec<PathBuf>,
+    filter: Option<fn(&Path, &str) -> bool>,
+    recurse_filter: Option<fn(&Path) -> bool>,
+) -> ((usize, u64), bool) {
+    let mut totals = (0, 0);
+    let mut linked = false;
+    for p in paths {
+        if path_has_reparse_component(&p) {
+            linked = true;
+            continue;
+        }
+        let (c, b) = scan_path(&p, filter, recurse_filter, true, MAX_DEPTH);
+        totals.0 += c;
+        totals.1 += b;
+    }
+    (totals, linked)
+}
+
+/// Purge every root not reached through a link, and say whether any root was
+/// skipped for that reason. `purge_path` checks each root itself as well.
+fn purge_roots(
+    paths: Vec<PathBuf>,
+    filter: Option<fn(&Path, &str) -> bool>,
+    recurse_filter: Option<fn(&Path) -> bool>,
+    cancellation: &crate::platform::cancellation::Cancellation,
+) -> ((usize, u64, usize, usize), bool) {
+    let mut totals = (0, 0, 0, 0);
+    let mut linked = false;
+    for p in paths {
+        if path_has_reparse_component(&p) {
+            linked = true;
+            continue;
+        }
+        let (rem, b, ret, den) =
+            purge_path(&p, filter, recurse_filter, true, MAX_DEPTH, cancellation);
+        totals.0 += rem;
+        totals.1 += b;
+        totals.2 += ret;
+        totals.3 += den;
+    }
+    (totals, linked)
+}
+
 /// Inspects a residue target and returns its preview.
 pub fn inspect_target(
     spec: &ResidueSpec,
@@ -1027,19 +1073,12 @@ pub fn inspect_target(
     retained_reason: Option<String>,
 ) -> ResiduePreviewItem {
     let rule = find_rule(&spec.id);
+    let mut linked = false;
     let (path_display, file_count, size_bytes) = match rule {
         Some(r) => {
-            let paths = (r.resolve_paths)();
-            let mut total_count = 0;
-            let mut total_bytes = 0;
-            for p in paths {
-                if path_has_reparse_component(&p) {
-                    continue;
-                }
-                let (c, b) = scan_path(&p, r.file_filter, r.recurse_filter, true, MAX_DEPTH);
-                total_count += c;
-                total_bytes += b;
-            }
+            let ((total_count, total_bytes), skipped) =
+                scan_roots((r.resolve_paths)(), r.file_filter, r.recurse_filter);
+            linked = skipped;
             (r.path_display.to_owned(), total_count, total_bytes)
         }
         None => ("(unknown location)".to_owned(), 0, 0),
@@ -1054,7 +1093,7 @@ pub fn inspect_target(
         file_count,
         size_bytes,
         selected,
-        retained_reason,
+        retained_reason: crate::model::residue::preview_reason(retained_reason, linked),
         requires_risk_ack: spec.requires_risk_ack,
         requires_elevation: spec.requires_elevation,
     }
@@ -1279,26 +1318,12 @@ pub fn purge_target(
     let rule = find_rule(&spec.id);
     match rule {
         Some(r) => {
-            let paths = (r.resolve_paths)();
-            let mut total_removed = 0;
-            let mut total_bytes = 0;
-            let mut total_retained = 0;
-            let mut total_denied = 0;
-
-            for p in paths {
-                let (rem, b, ret, den) = purge_path(
-                    &p,
-                    r.file_filter,
-                    r.recurse_filter,
-                    true,
-                    MAX_DEPTH,
-                    cancellation,
-                );
-                total_removed += rem;
-                total_bytes += b;
-                total_retained += ret;
-                total_denied += den;
-            }
+            let ((total_removed, total_bytes, total_retained, total_denied), linked) = purge_roots(
+                (r.resolve_paths)(),
+                r.file_filter,
+                r.recurse_filter,
+                cancellation,
+            );
 
             ResiduePurgeItem {
                 id: spec.id.clone(),
@@ -1310,6 +1335,8 @@ pub fn purge_target(
                 files_retained: total_retained,
                 files_denied: total_denied,
                 error: None,
+                skipped_reason: linked
+                    .then(|| crate::model::residue::LINKED_ROOT_SKIPPED.to_owned()),
             }
         }
         None => ResiduePurgeItem {
@@ -1322,6 +1349,7 @@ pub fn purge_target(
             files_retained: 0,
             files_denied: 0,
             error: Some("No adapter rule configured for target".to_owned()),
+            skipped_reason: None,
         },
     }
 }
@@ -1909,6 +1937,44 @@ mod tests {
         assert!(path_has_reparse_component(Path::new("relative\\path")));
 
         let _ = fs::remove_dir(&linked_parent);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_root_skipped_for_a_junction_is_reported_not_silently_empty() {
+        let base = fresh_base("report-junction");
+        let outside = base.join("outside");
+        let linked = base.join("linked");
+        let plain = base.join("plain");
+        fs::create_dir_all(&outside).expect("create outside");
+        fs::write(outside.join("keep.bin"), b"keep").expect("write keep");
+        fs::create_dir_all(&plain).expect("create plain");
+        fs::write(plain.join("cache.bin"), b"cache").expect("write cache");
+        make_junction(&linked, &outside);
+        if path_has_reparse_component(&plain) {
+            // The temp directory itself is linked; nothing here is testable.
+            let _ = fs::remove_dir(&linked);
+            let _ = fs::remove_dir_all(&base);
+            return;
+        }
+
+        assert_eq!(scan_roots(vec![plain.clone()], None, None), ((1, 5), false));
+        assert_eq!(
+            scan_roots(vec![linked.clone(), plain.clone()], None, None),
+            ((1, 5), true)
+        );
+        let (totals, skipped) = purge_roots(
+            vec![linked.clone(), plain.clone()],
+            None,
+            None,
+            &no_cancel(),
+        );
+        assert_eq!(totals, (1, 5, 0, 0));
+        assert!(skipped, "the junction root is reported as skipped");
+        assert!(outside.join("keep.bin").exists());
+        assert!(!plain.join("cache.bin").exists());
+
+        let _ = fs::remove_dir(&linked);
         let _ = fs::remove_dir_all(&base);
     }
 

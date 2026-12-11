@@ -102,79 +102,64 @@ fn is_real_dir_no_symlink(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn has_symlink_ancestor_under(base: &Path, target: &Path) -> bool {
-    let Ok(rel) = target.strip_prefix(base) else {
-        return false;
-    };
-    let mut cur = base.to_path_buf();
-    for comp in rel.components() {
-        cur.push(comp);
-        match fs::symlink_metadata(&cur) {
-            Ok(m) if m.file_type().is_symlink() => return true,
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-            Err(_) => return true,
-        }
-    }
-    false
-}
+use crate::platform::xdg::{has_symlink_ancestor_under, link_free_root};
 
 /// Whether a resolved target root is reached through a symlink.
 ///
-/// Below the home directory every component from home down to the root is
-/// checked; a root elsewhere (such as a relocated `XDG_CACHE_HOME`) is checked
-/// from `/`. If `~/.cache` or `~/.cache/pip` links to another location, its
-/// contents are not the reviewed location and the root is skipped. Relative
-/// roots and roots with `..` are always skipped.
+/// See [`link_free_root`]. If `~/.cache` or `~/.cache/pip` links to another
+/// location, its contents are not the reviewed location and the root is
+/// skipped. Relative roots and roots with `..` are always skipped.
+#[cfg(test)]
 fn root_has_symlink_component_under(home: Option<&Path>, path: &Path) -> bool {
-    if !path.is_absolute()
-        || path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return true;
-    }
-    let base = home
-        .filter(|home| path.starts_with(home))
-        .unwrap_or(Path::new("/"));
-    has_symlink_ancestor_under(base, path)
+    link_free_root(home, path).is_none()
 }
 
-/// Count files under every root that is not reached through a symlink.
+/// Count files under every root that is not reached through a symlink, and
+/// say whether any root was skipped for that reason.
 fn scan_roots(
     home: Option<&Path>,
     paths: Vec<PathBuf>,
     filter: Option<fn(&Path, &str) -> bool>,
     recurse_filter: Option<fn(&Path) -> bool>,
-) -> (usize, u64) {
-    paths
-        .into_iter()
-        .filter(|p| !root_has_symlink_component_under(home, p))
-        .map(|p| scan_path(&p, filter, recurse_filter, true, MAX_DEPTH))
-        .fold((0, 0), |(count, bytes), (c, b)| (count + c, bytes + b))
+) -> ((usize, u64), bool) {
+    let mut totals = (0, 0);
+    let mut linked = false;
+    for p in paths {
+        let Some(root) = link_free_root(home, &p) else {
+            linked = true;
+            continue;
+        };
+        let (c, b) = scan_path(&root, filter, recurse_filter, true, MAX_DEPTH);
+        totals.0 += c;
+        totals.1 += b;
+    }
+    (totals, linked)
 }
 
-/// Purge every root that is not reached through a symlink.
+/// Purge every root that is not reached through a symlink, and say whether
+/// any root was skipped for that reason.
 fn purge_roots(
     home: Option<&Path>,
     paths: Vec<PathBuf>,
     filter: Option<fn(&Path, &str) -> bool>,
     recurse_filter: Option<fn(&Path) -> bool>,
     cancellation: &crate::platform::cancellation::Cancellation,
-) -> (usize, u64, usize, usize) {
+) -> ((usize, u64, usize, usize), bool) {
     let mut totals = (0, 0, 0, 0);
-    for p in paths
-        .into_iter()
-        .filter(|p| !root_has_symlink_component_under(home, p))
-    {
+    let mut linked = false;
+    for p in paths {
+        let Some(root) = link_free_root(home, &p) else {
+            linked = true;
+            continue;
+        };
         let (rem, b, ret, den) =
-            purge_path(&p, filter, recurse_filter, true, MAX_DEPTH, cancellation);
+            purge_path(&root, filter, recurse_filter, true, MAX_DEPTH, cancellation);
         totals.0 += rem;
         totals.1 += b;
         totals.2 += ret;
         totals.3 += den;
     }
-    totals
+    (totals, linked)
 }
 
 fn chromium_profile_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
@@ -873,14 +858,16 @@ pub fn inspect_target(
             requires_elevation: spec.requires_elevation,
         };
     }
+    let mut linked = false;
     let (path_display, file_count, size_bytes) = match rule {
         Some(r) => {
-            let (total_count, total_bytes) = scan_roots(
+            let ((total_count, total_bytes), skipped) = scan_roots(
                 home_dir().as_deref(),
                 (r.resolve_paths)(),
                 r.file_filter,
                 r.recurse_filter,
             );
+            linked = skipped;
             (r.path_display.to_owned(), total_count, total_bytes)
         }
         None => ("(unknown location)".to_owned(), 0, 0),
@@ -895,7 +882,7 @@ pub fn inspect_target(
         file_count,
         size_bytes,
         selected,
-        retained_reason,
+        retained_reason: crate::model::residue::preview_reason(retained_reason, linked),
         requires_risk_ack: spec.requires_risk_ack,
         requires_elevation: spec.requires_elevation,
     }
@@ -918,9 +905,10 @@ pub fn purge_target(
             files_retained: 0,
             files_denied: 0,
             error: Some(INVALID_ROOT.to_owned()),
+            skipped_reason: None,
         },
         Some(r) => {
-            let (total_removed, total_bytes, total_retained, total_denied) = purge_roots(
+            let ((total_removed, total_bytes, total_retained, total_denied), linked) = purge_roots(
                 home_dir().as_deref(),
                 (r.resolve_paths)(),
                 r.file_filter,
@@ -938,6 +926,8 @@ pub fn purge_target(
                 files_retained: total_retained,
                 files_denied: total_denied,
                 error: None,
+                skipped_reason: linked
+                    .then(|| crate::model::residue::LINKED_ROOT_SKIPPED.to_owned()),
             }
         }
         None => ResiduePurgeItem {
@@ -950,6 +940,7 @@ pub fn purge_target(
             files_retained: 0,
             files_denied: 0,
             error: Some("No adapter rule configured for target".to_owned()),
+            skipped_reason: None,
         },
     }
 }
@@ -1228,8 +1219,15 @@ mod tests {
         ));
 
         let roots = || vec![via_ancestor.clone(), via_root.clone(), real.clone()];
-        assert_eq!(scan_roots(Some(&home), roots(), None, None), (2, 10));
-        let (removed, bytes, retained, denied) = purge_roots(
+        assert_eq!(
+            scan_roots(Some(&home), roots(), None, None),
+            ((2, 10), true)
+        );
+        assert_eq!(
+            scan_roots(Some(&home), vec![real.clone()], None, None),
+            ((2, 10), false)
+        );
+        let ((removed, bytes, retained, denied), linked) = purge_roots(
             Some(&home),
             roots(),
             None,
@@ -1237,6 +1235,7 @@ mod tests {
             &crate::platform::cancellation::Cancellation::default(),
         );
         assert_eq!((removed, bytes, retained, denied), (2, 10, 0, 0));
+        assert!(linked, "the skipped linked roots are reported");
         assert!(!real.join("crate.bin").exists());
         assert!(!real.join("nested").join("more.bin").exists());
         assert!(real.is_dir(), "target root is preserved");

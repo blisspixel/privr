@@ -45,6 +45,7 @@ fn failed(spec: &ResidueSpec, reason: String) -> ResiduePurgeItem {
         files_retained: 0,
         files_denied: 0,
         error: Some(reason),
+        skipped_reason: None,
     }
 }
 
@@ -196,6 +197,7 @@ pub fn run(spec: &ResidueSpec) -> ResiduePurgeItem {
                 files_retained: 0,
                 files_denied: 0,
                 error: None,
+                skipped_reason: None,
             }
         }
         Ok(status) => failed(

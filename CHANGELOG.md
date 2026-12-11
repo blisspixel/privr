@@ -83,7 +83,10 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
   applies a change, and is not applicable on Home.
 - `windows.ai.copilot-shell` passed on a deprecated policy that Home ignores
   and that does not govern the Copilot app on Windows 11 24H2 and later. It now
-  applies only to Pro and above on the builds Microsoft lists.
+  applies only to Pro and above on the builds Microsoft lists, and only before
+  the Copilot app replaced the legacy experience: Windows 11 22H2 and 23H2
+  builds before 22621.4249 and 22631.4249 (September 2024), and Windows 10
+  builds before 19044.5131 and 19045.5131 (November 2024).
 - `windows.security.ncsi-probing` fell through a denied or undetermined policy
   read to the service setting and could pass. Any read other than present or
   absent is now unknown. The same rule now covers the other Windows probes.

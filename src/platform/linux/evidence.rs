@@ -35,6 +35,19 @@ pub enum Target {
     FstrimUnitUsr,
     /// `/lib/systemd/system/fstrim.timer`.
     FstrimUnitLib,
+    /// `/etc/systemd/system/fstrim.service`, the highest-precedence unit file.
+    FstrimServiceEtc,
+    /// `/run/systemd/system/fstrim.service`, the runtime unit file.
+    FstrimServiceRun,
+    /// `/usr/local/lib/systemd/system/fstrim.service`.
+    FstrimServiceLocal,
+    /// `/usr/lib/systemd/system/fstrim.service`.
+    FstrimServiceUsr,
+    /// `/lib/systemd/system/fstrim.service`.
+    FstrimServiceLib,
+    /// `/run/systemd/system`, present only when systemd is the running init
+    /// system (sd_booted).
+    SystemdRuntime,
 }
 
 impl Target {
@@ -57,6 +70,12 @@ impl Target {
             Self::FstrimUnitLocal => "/usr/local/lib/systemd/system/fstrim.timer".into(),
             Self::FstrimUnitUsr => "/usr/lib/systemd/system/fstrim.timer".into(),
             Self::FstrimUnitLib => "/lib/systemd/system/fstrim.timer".into(),
+            Self::FstrimServiceEtc => "/etc/systemd/system/fstrim.service".into(),
+            Self::FstrimServiceRun => "/run/systemd/system/fstrim.service".into(),
+            Self::FstrimServiceLocal => "/usr/local/lib/systemd/system/fstrim.service".into(),
+            Self::FstrimServiceUsr => "/usr/lib/systemd/system/fstrim.service".into(),
+            Self::FstrimServiceLib => "/lib/systemd/system/fstrim.service".into(),
+            Self::SystemdRuntime => "/run/systemd/system".into(),
         })
     }
 
@@ -68,6 +87,7 @@ impl Target {
                 | Self::FstrimAdmin
                 | Self::FstrimLib
                 | Self::FstrimVendor
+                | Self::SystemdRuntime
         )
     }
 }

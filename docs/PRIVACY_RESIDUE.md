@@ -254,11 +254,15 @@ Local privacy residue presents four distinct threat vectors:
   cells until discard requests are executed.
 - **Prevention policy:** Enabling `fstrim.timer`. A wants symlink is not enough
   when the unit file systemd would load is empty. An empty file, including a
-  link to `/dev/null`, is masked and cannot start.
+  link to `/dev/null`, is masked and cannot start. An enabled timer passes only
+  when systemd is the running init system (`/run/systemd/system` exists) and
+  `fstrim.service` has a loadable, unmasked unit file. In a container, a
+  chroot, or WSL without systemd the check is unknown.
 - **Documented vendor mechanism:** `systemctl enable --now fstrim.timer` and `fstrim -av`.
 - **Primary source:** [fstrim manual](https://manpages.debian.org/testing/util-linux/fstrim.8.en.html),
   [systemd.unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html),
-  and [systemctl](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html).
+  [systemctl](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html),
+  and [sd_booted](https://www.freedesktop.org/software/systemd/man/latest/sd_booted.html).
 
 #### Systemd journal volatile memory storage
 - **Artifact:** `/var/log/journal/*`

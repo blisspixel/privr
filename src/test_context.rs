@@ -73,6 +73,55 @@ pub fn fstrim(
         };
         entries.push((target, evidence));
     }
+    entries.extend(fstrim_runtime(
+        true,
+        Some((Target::FstrimServiceUsr, FSTRIM_SERVICE)),
+    ));
+    entries
+}
+
+const FSTRIM_SERVICE: &[u8] = b"[Service]\nType=oneshot\nExecStart=fstrim --listed-in fstab\n";
+
+/// Record whether systemd is the running init system and the fstrim
+/// service unit search path. `service` is one unit path whose bytes are
+/// present. Every other service path is absent.
+pub fn fstrim_runtime(
+    systemd_running: bool,
+    service: Option<(Target, &[u8])>,
+) -> Vec<(Target, Evidence)> {
+    let mut entries = vec![(
+        Target::SystemdRuntime,
+        if systemd_running {
+            present_flag()
+        } else {
+            absent()
+        },
+    )];
+    for target in [
+        Target::FstrimServiceEtc,
+        Target::FstrimServiceRun,
+        Target::FstrimServiceLocal,
+        Target::FstrimServiceUsr,
+        Target::FstrimServiceLib,
+    ] {
+        let evidence = match service {
+            Some((chosen, bytes)) if chosen == target => text(bytes),
+            _ => absent(),
+        };
+        entries.push((target, evidence));
+    }
+    entries
+}
+
+/// Replace recorded observations, keeping every other entry.
+pub fn with_entries(
+    mut entries: Vec<(Target, Evidence)>,
+    replacements: impl IntoIterator<Item = (Target, Evidence)>,
+) -> Vec<(Target, Evidence)> {
+    for (target, evidence) in replacements {
+        entries.retain(|(existing, _)| *existing != target);
+        entries.push((target, evidence));
+    }
     entries
 }
 

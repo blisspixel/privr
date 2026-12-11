@@ -32,6 +32,8 @@ const SYSTEMD_UNIT_URL: &str =
     "https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html";
 const SYSTEMD_SYSTEMCTL_URL: &str =
     "https://www.freedesktop.org/software/systemd/man/latest/systemctl.html";
+const SD_BOOTED_URL: &str =
+    "https://www.freedesktop.org/software/systemd/man/latest/sd_booted.html";
 const FEDORA_ABRT_URL: &str = "https://abrt.readthedocs.io/en/latest/conf.html";
 const KDE_USERFEEDBACK_URL: &str = "https://develop.kde.org/docs/administration/kiosk/keys/";
 const PLASMA_FEEDBACK_KCFG_URL: &str = "https://invent.kde.org/plasma/plasma-workspace/-/blob/master/kcms/feedback/feedbacksettings.kcfg";
@@ -46,6 +48,8 @@ const NETWORKMANAGER_CONF_URL: &str =
     "https://networkmanager.dev/docs/api/latest/NetworkManager.conf.html";
 const AVAHI_CONF_URL: &str =
     "https://manpages.debian.org/testing/avahi-daemon/avahi-daemon.conf.5.en.html";
+const AVAHI_DAEMON_SOURCE_URL: &str =
+    "https://github.com/avahi/avahi/blob/master/avahi-daemon/main.c";
 const RESOLVED_DBUS_URL: &str =
     "https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.resolve1.html";
 
@@ -232,8 +236,12 @@ fn probe_resolved_mdns(ctx: &Context) -> Resolution {
 /// an empty unit file, including a link to the null device, is masked and
 /// cannot start. Search the unit paths before the wants symlinks. An unread
 /// or unreadable path stops the conclusion.
+///
+/// An enabled timer is still not periodic TRIM. It only starts under a
+/// running systemd, and it only trims when `fstrim.service` can load. Both
+/// are checked before an enabled state is reported.
 fn probe_systemd_fstrim(ctx: &Context) -> Resolution {
-    match fstrim_fragment(ctx) {
+    match unit_fragment(ctx, &FSTRIM_TIMER_UNITS) {
         Err(reason) => Resolution::uncertain(reason, ManagementSource::LocalPolicy),
         Ok(FstrimFragment::Masked) => noted(
             Resolution::determined(disabled(), ManagementSource::LocalPolicy),
@@ -253,14 +261,26 @@ enum FstrimFragment {
     Missing,
 }
 
-fn fstrim_fragment(ctx: &Context) -> Result<FstrimFragment, Uncertainty> {
-    for target in [
-        Target::FstrimUnitEtc,
-        Target::FstrimUnitRun,
-        Target::FstrimUnitLocal,
-        Target::FstrimUnitUsr,
-        Target::FstrimUnitLib,
-    ] {
+/// The timer unit search path, highest precedence first.
+const FSTRIM_TIMER_UNITS: [Target; 5] = [
+    Target::FstrimUnitEtc,
+    Target::FstrimUnitRun,
+    Target::FstrimUnitLocal,
+    Target::FstrimUnitUsr,
+    Target::FstrimUnitLib,
+];
+
+/// The service unit search path, highest precedence first.
+const FSTRIM_SERVICE_UNITS: [Target; 5] = [
+    Target::FstrimServiceEtc,
+    Target::FstrimServiceRun,
+    Target::FstrimServiceLocal,
+    Target::FstrimServiceUsr,
+    Target::FstrimServiceLib,
+];
+
+fn unit_fragment(ctx: &Context, search: &[Target]) -> Result<FstrimFragment, Uncertainty> {
+    for &target in search {
         match ctx.linux.text(target) {
             Ok(None) => {}
             Ok(Some(content)) => {
@@ -279,12 +299,45 @@ fn fstrim_fragment(ctx: &Context) -> Result<FstrimFragment, Uncertainty> {
 fn fstrim_wants(ctx: &Context) -> Resolution {
     for target in [Target::FstrimAdmin, Target::FstrimLib, Target::FstrimVendor] {
         match ctx.linux.exists(target) {
-            Ok(true) => return Resolution::determined(enabled(), ManagementSource::LocalPolicy),
+            Ok(true) => return fstrim_runnable(ctx),
             Ok(false) => {}
             Err(reason) => return Resolution::uncertain(reason, ManagementSource::LocalPolicy),
         }
     }
     Resolution::determined(disabled(), ManagementSource::Default)
+}
+
+/// Whether an enabled timer can actually trim on this host.
+///
+/// `/run/systemd/system` exists only when systemd is the running init
+/// system (sd_booted). In a container, a chroot, or WSL without systemd the
+/// wants symlink is inert. A masked or missing `fstrim.service` leaves the
+/// timer with nothing to start.
+fn fstrim_runnable(ctx: &Context) -> Resolution {
+    match ctx.linux.exists(Target::SystemdRuntime) {
+        Ok(true) => {}
+        Ok(false) => {
+            return noted(
+                Resolution::uncertain(Uncertainty::Unsupported, ManagementSource::Unknown),
+                "The timer is enabled, but systemd is not the running init system here, for example in a container, a chroot, or WSL without systemd. The timer never starts, so periodic TRIM is not established.",
+            );
+        }
+        Err(reason) => return Resolution::uncertain(reason, ManagementSource::LocalPolicy),
+    }
+    match unit_fragment(ctx, &FSTRIM_SERVICE_UNITS) {
+        Err(reason) => Resolution::uncertain(reason, ManagementSource::LocalPolicy),
+        Ok(FstrimFragment::Masked) => noted(
+            Resolution::determined(disabled(), ManagementSource::LocalPolicy),
+            "The timer is enabled, but the fstrim.service unit file systemd would load is empty, so the service is masked and the timer never trims.",
+        ),
+        Ok(FstrimFragment::Missing) => noted(
+            Resolution::determined(disabled(), ManagementSource::Default),
+            "The timer is enabled, but no fstrim.service unit file was found, so the timer has nothing to start.",
+        ),
+        Ok(FstrimFragment::Loadable) => {
+            Resolution::determined(enabled(), ManagementSource::LocalPolicy)
+        }
+    }
 }
 
 fn noted(mut resolution: Resolution, note: &str) -> Resolution {
@@ -704,6 +757,11 @@ pub fn controls() -> Vec<Control> {
                     claim: "Enabled means a wants, requires, or alias symlink. mask links the unit to /dev/null under /etc/systemd/system or /run/systemd/system and prevents activation, including enablement.",
                     reviewed: "2026-10-20",
                 },
+                Source {
+                    url: SD_BOOTED_URL,
+                    claim: "The system was booted with systemd exactly when /run/systemd/system exists. Without it, enabled timers never start.",
+                    reviewed: "2026-12-11",
+                },
             ],
             probe: probe_systemd_fstrim,
             apply: None,
@@ -885,8 +943,13 @@ pub fn controls() -> Vec<Control> {
             sources: &[
                 Source {
                     url: AVAHI_CONF_URL,
-                    claim: "Documents disable-publishing (default no), publish-addresses (default yes), publish-hinfo (default no), and publish-workstation (default no). Drop-ins under avahi-daemon.conf.d use the same /usr/lib, /run, then /etc shadowing order.",
-                    reviewed: "2026-10-20",
+                    claim: "Documents disable-publishing (default no), which alone stops every record, and publish-addresses (default yes), publish-hinfo, and publish-workstation, which stop only host records. The daemon reads the one file /etc/avahi/avahi-daemon.conf.",
+                    reviewed: "2026-12-11",
+                },
+                Source {
+                    url: AVAHI_DAEMON_SOURCE_URL,
+                    claim: "load_config_file reads only the configuration file, matches group and key names with strcasecmp, refuses unknown groups and keys, and is_yes reads only the first character (y, Y, 1, t, or T).",
+                    reviewed: "2026-12-11",
                 },
                 Source {
                     url: SYSTEMD_SYSTEMCTL_URL,

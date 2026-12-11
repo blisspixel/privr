@@ -52,6 +52,36 @@ pub use crate::model::profile::Profile;
 pub enum Command {
     /// Show package version and build identity.
     Version,
+    /// Update the installed binary to the latest `main` of its source checkout.
+    #[command(
+        about = "Update the installed binary to the latest main of its source checkout",
+        long_about = "Bring the installed binary up to the latest main of the git checkout it was\n\
+                      built from. This is the only privr command that contacts the network: it runs\n\
+                      git fetch in that checkout. Signed releases do not exist yet.\n\n\
+                      privr update refuses when the checkout is not on main, has uncommitted\n\
+                      tracked changes, or has diverged from origin/main. Otherwise it shows the\n\
+                      incoming commits, asks for confirmation, fast-forwards the checkout, and runs\n\
+                      cargo install --locked --path <checkout>.\n\n\
+                      Exit codes:\n  \
+                        0  Up to date, installed, or cancelled at the prompt\n  \
+                        1  --check only: an update is available\n  \
+                        2  Usage or confirmation failure (no terminal and no --yes)\n  \
+                        3  Could not establish state (git missing or fetch failed)\n  \
+                        4  Fast-forward or install failed; the checkout may have moved\n  \
+                        5  Refused before any change was made\n\n\
+                      Examples:\n  \
+                        privr update --check             Report whether an update is available\n  \
+                        privr update                     Review, confirm, and install the update\n  \
+                        privr update --yes               Install without prompting"
+    )]
+    Update {
+        /// Report status only. Fetches, but changes nothing.
+        #[arg(long)]
+        check: bool,
+        /// Confirm the update without prompting.
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
     /// Check the current machine without changing it.
     #[command(
         alias = "status",

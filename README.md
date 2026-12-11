@@ -193,6 +193,12 @@ Cargo installs into `$CARGO_HOME/bin`, usually `~/.cargo/bin` (on Windows,
 if it is not, use the built executable directly or add Cargo's bin directory
 to your shell configuration.
 
+To bring an installed binary up to the latest `main`, run `privr update
+--check`, then `privr update`. It fetches in the checkout the binary was built
+from, fast-forwards `main` after confirmation, and reinstalls with Cargo. It
+refuses if that checkout is not on `main`, has uncommitted changes, or has
+diverged. See [docs/CLI.md](docs/CLI.md#update).
+
 One-line installers and package manager entries ship with the first signed
 release. The installer will place an unprivileged binary and nothing else;
 `privr` requests elevation only at apply time, after showing you the plan.

@@ -411,7 +411,7 @@ impl Report {
                 let matches_control = control_filter.is_empty()
                     || control_filter
                         .iter()
-                        .any(|sel| c.spec.id == *sel || c.spec.id.starts_with(sel));
+                        .any(|sel| crate::model::id_selector_matches(&c.spec.id, sel));
                 let matches_section = section_filter.is_empty()
                     || section_filter.iter().any(|sec| {
                         c.spec.section.eq_ignore_ascii_case(sec)
@@ -508,7 +508,7 @@ impl Report {
                 let matches_control = control_filter.is_empty()
                     || control_filter
                         .iter()
-                        .any(|sel| c.spec.id == *sel || c.spec.id.starts_with(sel));
+                        .any(|sel| crate::model::id_selector_matches(&c.spec.id, sel));
                 let matches_section = section_filter.is_empty()
                     || section_filter.iter().any(|sec| {
                         c.spec.section.eq_ignore_ascii_case(sec)

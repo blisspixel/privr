@@ -543,7 +543,11 @@ The scripts are generated at run time with `clap_complete` (same maintainers as
 ## Selection
 
 `--control` is repeatable. Each value is an exact semantic control ID or a
-documented prefix. Dependencies are added automatically and shown in the plan.
+prefix made of whole dotted segments: `windows.browser` selects
+`windows.browser.edge`, but `w` and `windows.brow` select nothing and fail as
+unknown selectors. The same rule applies to `clean --control`.
+`--accept-risk` never matches by prefix. Dependencies are added
+automatically and shown in the plan.
 The selector never accepts an operation, command, path, or wildcard supplied to
 a shell.
 

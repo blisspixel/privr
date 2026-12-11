@@ -825,7 +825,7 @@ pub fn validate_residue_selectors(
     for sel in control_filters {
         if !targets
             .iter()
-            .any(|spec| spec.id == *sel || spec.id.starts_with(sel))
+            .any(|spec| crate::model::id_selector_matches(&spec.id, sel))
         {
             return Err(format!(
                 "no residue target matching '{sel}'. Run privr clean --preview to see available residue targets."
@@ -850,7 +850,7 @@ pub fn select_residue_targets(
             } else {
                 control_filters
                     .iter()
-                    .any(|filter| spec.id == *filter || spec.id.starts_with(filter))
+                    .any(|filter| crate::model::id_selector_matches(&spec.id, filter))
             };
 
             let matches_cat = if category_filters.is_empty() {
@@ -993,5 +993,46 @@ mod tests {
         assert!(validate_residue_selectors(&[], &["bogus".to_owned()]).is_err());
         assert!(validate_residue_selectors(&["nonexistent.target".to_owned()], &[]).is_err());
         assert!(validate_residue_selectors(&["browser.residue".to_owned()], &[]).is_ok());
+    }
+
+    #[test]
+    fn control_selector_never_widens_on_a_partial_segment() {
+        let targets = compiled_residue_targets();
+        let Some(first) = targets.first() else {
+            return;
+        };
+        let platform = first.id.split('.').next().unwrap_or_default().to_owned();
+        let one_letter = platform[..1].to_owned();
+        let partial = format!("{platform}.resid");
+
+        for selector in [&one_letter, &partial] {
+            assert!(
+                validate_residue_selectors(std::slice::from_ref(selector), &[]).is_err(),
+                "{selector} must not be accepted as a selector"
+            );
+            let selected =
+                select_residue_targets(PurgeMode::Aggressive, std::slice::from_ref(selector), &[]);
+            assert!(
+                selected.iter().all(|(_, is_selected, _)| !is_selected),
+                "{selector} must select no cleanup target"
+            );
+        }
+
+        let segment = format!("{platform}.residue");
+        let selected =
+            select_residue_targets(PurgeMode::Aggressive, std::slice::from_ref(&segment), &[]);
+        assert!(selected.iter().any(|(_, is_selected, _)| *is_selected));
+        for (spec, is_selected, _) in &selected {
+            assert_eq!(
+                *is_selected,
+                spec.id.starts_with(&format!("{segment}.")),
+                "{}",
+                spec.id
+            );
+        }
+
+        let exact =
+            select_residue_targets(PurgeMode::Aggressive, std::slice::from_ref(&first.id), &[]);
+        assert_eq!(exact.iter().filter(|(_, s, _)| *s).count(), 1);
     }
 }

@@ -39,3 +39,57 @@ pub use outcome::{
     ControlResult, Effect, Exception, Maturity, Mode, ObservationBasis, Outcome, Remediation,
     RemediationReason, Summary, Support, Uncertainty,
 };
+
+/// Whether a `--control` selector selects an identifier.
+///
+/// A selector matches an identifier exactly, or names one or more whole
+/// leading dotted segments of it: `windows.browser` selects
+/// `windows.browser.edge`, while `w` and `windows.brow` select nothing. A raw
+/// string prefix would let a one-letter selector widen scope to every
+/// control or cleanup target on the platform.
+pub fn id_selector_matches(id: &str, selector: &str) -> bool {
+    let selector = selector.strip_suffix('.').unwrap_or(selector);
+    if selector.is_empty() {
+        return false;
+    }
+    id == selector
+        || id
+            .strip_prefix(selector)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::id_selector_matches;
+
+    #[test]
+    fn selector_matches_exact_ids_and_whole_dotted_segments() {
+        assert!(id_selector_matches(
+            "windows.browser.edge",
+            "windows.browser.edge"
+        ));
+        assert!(id_selector_matches(
+            "windows.browser.edge",
+            "windows.browser"
+        ));
+        assert!(id_selector_matches(
+            "windows.browser.edge",
+            "windows.browser."
+        ));
+        assert!(id_selector_matches("windows.browser.edge", "windows"));
+    }
+
+    #[test]
+    fn selector_never_matches_a_partial_segment() {
+        for selector in ["w", "windows.brow", "windows.browser.ed", "", ".", "indows"] {
+            assert!(
+                !id_selector_matches("windows.browser.edge", selector),
+                "{selector:?} must not select windows.browser.edge"
+            );
+        }
+        assert!(!id_selector_matches(
+            "windows.browser",
+            "windows.browser.edge"
+        ));
+    }
+}

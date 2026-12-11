@@ -163,7 +163,7 @@ pub enum Command {
         /// Workload persona to evaluate against (general, developer, creative, mobile, high-assurance).
         #[arg(long, value_enum, conflicts_with = "profile")]
         workload: Option<WorkloadPersona>,
-        /// Check only an exact control ID or documented ID prefix. Repeatable.
+        /// Check only an exact control ID or whole-segment ID prefix (windows.security). Repeatable.
         #[arg(long = "control")]
         controls: Vec<String>,
         /// Check only controls in a specific section. Repeatable.
@@ -207,7 +207,7 @@ pub enum Command {
         /// Maximum tolerable friction tier for workload recommendations.
         #[arg(long, value_enum)]
         max_friction: Option<FrictionTier>,
-        /// Plan only an exact control ID or documented ID prefix. Repeatable.
+        /// Plan only an exact control ID or whole-segment ID prefix (windows.security). Repeatable.
         #[arg(long = "control")]
         controls: Vec<String>,
         /// Plan only controls in a specific section. Repeatable.
@@ -263,7 +263,7 @@ pub enum Command {
         /// Force apply all eligible controls regardless of friction tier in noninteractive apply.
         #[arg(long)]
         force: bool,
-        /// Apply only an exact control ID or documented ID prefix. Repeatable.
+        /// Apply only an exact control ID or whole-segment ID prefix (windows.security). Repeatable.
         #[arg(long = "control")]
         controls: Vec<String>,
         /// Apply only controls in a specific section. Repeatable.
@@ -377,7 +377,7 @@ pub enum Command {
         /// Simulate applying a custom local policy.
         #[arg(long, conflicts_with = "profile")]
         policy: Option<PathBuf>,
-        /// Simulate only an exact control ID or documented ID prefix. Repeatable.
+        /// Simulate only an exact control ID or whole-segment ID prefix (windows.security). Repeatable.
         #[arg(long = "control")]
         controls: Vec<String>,
         /// Simulate only controls in a specific section. Repeatable.
@@ -467,7 +467,7 @@ pub enum Command {
         /// Filter by residue category. See privr clean --help for categories and aliases.
         #[arg(short = 'c', long = "category", value_delimiter = ',')]
         categories: Vec<String>,
-        /// Clean only an exact target ID or prefix. Repeatable.
+        /// Clean only an exact target ID or whole-segment ID prefix (browser.residue). Repeatable.
         #[arg(long = "control")]
         controls: Vec<String>,
         /// Explicitly acknowledge risk for a targeted category. Repeatable.

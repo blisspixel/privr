@@ -790,16 +790,132 @@ fn is_reparse_point_or_symlink(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink() || (meta.file_attributes() & 0x0000_0400) != 0
 }
 
-/// Reset read-only attribute on Windows to allow deleting disposable cache files.
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+/// Reset the read-only attribute so a disposable cache file can be deleted.
+///
+/// The file is opened without following a reparse point and the attribute is
+/// changed through that handle, so a leaf swapped for a link after it was
+/// listed never has the link target's attributes changed.
 /// Stated reason: on Windows NTFS, `set_readonly(false)` directly toggles the
 /// `FILE_ATTRIBUTE_READONLY` flag without Unix world-writable side effects.
 #[allow(clippy::permissions_set_readonly_false)]
 fn clear_readonly_if_set(meta: &fs::Metadata, path: &Path) {
-    let mut perms = meta.permissions();
-    if perms.readonly() {
-        perms.set_readonly(false);
-        let _ = fs::set_permissions(path, perms);
+    use std::os::windows::fs::OpenOptionsExt;
+    if !meta.permissions().readonly() {
+        return;
     }
+    let Ok(file) = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    else {
+        return;
+    };
+    let Ok(handle_meta) = file.metadata() else {
+        return;
+    };
+    if !handle_meta.is_file() || is_reparse_point_or_symlink(&handle_meta) {
+        return;
+    }
+    let mut perms = handle_meta.permissions();
+    perms.set_readonly(false);
+    let _ = file.set_permissions(perms);
+}
+
+/// Opens a directory so that it cannot be renamed, moved, or deleted while
+/// the returned handle is held, after verifying through that handle that it
+/// is a real directory and not a junction, symlink, or other reparse point.
+///
+/// Why this design: an elevated cleanup walks folders such as
+/// `C:\Windows\Temp` whose subfolders a standard user can create, rename and
+/// delete. A walk that checks a folder with `symlink_metadata` and then reads
+/// and deletes inside it by path can be redirected if the folder is swapped
+/// for a junction in between (a classic arbitrary-delete primitive). Truly
+/// handle-relative enumeration and deletion (`NtCreateFile` relative to a
+/// parent handle, `SetFileInformationByHandle`) needs `unsafe` FFI, which
+/// this crate forbids, and `std::fs::remove_dir_all` (which is handle-relative
+/// and hardened since CVE-2022-21658) aborts at the first locked file and
+/// cannot apply per-target filters or count skipped files.
+///
+/// Instead every directory on the walk path, from the target root down to the
+/// folder being emptied, is held open with this handle. It is opened with
+/// `FILE_FLAG_OPEN_REPARSE_POINT` (never following a link), with read access
+/// so the share mode is enforced, and with a share mode that omits
+/// `FILE_SHARE_DELETE`. Renaming or deleting a directory requires opening it
+/// with `DELETE` access, which that share mode refuses, so no pinned folder
+/// can be swapped while it is in use. Path-based operations below a pinned
+/// chain therefore resolve only through verified real directories. A folder
+/// swapped before it is pinned is seen through the handle as a reparse point
+/// and skipped.
+fn pin_directory(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if is_reparse_point_or_symlink(&meta) || !meta.is_dir() {
+        return Err(std::io::Error::other(
+            "directory became a reparse point or stopped being a directory",
+        ));
+    }
+    Ok(file)
+}
+
+/// Whether any existing component of an absolute path, from the volume root
+/// down to the path itself, is a junction, symlink, or other reparse point.
+/// A component that cannot be inspected counts as a link (fail closed).
+fn path_has_reparse_component(path: &Path) -> bool {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return true;
+    }
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => current.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => return true,
+            Component::Normal(segment) => {
+                current.push(segment);
+                match fs::symlink_metadata(&current) {
+                    Ok(meta) if is_reparse_point_or_symlink(&meta) => return true,
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+                    Err(_) => return true,
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+type PinHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook run right after a directory is pinned, before it is listed.
+    static AFTER_PIN: std::cell::RefCell<Option<PinHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn after_pin(_path: &Path) {
+    #[cfg(test)]
+    AFTER_PIN.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(_path);
+        }
+    });
 }
 
 /// Recursively scans a path counting files and bytes without following reparse points or symlinks.
@@ -917,6 +1033,9 @@ pub fn inspect_target(
             let mut total_count = 0;
             let mut total_bytes = 0;
             for p in paths {
+                if path_has_reparse_component(&p) {
+                    continue;
+                }
                 let (c, b) = scan_path(&p, r.file_filter, r.recurse_filter, true, MAX_DEPTH);
                 total_count += c;
                 total_bytes += b;
@@ -942,6 +1061,11 @@ pub fn inspect_target(
 }
 
 /// Recursively removes files and empty directories within a target, handling locked files cleanly.
+///
+/// A resolved root reached through a junction, symlink, or other reparse
+/// point anywhere along its path (for example `%LOCALAPPDATA%\pip` linked to
+/// another drive) is skipped entirely: its contents are not the reviewed
+/// location.
 fn purge_path(
     path: &Path,
     filter: Option<fn(&Path, &str) -> bool>,
@@ -950,6 +1074,9 @@ fn purge_path(
     max_depth: usize,
     cancellation: &crate::platform::cancellation::Cancellation,
 ) -> (usize, u64, usize, usize) {
+    if path_has_reparse_component(path) {
+        return (0, 0, 0, 0);
+    }
     purge_path_under(
         path,
         path,
@@ -1015,6 +1142,16 @@ fn purge_path_under(
         let mut bytes = 0;
         let mut retained = 0;
         let mut denied = 0;
+
+        // Hold this directory so it cannot be swapped for a junction while it
+        // is listed and emptied. See `pin_directory`.
+        let pin = match pin_directory(path) {
+            Ok(pin) => pin,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (0, 0, 0, 0),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return (0, 0, 0, 1),
+            Err(_) => return (0, 0, 1, 0),
+        };
+        after_pin(path);
 
         let entries = match fs::read_dir(path) {
             Ok(e) => e,
@@ -1110,6 +1247,10 @@ fn purge_path_under(
                 }
             }
         }
+
+        // Release the pin so the now-empty directory itself can be removed.
+        // Removing a directory never follows a junction put in its place.
+        drop(pin);
 
         // Never delete the target root directory itself (e.g. %TEMP% or Explorer)
         if !cancellation.requested()
@@ -1219,9 +1360,12 @@ pub fn check_volume_trim_support(drive_letter: char) -> TrimStatus {
         "$ErrorActionPreference = 'SilentlyContinue'; \
          (Get-PhysicalDisk | Where-Object DeviceId -eq (Get-Partition -DriveLetter '{drive_letter}').DiskNumber).MediaType"
     );
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-Command", &script])
-        .output();
+    let output = crate::platform::self_update::system_tool("WindowsPowerShell/v1.0/powershell")
+        .and_then(|tool| {
+            std::process::Command::new(tool)
+                .args(["-NoProfile", "-Command", &script])
+                .output()
+        });
 
     let (media, supported, msg) = match output {
         Ok(out) if out.status.success() => {
@@ -1272,9 +1416,11 @@ pub fn execute_volume_trim(drive_letter: char) -> TrimStatus {
     }
 
     let drive_arg = format!("{drive_letter}:");
-    let output = std::process::Command::new("defrag.exe")
-        .args([&drive_arg, "/L"])
-        .output();
+    let output = crate::platform::self_update::system_tool("defrag").and_then(|tool| {
+        std::process::Command::new(tool)
+            .args([&drive_arg, "/L"])
+            .output()
+    });
 
     match output {
         Ok(out) if out.status.success() => {
@@ -1614,6 +1760,202 @@ mod tests {
         assert!(outside.join("Cache").join("keep.bin").exists());
 
         let _ = fs::remove_dir(&junction_profile);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A fresh, empty test directory under the temp folder.
+    fn fresh_base(tag: &str) -> PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let base = std::env::temp_dir().join(format!("privr-{tag}-{}-{seq}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("create test base");
+        base
+    }
+
+    fn make_junction(link: &Path, target: &Path) {
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                link.to_str().unwrap(),
+                target.to_str().unwrap(),
+            ])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("mklink /J");
+        assert!(status.success(), "mklink /J should succeed in temp dir");
+    }
+
+    fn no_cancel() -> crate::platform::cancellation::Cancellation {
+        crate::platform::cancellation::Cancellation::default()
+    }
+
+    #[test]
+    fn purge_cannot_be_redirected_by_swapping_a_folder_for_a_junction_mid_walk() {
+        let base = fresh_base("swap");
+        let root = base.join("root");
+        let victim = root.join("x");
+        let outside = base.join("outside");
+        fs::create_dir_all(&victim).expect("create victim dir");
+        fs::create_dir_all(&outside).expect("create outside dir");
+        fs::write(victim.join("f.bin"), b"cache").expect("write cache file");
+        fs::write(outside.join("keep.bin"), b"keep").expect("write keep file");
+
+        let rename_results = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let swapped = std::rc::Rc::new(std::cell::Cell::new(false));
+        {
+            let victim = victim.clone();
+            let root = root.clone();
+            let outside = outside.clone();
+            let rename_results = rename_results.clone();
+            let swapped = swapped.clone();
+            AFTER_PIN.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |path: &Path| {
+                    if path != victim {
+                        return;
+                    }
+                    // The attacker moves the folder away and puts a junction
+                    // to a protected location in its place, after the walk
+                    // checked it and before it is listed.
+                    let moved = root.join("x-moved");
+                    let renamed = fs::rename(&victim, &moved);
+                    rename_results.borrow_mut().push(renamed.is_ok());
+                    if renamed.is_ok() {
+                        make_junction(&victim, &outside);
+                        swapped.set(true);
+                    }
+                    // Renaming the pinned parent must fail as well.
+                    let parent_renamed = fs::rename(&root, root.with_file_name("root-moved"));
+                    rename_results.borrow_mut().push(parent_renamed.is_ok());
+                }));
+            });
+        }
+
+        let (removed, _, _, _) = purge_path(&root, None, None, true, 8, &no_cancel());
+        AFTER_PIN.with(|hook| *hook.borrow_mut() = None);
+
+        assert!(
+            outside.join("keep.bin").exists(),
+            "a junction swapped in mid-walk must never lead deletion outside the root"
+        );
+        assert_eq!(
+            *rename_results.borrow(),
+            vec![false, false],
+            "pinned directories on the walk path must not be renamable"
+        );
+        assert!(!swapped.get());
+        assert_eq!(removed, 1);
+        assert!(!victim.join("f.bin").exists());
+
+        if swapped.get() {
+            let _ = fs::remove_dir(&victim);
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn purge_never_follows_a_junction_pre_placed_in_a_nested_folder() {
+        let base = fresh_base("nested-junction");
+        let root = base.join("root");
+        let nested = root.join("a").join("b");
+        let outside = base.join("outside");
+        fs::create_dir_all(&nested).expect("create nested");
+        fs::create_dir_all(outside.join("deep")).expect("create outside");
+        fs::write(nested.join("cache.bin"), b"cache").expect("write cache");
+        fs::write(outside.join("keep.bin"), b"keep").expect("write keep");
+        fs::write(outside.join("deep").join("keep.bin"), b"keep").expect("write keep");
+        make_junction(&nested.join("link"), &outside);
+
+        let (removed, _, _, _) = purge_path(&root, None, None, true, 8, &no_cancel());
+
+        assert_eq!(removed, 1);
+        assert!(outside.join("keep.bin").exists());
+        assert!(outside.join("deep").join("keep.bin").exists());
+
+        let _ = fs::remove_dir(nested.join("link"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn purge_and_scan_skip_a_root_reached_through_a_junction() {
+        let base = fresh_base("root-junction");
+        let outside = base.join("outside");
+        let linked_parent = base.join("pip");
+        fs::create_dir_all(outside.join("cache")).expect("create outside cache");
+        fs::write(outside.join("cache").join("keep.bin"), b"keep").expect("write keep");
+        make_junction(&linked_parent, &outside);
+
+        // The root is a real folder, but an ancestor is a junction.
+        let via_ancestor = linked_parent.join("cache");
+        assert!(path_has_reparse_component(&via_ancestor));
+        let (removed, ..) = purge_path(&via_ancestor, None, None, true, 8, &no_cancel());
+        assert_eq!(removed, 0);
+        // The root itself is the junction.
+        assert!(path_has_reparse_component(&linked_parent));
+        let (removed, ..) = purge_path(&linked_parent, None, None, true, 8, &no_cancel());
+        assert_eq!(removed, 0);
+        assert!(outside.join("cache").join("keep.bin").exists());
+
+        // A plain folder under a link-free temp path is still cleaned.
+        let plain = base.join("plain");
+        fs::create_dir_all(&plain).expect("create plain");
+        fs::write(plain.join("cache.bin"), b"cache").expect("write cache");
+        if !path_has_reparse_component(&plain) {
+            let (removed, ..) = purge_path(&plain, None, None, true, 8, &no_cancel());
+            assert_eq!(removed, 1);
+        }
+        assert!(path_has_reparse_component(Path::new("relative\\path")));
+
+        let _ = fs::remove_dir(&linked_parent);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn purge_still_skips_and_counts_a_locked_file_and_cleans_the_rest() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = fresh_base("locked");
+        let root = base.join("root");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).expect("create sub");
+        let locked_path = sub.join("locked.bin");
+        fs::write(&locked_path, b"locked").expect("write locked");
+        fs::write(sub.join("free.bin"), b"free").expect("write free");
+        fs::write(root.join("top.bin"), b"top").expect("write top");
+        // Hold the file open without delete sharing, as a running app would.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&locked_path)
+            .expect("lock file");
+
+        let (removed, _, retained, denied) = purge_path(&root, None, None, true, 8, &no_cancel());
+        drop(lock);
+
+        assert_eq!(removed, 2);
+        assert_eq!(retained + denied, 1);
+        assert!(locked_path.exists());
+        assert!(sub.exists(), "a folder holding a locked file is kept");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn purge_clears_read_only_through_a_handle_and_removes_the_file() {
+        let base = fresh_base("readonly");
+        let root = base.join("root");
+        fs::create_dir_all(&root).expect("create root");
+        let file = root.join("ro.bin");
+        fs::write(&file, b"ro").expect("write");
+        let mut perms = fs::metadata(&file).expect("meta").permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&file, perms).expect("set readonly");
+
+        let (removed, ..) = purge_path(&root, None, None, true, 8, &no_cancel());
+        assert_eq!(removed, 1);
+        assert!(!file.exists());
+
         let _ = fs::remove_dir_all(&base);
     }
 }

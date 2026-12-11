@@ -522,5 +522,20 @@ The full platform and fault-injection matrix is in [TESTING.md](TESTING.md).
 
 These limitations must remain visible in product documentation and output.
 
+## Known limits (tracked debt)
+
+- The current elevated child is the `privr` binary relaunched through UAC or
+  `sudo`, not the narrow helper described above. It reads the policy file and
+  the transaction journal from locations the invoking user can write. A
+  same-user, medium-integrity process can therefore tamper with those inputs
+  between approval and the elevated run and change what the elevated child
+  applies, rolls back, or cleans within the compiled controls and targets.
+  Journal MACs or a plan digest checked by the elevated child would close this
+  and are not yet implemented.
+- The elevated output file is created exclusively by the child in a fresh,
+  randomly named directory the parent creates, and the child refuses to run
+  if it cannot create it. This prevents planted or redirected output files; it
+  does not authenticate the content the parent reads back.
+
 Release and catalogue mitigations are detailed in
 [SUPPLY_CHAIN.md](SUPPLY_CHAIN.md).

@@ -45,6 +45,26 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
   locked; cleanup now traverses up to depth 64 on every platform.
 - PowerShell progress records no longer leak into elevated output.
 - serde 1.0.229 was yanked upstream; updated to 1.0.230.
+- `--control` matches an exact ID or whole dotted segments only, on `check`,
+  `plan`, `apply`, `simulate`, and `clean`. `clean --control w` no longer
+  selects every Windows target.
+- A failed UAC launch is reported as a failure (clean exits 4), not as a
+  declined prompt.
+- Disk Cleanup handler selections are restored even if the sweep panics.
+- Choosing `[c]` at the `check` prompt keeps check's exit 1 or 3 unless the
+  clean itself fails.
+
+### Security
+- Elevated Windows cleanup can no longer be redirected by swapping a folder
+  for a junction mid-walk: every folder on the walk path is held open so it
+  cannot be renamed, and verified as a real folder through that handle.
+- Cleanup skips any resolved root reached through a junction or symlink on
+  Windows and macOS, not only browser roots.
+- The elevated child refuses before any change if it cannot exclusively
+  create its output file, accepts only a privr-generated file name, and the
+  parent creates that file's folder fresh with a random name.
+- PowerShell, defrag, and the update tools run by absolute System32 path and
+  fail closed when the system copy is missing.
 
 ## 0.1.25 - 2026-12-07
 - Hardened the elevated output handoff, updated vulnerable crates, fixed

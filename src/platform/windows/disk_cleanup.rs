@@ -58,9 +58,12 @@ fn free_bytes(drive_root: &Path) -> Option<u64> {
     let script = format!(
         "$ProgressPreference = 'SilentlyContinue'; [System.IO.DriveInfo]::new('{letter}').AvailableFreeSpace"
     );
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
+    let output = crate::platform::self_update::system_tool("WindowsPowerShell/v1.0/powershell")
+        .and_then(|tool| {
+            std::process::Command::new(tool)
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .output()
+        })
         .ok()?;
     if !output.status.success() {
         return None;
@@ -122,6 +125,29 @@ fn restore_handlers(flags: &str, priors: &[Prior]) {
     }
 }
 
+/// Runs a restore action exactly once when dropped, so registry values privr
+/// changed are put back even if the code between selection and restoration
+/// panics or returns early.
+struct RestoreOnDrop<F: FnOnce()> {
+    restore: Option<F>,
+}
+
+impl<F: FnOnce()> RestoreOnDrop<F> {
+    fn new(restore: F) -> Self {
+        Self {
+            restore: Some(restore),
+        }
+    }
+}
+
+impl<F: FnOnce()> Drop for RestoreOnDrop<F> {
+    fn drop(&mut self) {
+        if let Some(restore) = self.restore.take() {
+            restore();
+        }
+    }
+}
+
 fn cleanmgr_path() -> Option<PathBuf> {
     let path = super::residue::system_root()?
         .join("System32")
@@ -145,10 +171,13 @@ pub fn run(spec: &ResidueSpec) -> ResiduePurgeItem {
         Ok(priors) => priors,
         Err(reason) => return failed(spec, reason),
     };
+    // Restores the owner's values on every exit from here, including a panic
+    // or an early return, not only after cleanmgr returns normally.
+    let restore = RestoreOnDrop::new(|| restore_handlers(&flags, &priors));
     let status = std::process::Command::new(&cleanmgr)
         .arg(format!("/sagerun:{SAGE_SLOT}"))
         .status();
-    restore_handlers(&flags, &priors);
+    drop(restore);
 
     match status {
         Ok(status) if status.success() => {
@@ -205,6 +234,30 @@ mod tests {
         ] {
             assert!(handler_selected(name), "{name}");
         }
+    }
+
+    #[test]
+    fn restore_guard_runs_once_on_normal_exit_early_return_and_panic() {
+        use std::cell::Cell;
+
+        let count = Cell::new(0);
+        drop(RestoreOnDrop::new(|| count.set(count.get() + 1)));
+        assert_eq!(count.get(), 1);
+
+        fn early(count: &Cell<u32>) -> Option<()> {
+            let _restore = RestoreOnDrop::new(|| count.set(count.get() + 1));
+            None?;
+            Some(())
+        }
+        assert_eq!(early(&count), None);
+        assert_eq!(count.get(), 2);
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _restore = RestoreOnDrop::new(|| count.set(count.get() + 1));
+            panic!("cleanmgr wait failed");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(count.get(), 3);
     }
 
     #[test]

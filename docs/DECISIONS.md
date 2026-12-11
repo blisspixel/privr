@@ -615,10 +615,12 @@ section and is included at one profile level.
 
 Three ordered profiles, each a strict superset of the one below:
 
-- `baseline`: the default, and the recommended setting. Not a timid floor.
-- `strict`: meaningful privacy gains with real, disclosed tradeoffs, such as
-  losing cloud clipboard sync or tailored suggestions. Contains controls that
-  default to review.
+- `baseline`: passive collection off, every feature kept. Not a timid floor.
+- `strict`: the default since 2026-12-11 (owner decision). Meaningful privacy
+  gains with real, disclosed tradeoffs, such as losing cloud clipboard sync or
+  tailored suggestions. privr is opinionated toward refusing optional telemetry,
+  so the default is the level that says no to it. Contains controls that
+  default to review, and no-argument `apply` stays within its friction ceiling.
 - `restrictive`: substantial convenience or functionality cost. Always review,
   never enforced without per-control acknowledgement.
 

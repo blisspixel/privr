@@ -2,31 +2,55 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+/// Top-level help, grouped by what a person is trying to do. Clap cannot group
+/// subcommands under headings, so the list is written here and a test keeps it
+/// in step with the visible subcommands.
+pub(crate) const TOP_LEVEL_HELP: &str = "\
+{name} {version}: {about}
+
+{usage-heading} {usage}
+
+Start here:
+  (no command)  Check this machine and suggest the next step
+  clean         Preview and clean caches, temp files, and system leftovers  [purge]
+
+Privacy settings:
+  check         Check settings without changing anything        [status, scan, audit]
+  plan          Show the exact changes apply would make         [diff]
+  apply         Apply, verify, and journal those changes        [fix, harden]
+  rollback      Undo an apply                                   [undo, restore]
+  explain       Explain one setting, the score, or a topic
+  recommend     Suggest changes for a workload
+  simulate      Preview the posture a profile would give
+  list          List every setting this build can check
+  history       Show past applies and cleans                    [log]
+
+privr itself:
+  update        Update privr to the latest version
+  doctor        Diagnose this host and privr's journal storage
+  version       Show build identity
+  mcp           Run the agent server (Model Context Protocol)
+
+Options:
+{options}
+
+Examples:
+  privr                     What does this machine share?
+  privr clean               Clean everything, after one preview and confirmation
+  privr apply               Fix low-friction settings, verified and reversible
+  privr explain <id>        Evidence and sources for one setting
+  privr check --format json Machine-readable report
+
+Run 'privr <command> --help' for details. Default profile: strict.
+";
+
 #[derive(Debug, Parser, Default)]
 #[command(
     name = "privr",
+    bin_name = "privr",
     version,
-    about = "Audit privacy settings, detect drift, apply a reviewed baseline, and roll it back",
-    long_about = "Audit privacy settings, detect drift, apply a reviewed baseline, and roll it back.\n\n\
-                  privr is a local-first privacy posture and residue cleanup tool.\n\
-                  It inspects effective privacy settings, explains scoring and evidence, plans and\n\
-                  safely applies reviewed remediations with rollback journaling, and cleans\n\
-                  disposable application and system caches.",
-    after_help = "WORKFLOWS:\n  \
-                    Audit & Remediate:   privr (or privr check) -> privr plan -> privr apply\n  \
-                    Residue Cleanup:     privr clean --preview -> privr clean\n  \
-                    Diagnostics:         privr doctor | privr explain | privr history\n\n\
-                  COMMON EXAMPLES:\n  \
-                    privr                             Run standard privacy audit\n  \
-                    privr plan                        Show exact planned remediations (alias: privr diff)\n  \
-                    privr apply                       Interactively apply safe remediations (alias: privr fix)\n  \
-                    privr apply -e                    Apply machine-scope settings with elevation\n  \
-                    privr clean                       Interactively review and clean caches (alias: privr purge)\n  \
-                    privr clean -y                    Clean caches immediately without prompt\n  \
-                    privr clean -c ai,browsers        Clean AI agent and web browser caches\n  \
-                    privr rollback                    Undo the most recent applied changes (alias: privr undo)\n  \
-                    privr doctor                      Verify environment and journal health\n\n\
-                  Run 'privr <COMMAND> --help' for details and examples for any subcommand."
+    about = "Clean your machine and switch off the telemetry. Then prove it.",
+    help_template = TOP_LEVEL_HELP
 )]
 pub struct Cli {
     /// Output format for commands that produce reports.
@@ -518,5 +542,41 @@ impl Platform {
             Self::Linux => "linux",
             Self::All => "all",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn grouped_help_lists_every_visible_command_and_its_aliases() {
+        let command = Cli::command();
+        for sub in command.get_subcommands() {
+            if sub.is_hide_set() || sub.get_name() == "help" {
+                continue;
+            }
+            let row = TOP_LEVEL_HELP
+                .lines()
+                .find(|line| {
+                    line.trim_start()
+                        .starts_with(&format!("{} ", sub.get_name()))
+                })
+                .unwrap_or_else(|| panic!("help omits '{}'", sub.get_name()));
+            for alias in sub.get_visible_aliases().chain(sub.get_all_aliases()) {
+                assert!(
+                    row.contains(alias),
+                    "help row for '{}' omits alias '{alias}'",
+                    sub.get_name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn usage_names_the_command_not_the_executable() {
+        let help = Cli::command().render_help().to_string();
+        assert!(help.contains("Usage: privr [OPTIONS] [COMMAND]"), "{help}");
     }
 }

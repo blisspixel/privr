@@ -40,7 +40,9 @@ fn help_exposes_the_canonical_workflow() {
         .arg("--help")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Audit privacy settings"))
+        .stdout(predicate::str::contains("switch off the telemetry"))
+        .stdout(predicate::str::contains("clean"))
+        .stdout(predicate::str::contains("update"))
         .stdout(predicate::str::contains("check"))
         .stdout(predicate::str::contains("plan"))
         .stdout(predicate::str::contains("apply"))
@@ -84,7 +86,7 @@ fn check_emits_a_versioned_json_report() {
         .args(["check", "--format", "json"])
         .assert()
         .stdout(predicate::str::contains("\"schema\": 2"))
-        .stdout(predicate::str::contains("\"profile\": \"baseline\""))
+        .stdout(predicate::str::contains("\"profile\": \"strict\""))
         .stdout(predicate::str::contains("\"summary\""))
         .stdout(predicate::str::contains("\"results\""));
 }
@@ -517,7 +519,7 @@ fn clean_category_filter_scopes_selection() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Claude desktop"))
-        .stdout(predicate::str::contains("Plan: 2 to clean"));
+        .stdout(predicate::str::contains(" in 2 targets ("));
 }
 
 #[test]
@@ -564,8 +566,7 @@ fn purge_polite_retains_thumbnail_cache() {
         .args(["clean", "--preview", "--polite"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("retained"))
-        .stdout(predicate::str::contains("thumbnail"));
+        .stdout(predicate::str::is_match("(?i)kept by --polite:[^.]*thumbnail").unwrap());
 }
 
 #[test]
@@ -582,7 +583,7 @@ fn purge_with_control_filter_scopes_selection() {
         .args(["clean", "--preview", "--control", ctrl_id])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Plan: 1 to clean"));
+        .stdout(predicate::str::contains(" in 1 target ("));
 }
 
 #[test]

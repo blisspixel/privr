@@ -296,9 +296,9 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                 "properties": {
                     "profile": {
                         "type": "string",
-                        "description": "Policy profile to evaluate (baseline, strict, restrictive; default is baseline)",
+                        "description": "Policy profile to evaluate (baseline, strict, restrictive; default is strict)",
                         "enum": ["baseline", "strict", "restrictive"],
-                        "default": "baseline"
+                        "default": "strict"
                     },
                     "all": {
                         "type": "boolean",
@@ -346,9 +346,9 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                 "properties": {
                     "profile": {
                         "type": "string",
-                        "description": "Policy profile to plan (baseline, strict, restrictive; default is baseline)",
+                        "description": "Policy profile to plan (baseline, strict, restrictive; default is strict)",
                         "enum": ["baseline", "strict", "restrictive"],
-                        "default": "baseline"
+                        "default": "strict"
                     },
                     "workload": {
                         "type": "string",
@@ -408,9 +408,9 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                 "properties": {
                     "profile": {
                         "type": "string",
-                        "description": "Policy profile to simulate (baseline, strict, restrictive; default is baseline)",
+                        "description": "Policy profile to simulate (baseline, strict, restrictive; default is strict)",
                         "enum": ["baseline", "strict", "restrictive"],
-                        "default": "baseline"
+                        "default": "strict"
                     },
                     "policy": {
                         "type": "string",
@@ -501,9 +501,9 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                 "properties": {
                     "profile": {
                         "type": "string",
-                        "description": "Policy profile to apply (baseline, strict, restrictive; default is baseline)",
+                        "description": "Policy profile to apply (baseline, strict, restrictive; default is strict)",
                         "enum": ["baseline", "strict", "restrictive"],
-                        "default": "baseline"
+                        "default": "strict"
                     },
                     "workload": {
                         "type": "string",
@@ -647,7 +647,7 @@ fn dispatch_tool(
             let profile_str = arguments
                 .get("profile")
                 .and_then(Value::as_str)
-                .unwrap_or("baseline");
+                .unwrap_or("strict");
             let profile = parse_profile(profile_str)?;
             let controls: Vec<String> = arguments
                 .get("control")
@@ -798,7 +798,7 @@ fn dispatch_tool(
             let profile_str = arguments
                 .get("profile")
                 .and_then(Value::as_str)
-                .unwrap_or("baseline");
+                .unwrap_or("strict");
             let profile = parse_profile(profile_str)?;
 
             let recommended_ids: Option<std::collections::BTreeSet<String>> = workload.map(|w| {
@@ -1047,7 +1047,7 @@ fn dispatch_tool(
                 let profile_str = arguments
                     .get("profile")
                     .and_then(Value::as_str)
-                    .unwrap_or("baseline");
+                    .unwrap_or("strict");
                 parse_profile(profile_str)?
             };
 
@@ -1574,7 +1574,7 @@ fn dispatch_tool(
             let profile_str = arguments
                 .get("profile")
                 .and_then(Value::as_str)
-                .unwrap_or("baseline");
+                .unwrap_or("strict");
             let profile = parse_profile(profile_str)?;
             let control_filter = arguments
                 .get("control")

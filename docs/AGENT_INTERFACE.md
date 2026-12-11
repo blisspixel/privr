@@ -121,7 +121,7 @@ risk and elevation requirements for the selected controls.
 release requirement for a separate terminal-originated approval token. The
 experimental interface still uses the confirmation argument described above.
 The CLI supports interactive section approval and noninteractive `--yes`.
-See the [implementation checkpoints](../ROADMAP.md#implementation-checkpoints-for-the-open-playtest-issues)
+See [issue 88](https://github.com/blisspixel/privr/issues/88) and the [roadmap](../ROADMAP.md#next)
 for the MCP approval work.
 
 ## Token budget

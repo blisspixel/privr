@@ -500,7 +500,7 @@ fn dispatch(
     let err = &mut dual_err;
     let is_default_entry = cli.command.is_none();
     match cli.command.unwrap_or(Command::Check {
-        profile: Some(Profile::Baseline),
+        profile: Some(Profile::default()),
         policy: None,
         workload: None,
         controls: Vec::new(),
@@ -559,7 +559,7 @@ fn dispatch(
             let profile_str = if let Some(pol) = &loaded_policy {
                 Some(pol.extends.as_str())
             } else if profile.is_none() && workload.is_none() {
-                Some(Profile::Baseline.as_str())
+                Some(Profile::default().as_str())
             } else {
                 profile.map(|p| p.as_str())
             };
@@ -1216,10 +1216,7 @@ fn dispatch(
                                 plan_report.requires_elevation_drift
                             );
                         }
-                        let _ = writeln!(
-                            out,
-                            "\nRun privr apply (or privr fix) to apply these changes."
-                        );
+                        let _ = writeln!(out, "\nRun privr apply to apply these changes.");
                     }
                     if plan_report.unautomated_drift > 0
                         && (plan_report.planned_changes > 0 || !plan_report.complete)
@@ -3034,7 +3031,7 @@ Run privr explain without arguments for the posture overview, or privr list to s
                     &all_controls,
                     &context,
                     &host,
-                    profile.unwrap_or(Profile::Baseline),
+                    profile.unwrap_or_default(),
                     &controls,
                     &sections,
                 )
@@ -3249,6 +3246,8 @@ Run privr explain without arguments for the posture overview, or privr list to s
                 }
             }
 
+            let preview_elevated =
+                crate::platform::discover().elevated == crate::model::host::Fact::Known(true);
             // Inspect all targets
             let mut preview_items = Vec::new();
             for (spec, selected, reason) in &target_specs {
@@ -3277,6 +3276,7 @@ Run privr explain without arguments for the posture overview, or privr list to s
                             mode,
                             &preview_items,
                             trim_status.as_ref(),
+                            preview_elevated,
                         );
                         let _ = write!(out, "{}", rendered);
                         if !is_preview_mode {
@@ -3297,6 +3297,7 @@ Run privr explain without arguments for the posture overview, or privr list to s
                     mode,
                     &preview_items,
                     trim_status.as_ref(),
+                    preview_elevated,
                 );
                 let _ = write!(out, "{}", rendered);
 
@@ -3873,7 +3874,7 @@ mod tests {
         let (code, stdout, stderr) = run_for_test(None);
 
         assert!(stderr.is_empty());
-        assert!(flatten(&stdout).contains("Profile baseline"));
+        assert!(flatten(&stdout).contains("Profile strict"));
         // 0 clean, 1 drift, 3 incomplete. Anything else means the report did
         // not decide, which it always must.
         assert!(matches!(code, 0 | 1 | 3), "unexpected exit code {code}");
@@ -4172,7 +4173,7 @@ mod tests {
         assert_eq!(Profile::Baseline.as_str(), "baseline");
         assert_eq!(Profile::Strict.as_str(), "strict");
         assert_eq!(Profile::Restrictive.as_str(), "restrictive");
-        assert_eq!(Profile::default(), Profile::Baseline);
+        assert_eq!(Profile::default(), Profile::Strict);
         assert_eq!(Platform::Auto.as_str(), "auto");
         assert_eq!(Platform::Windows.as_str(), "windows");
         assert_eq!(Platform::Macos.as_str(), "macos");

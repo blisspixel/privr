@@ -18,12 +18,12 @@ one below, which is what makes moving between them coherent and makes
 
 | Profile | Intent |
 |---|---|
-| `baseline` | The default and the recommended setting |
-| `strict` | Meaningful privacy gains with real, disclosed tradeoffs |
+| `baseline` | Passive collection off, every feature kept |
+| `strict` | The default. Meaningful privacy gains with real, disclosed tradeoffs |
 | `restrictive` | Substantial convenience or functionality cost, always review |
 
-`baseline` is deliberately the useful setting rather than the cautious one. The
-line that makes it defensible per control is the distinction between collection
+`strict` is the default because privr is opinionated toward refusing optional
+telemetry. `baseline` is the floor beneath it, and the line that makes it defensible per control is the distinction between collection
 and features:
 
 - **Passive continuous collection is disabled in `baseline`.** Data flows that

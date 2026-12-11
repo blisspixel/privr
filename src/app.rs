@@ -3759,9 +3759,10 @@ mod tests {
                 if format == "json" {
                     let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
                     assert_eq!(value["complete"], false);
-                    assert_eq!(value["summary"]["not_selected"], 7);
-                    assert_eq!(value["summary"]["unknown"], 3);
-                    assert_eq!(value["summary"]["not_applicable"], 7);
+                    // The default profile is strict: only restrictive is unselected.
+                    assert_eq!(value["summary"]["not_selected"], 1);
+                    assert_eq!(value["summary"]["unknown"], 7);
+                    assert_eq!(value["summary"]["not_applicable"], 9);
                 } else {
                     let text = String::from_utf8(out).unwrap();
                     assert!(text.contains("No controls were evaluated"));

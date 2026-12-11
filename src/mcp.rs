@@ -315,11 +315,11 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     },
                     "policy": {
                         "type": "string",
-                        "description": "Optional file path or TOML/JSON string of a custom policy"
+                        "description": "Optional absolute local file path (at most 1 MiB) or TOML/JSON string of a custom policy"
                     },
                     "compare": {
                         "type": "string",
-                        "description": "Optional file path or JSON string of a saved prior report to compare against and detect update regressions"
+                        "description": "Optional absolute local file path (at most 1 MiB) or JSON string of a saved prior report to compare against and detect update regressions"
                     }
                 }
             }
@@ -370,7 +370,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     },
                     "policy": {
                         "type": "string",
-                        "description": "Optional file path or TOML/JSON string of a custom policy"
+                        "description": "Optional absolute local file path (at most 1 MiB) or TOML/JSON string of a custom policy"
                     }
                 }
             }
@@ -414,7 +414,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     },
                     "policy": {
                         "type": "string",
-                        "description": "Optional file path or TOML/JSON string of a custom policy"
+                        "description": "Optional absolute local file path (at most 1 MiB) or TOML/JSON string of a custom policy"
                     },
                     "control": {
                         "type": "string",
@@ -517,7 +517,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     },
                     "policy": {
                         "type": "string",
-                        "description": "Optional file path or TOML/JSON string of a custom policy"
+                        "description": "Optional absolute local file path (at most 1 MiB) or TOML/JSON string of a custom policy"
                     },
                     "accept_risk": {
                         "type": "string",
@@ -659,21 +659,11 @@ fn dispatch_tool(
                 .and_then(Value::as_str)
                 .map(|s| vec![s.to_owned()])
                 .unwrap_or_default();
-            let loaded_policy = if let Some(pol_arg) =
-                arguments.get("policy").and_then(Value::as_str)
-            {
-                let pol = if pol_arg.trim_start().starts_with('{') || pol_arg.contains("schema =") {
-                    pol_arg
-                        .parse::<crate::policy::CustomPolicy>()
-                        .map_err(|e| (-32602, e))?
-                } else {
-                    let path = std::path::Path::new(pol_arg);
-                    crate::policy::CustomPolicy::from_file(path).map_err(|e| (-32602, e))?
-                };
-                Some(pol)
-            } else {
-                None
-            };
+            let loaded_policy = arguments
+                .get("policy")
+                .and_then(Value::as_str)
+                .map(load_mcp_policy)
+                .transpose()?;
             let mut report = if let Some(pol) = &loaded_policy {
                 let host = crate::platform::discover();
                 let context = crate::catalog::Context::live(&host);
@@ -691,26 +681,7 @@ fn dispatch_tool(
                 crate::report::Report::build_filtered(&host, profile.as_str(), &controls, &sections)
             };
             if let Some(compare_val) = arguments.get("compare").and_then(Value::as_str) {
-                let prior_report: crate::report::Report =
-                    if compare_val.trim_start().starts_with('{') {
-                        serde_json::from_str(compare_val).map_err(|e| {
-                            (-32602, format!("Malformed comparison report JSON: {e}"))
-                        })?
-                    } else {
-                        let path = std::path::PathBuf::from(compare_val);
-                        let content = std::fs::read_to_string(&path).map_err(|e| {
-                            (
-                                -32602,
-                                format!("Cannot read comparison report file '{compare_val}': {e}"),
-                            )
-                        })?;
-                        serde_json::from_str(&content).map_err(|e| {
-                            (
-                                -32602,
-                                format!("Malformed comparison report JSON in '{compare_val}': {e}"),
-                            )
-                        })?
-                    };
+                let prior_report = load_mcp_comparison(compare_val)?;
                 let comparison = crate::report::compare_reports(&prior_report, &report);
                 return audit_tool_result(&comparison);
             }
@@ -815,21 +786,11 @@ fn dispatch_tool(
                     .collect()
             });
 
-            let loaded_policy = if let Some(pol_arg) =
-                arguments.get("policy").and_then(Value::as_str)
-            {
-                let pol = if pol_arg.trim_start().starts_with('{') || pol_arg.contains("schema =") {
-                    pol_arg
-                        .parse::<crate::policy::CustomPolicy>()
-                        .map_err(|e| (-32602, e))?
-                } else {
-                    let path = std::path::Path::new(pol_arg);
-                    crate::policy::CustomPolicy::from_file(path).map_err(|e| (-32602, e))?
-                };
-                Some(pol)
-            } else {
-                None
-            };
+            let loaded_policy = arguments
+                .get("policy")
+                .and_then(Value::as_str)
+                .map(load_mcp_policy)
+                .transpose()?;
             let plan_profile = if let Some(pol) = &loaded_policy {
                 pol.extends
             } else {
@@ -997,24 +958,9 @@ fn dispatch_tool(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
 
-            let mut is_inline_policy = false;
-            let loaded_policy =
-                if let Some(pol_arg) = arguments.get("policy").and_then(Value::as_str) {
-                    let is_inline =
-                        pol_arg.trim_start().starts_with('{') || pol_arg.contains("schema =");
-                    let pol = if is_inline {
-                        is_inline_policy = true;
-                        pol_arg
-                            .parse::<crate::policy::CustomPolicy>()
-                            .map_err(|e| (-32602, e))?
-                    } else {
-                        let path = std::path::Path::new(pol_arg);
-                        crate::policy::CustomPolicy::from_file(path).map_err(|e| (-32602, e))?
-                    };
-                    Some(pol)
-                } else {
-                    None
-                };
+            let policy_arg = arguments.get("policy").and_then(Value::as_str);
+            let inline_policy = policy_arg.is_some_and(is_inline_policy);
+            let loaded_policy = policy_arg.map(load_mcp_policy).transpose()?;
 
             let accept_risk: Vec<String> = arguments
                 .get("accept_risk")
@@ -1147,7 +1093,7 @@ fn dispatch_tool(
             });
 
             let requests_elevation = elevate && !is_elevated && requires_elevation;
-            if requests_elevation && is_inline_policy {
+            if requests_elevation && inline_policy {
                 return tool_error(
                     "Elevated apply does not support inline policies; write the custom policy to a file and pass its path as 'policy'."
                         .to_owned(),
@@ -1587,21 +1533,11 @@ fn dispatch_tool(
                 .map(|s| vec![s.to_owned()])
                 .unwrap_or_default();
 
-            let loaded_policy = if let Some(pol_arg) =
-                arguments.get("policy").and_then(Value::as_str)
-            {
-                let pol = if pol_arg.trim_start().starts_with('{') || pol_arg.contains("schema =") {
-                    pol_arg
-                        .parse::<crate::policy::CustomPolicy>()
-                        .map_err(|e| (-32602, e))?
-                } else {
-                    let path = std::path::Path::new(pol_arg);
-                    crate::policy::CustomPolicy::from_file(path).map_err(|e| (-32602, e))?
-                };
-                Some(pol)
-            } else {
-                None
-            };
+            let loaded_policy = arguments
+                .get("policy")
+                .and_then(Value::as_str)
+                .map(load_mcp_policy)
+                .transpose()?;
 
             let host = crate::platform::discover();
             let context = crate::catalog::Context::live(&host);
@@ -1828,6 +1764,124 @@ fn dispatch_tool(
         }
         unknown => Err((-32601, format!("Unknown tool '{unknown}'"))),
     }
+}
+
+/// Whether a `policy` argument is an inline policy rather than a file path.
+fn is_inline_policy(arg: &str) -> bool {
+    arg.trim_start().starts_with('{') || arg.contains("schema =")
+}
+
+/// Load a client-supplied `policy` argument: inline text or a local file.
+///
+/// Inline text belongs to the client, so its parse errors are returned as
+/// they are. A file belongs to this machine: it is read only through
+/// [`mcp_local_file`] and [`crate::policy::read_bounded_text`], and its parse
+/// errors never repeat its content.
+fn load_mcp_policy(arg: &str) -> Result<crate::policy::CustomPolicy, (i64, String)> {
+    if is_inline_policy(arg) {
+        return arg
+            .parse::<crate::policy::CustomPolicy>()
+            .map_err(|e| (-32602, e));
+    }
+    let content = read_mcp_file(arg, "policy file")?;
+    content
+        .parse::<crate::policy::CustomPolicy>()
+        .map_err(|error| {
+            (
+                -32602,
+                redacted_parse_error(
+                    "policy file is not a valid privr policy (TOML or JSON)",
+                    &error,
+                ),
+            )
+        })
+}
+
+/// Load a client-supplied `compare` argument: inline JSON or a local file.
+fn load_mcp_comparison(arg: &str) -> Result<crate::report::Report, (i64, String)> {
+    if arg.trim_start().starts_with('{') {
+        return serde_json::from_str(arg)
+            .map_err(|e| (-32602, format!("Malformed comparison report JSON: {e}")));
+    }
+    let content = read_mcp_file(arg, "comparison report file")?;
+    serde_json::from_str(&content).map_err(|error| {
+        (
+            -32602,
+            format!(
+                "comparison report file is not a valid privr report (JSON) at line {}",
+                error.line()
+            ),
+        )
+    })
+}
+
+fn read_mcp_file(arg: &str, what: &str) -> Result<String, (i64, String)> {
+    let path = mcp_local_file(arg).map_err(|e| (-32602, format!("{what} {e}")))?;
+    crate::policy::read_bounded_text(&path, crate::policy::MAX_INPUT_FILE_BYTES)
+        .map_err(|e| (-32602, format!("{what} {e}")))
+}
+
+/// Keep only the line number of a parse error about a local file.
+///
+/// Parser messages quote keys, values, and fragments of the input. A client
+/// that names an arbitrary local file must not learn its content that way.
+fn redacted_parse_error(summary: &str, error: &str) -> String {
+    let line = error.find("line ").and_then(|start| {
+        let digits: String = error[start + 5..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse::<u64>().ok()
+    });
+    match line {
+        Some(line) => format!("{summary} at line {line}"),
+        None => summary.to_owned(),
+    }
+}
+
+/// Accept a client-supplied file path only when it names a local regular
+/// file.
+///
+/// An MCP client is a program, not the operator. It must not be able to
+/// make privr open a network path (a UNC path sends the user's NTLM
+/// credentials to the named host and breaks offline operation), a device
+/// (`\\.\`, `\\?\`, `/dev/zero`), or a FIFO. The path must be absolute, must
+/// not start with two separators, and on Windows must start with a drive
+/// letter and pass through no symbolic link or junction, since one can point
+/// at a share. Metadata is checked before anything is opened.
+fn mcp_local_file(arg: &str) -> Result<std::path::PathBuf, String> {
+    let bytes = arg.as_bytes();
+    if bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/') {
+        return Err("must be a local path, not a network or device path".to_owned());
+    }
+    let path = std::path::Path::new(arg);
+    if !path.is_absolute() {
+        return Err("must be an absolute path".to_owned());
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        match path.components().next() {
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)) => {}
+            _ => return Err("must be a local path, not a network or device path".to_owned()),
+        }
+        let mut current = std::path::PathBuf::new();
+        for component in path.components() {
+            current.push(component);
+            if matches!(component, Component::Prefix(_) | Component::RootDir) {
+                continue;
+            }
+            let metadata = std::fs::symlink_metadata(&current).map_err(|e| e.to_string())?;
+            if metadata.file_type().is_symlink() {
+                return Err("must not pass through a symbolic link or junction".to_owned());
+            }
+        }
+    }
+    let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !metadata.is_file() {
+        return Err("is not a regular file".to_owned());
+    }
+    Ok(path.to_path_buf())
 }
 
 fn audit_tool_result(report: &impl serde::Serialize) -> Result<Value, (i64, String)> {
@@ -3344,5 +3398,117 @@ expires = "2029-01-01"
             super::handle_tools_call_with_check_context(Some(&auto_req), false, &mut err, None)
                 .expect("resp");
         assert_eq!(resp3["isError"], false);
+    }
+
+    fn scratch_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("privr-mcp-file-test-{}-{name}", std::process::id()));
+        std::fs::write(&path, bytes).expect("write scratch file");
+        path
+    }
+
+    #[test]
+    fn mcp_file_arguments_reject_network_device_and_relative_paths() {
+        for arg in [
+            r"\\attacker\share\policy.toml",
+            "//attacker/share/policy.toml",
+            r"\\?\C:\policy.toml",
+            r"\\.\PhysicalDrive0",
+            r"\/attacker/share/p",
+            "/\\attacker\\share\\p",
+        ] {
+            let error = super::mcp_local_file(arg).expect_err(arg);
+            assert!(error.contains("network or device"), "{arg}: {error}");
+        }
+        for arg in ["policy.toml", r".\policy.toml", "../policy.toml"] {
+            assert!(super::mcp_local_file(arg).is_err(), "{arg}");
+        }
+        #[cfg(windows)]
+        assert!(super::mcp_local_file(r"C:policy.toml").is_err());
+        // A directory is not a regular file.
+        let dir = std::env::temp_dir();
+        let error =
+            super::mcp_local_file(dir.to_str().expect("utf-8 temp dir")).expect_err("directory");
+        assert!(error.contains("regular file"));
+        #[cfg(unix)]
+        for device in ["/dev/zero", "/dev/null"] {
+            let error = super::mcp_local_file(device).expect_err(device);
+            assert!(error.contains("regular file"), "{device}");
+        }
+
+        // Every read-only tool refuses a network path before reading it.
+        let mut err = Vec::new();
+        for tool in ["privr_check", "privr_plan", "privr_simulate"] {
+            let req = json!({
+                "name": tool,
+                "arguments": { "policy": r"\\attacker\share\policy.toml" }
+            });
+            let resp =
+                super::handle_tools_call_with_check_context(Some(&req), false, &mut err, None)
+                    .expect("resp");
+            assert_eq!(resp["isError"], true, "{tool}");
+            let text = resp["content"][0]["text"].as_str().expect("text");
+            assert!(text.contains("network or device"), "{tool}: {text}");
+        }
+        assert!(
+            super::load_mcp_comparison(r"\\attacker\share\report.json")
+                .expect_err("unc compare")
+                .1
+                .contains("network or device")
+        );
+    }
+
+    #[test]
+    fn mcp_file_arguments_are_size_capped_and_errors_do_not_echo_content() {
+        let policy = scratch_file(
+            "secret.toml",
+            b"schema = 1\napi_token = \"hunter2-SECRET-VALUE\"\n",
+        );
+        let path = policy.to_str().expect("utf-8 path").to_owned();
+        let (code, message) = super::load_mcp_policy(&path).expect_err("not a policy");
+        assert_eq!(code, -32602);
+        assert!(message.contains("at line 2"), "{message}");
+        assert!(!message.contains("hunter2"), "{message}");
+        assert!(!message.contains("api_token"), "{message}");
+
+        let json_policy = scratch_file("secret.json", b"{\"schema\": 1, \"hunter2\": [\n");
+        let message = super::load_mcp_policy(json_policy.to_str().expect("utf-8"))
+            .expect_err("bad json")
+            .1;
+        assert!(!message.contains("hunter2"), "{message}");
+
+        let report = scratch_file("secret-report.json", b"{\n\"hunter2-SECRET\": tru\n}\n");
+        let message = super::load_mcp_comparison(report.to_str().expect("utf-8"))
+            .expect_err("bad report")
+            .1;
+        assert!(message.contains("at line"), "{message}");
+        assert!(!message.contains("hunter2"), "{message}");
+
+        let mut big = b"schema = 1\nextends = \"builtin:baseline@0.1\"\n".to_vec();
+        big.resize(
+            usize::try_from(crate::policy::MAX_INPUT_FILE_BYTES).expect("cap fits") + 1,
+            b'#',
+        );
+        let oversized = scratch_file("big.toml", &big);
+        let message = super::load_mcp_policy(oversized.to_str().expect("utf-8"))
+            .expect_err("oversized")
+            .1;
+        assert!(message.contains("larger than"), "{message}");
+
+        let valid = scratch_file(
+            "valid.toml",
+            b"schema = 1\nextends = \"builtin:baseline@0.1\"\n",
+        );
+        assert!(super::load_mcp_policy(valid.to_str().expect("utf-8")).is_ok());
+
+        // Inline text is the client's own, so its errors may quote it.
+        let inline = super::load_mcp_policy("schema = 1\nbogus_inline = \"x\"\n")
+            .expect_err("inline")
+            .1;
+        assert!(inline.contains("bogus_inline"));
+
+        for path in [policy, json_policy, report, oversized, valid] {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }

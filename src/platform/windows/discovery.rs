@@ -82,12 +82,21 @@ fn version() -> Fact<OsVersion> {
 
     match (major, minor, build) {
         (Some(major), Some(minor), Some(build)) => {
-            let revision = read_u32("UBR").unwrap_or(0);
-            let display = read_string("DisplayVersion").map_or_else(
-                || format!("{major}.{minor}.{build}.{revision}"),
-                |name| format!("{name} ({major}.{minor}.{build}.{revision})"),
-            );
-            Fact::Known(OsVersion::new(vec![major, minor, build, revision], display))
+            // An unreadable update revision is left out rather than assumed 0,
+            // so a revision-gated control is undetermined, never applicable.
+            let (components, numeric) = match read_u32("UBR") {
+                Some(revision) => (
+                    vec![major, minor, build, revision],
+                    format!("{major}.{minor}.{build}.{revision}"),
+                ),
+                None => (
+                    vec![major, minor, build],
+                    format!("{major}.{minor}.{build}"),
+                ),
+            };
+            let display = read_string("DisplayVersion")
+                .map_or_else(|| numeric.clone(), |name| format!("{name} ({numeric})"));
+            Fact::Known(OsVersion::new(components, display))
         }
         // A version we cannot read is unknown, never assumed current. A control
         // gated on a version range must not evaluate against a guess.

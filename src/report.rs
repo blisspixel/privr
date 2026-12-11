@@ -11,6 +11,7 @@ use crate::model::applicability::Applies;
 use crate::model::host::{Fact, HostFacts, ManagementAuthority};
 use crate::model::outcome::{ControlResult, Exception, Outcome, Summary};
 use crate::model::posture::{FrictionTier, PostureVector};
+use crate::model::residue::LINKED_ROOT_SKIPPED;
 use crate::ui::{Ui, style};
 
 /// Evidence completeness for the controls selected by a plan.
@@ -359,6 +360,28 @@ impl ManagementSummary {
             ManagementState::Unmanaged => None,
         }
     }
+}
+
+/// Whether a drifting control's remediation was withheld because an
+/// organization manages the host. Plan and apply, in the CLI and over MCP,
+/// count these as `managed_withheld`.
+pub fn withheld_by_management(result: &ControlResult) -> bool {
+    result.remediation_reason == Some(crate::model::outcome::RemediationReason::ManagedExternally)
+}
+
+/// The `management` and `managed_withheld` fields of plan and apply JSON, for
+/// reports assembled as JSON values. They match the CLI report fields.
+pub fn management_fields(
+    host: &HostFacts,
+    withheld: usize,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut fields = serde_json::Map::new();
+    fields.insert(
+        "management".to_owned(),
+        serde_json::to_value(ManagementSummary::from_host(host)).unwrap_or_default(),
+    );
+    fields.insert("managed_withheld".to_owned(), withheld.into());
+    fields
 }
 
 /// The management lines for plan and apply output.
@@ -1235,6 +1258,12 @@ pub fn format_byte_size(bytes: u64) -> String {
     }
 }
 
+/// Whether a selected target had locations skipped because they are reached
+/// through a symlink or junction.
+fn linked_root_skipped(item: &crate::model::residue::ResiduePreviewItem) -> bool {
+    item.selected && item.retained_reason.as_deref() == Some(LINKED_ROOT_SKIPPED)
+}
+
 /// Render the preview table and summary for disposable residue cleanup.
 pub fn render_purge_preview(
     ui: &Ui,
@@ -1275,6 +1304,7 @@ pub fn render_purge_preview(
     // Unselected targets are summarized once as well: polite-mode retentions by
     // name, filtered-out targets by count.
     let mut already_empty: Vec<&str> = Vec::new();
+    let mut linked_only: Vec<&str> = Vec::new();
     let mut kept_polite: Vec<&str> = Vec::new();
     let mut filtered_out = 0usize;
     for ((_, group_title), group_items) in group_map {
@@ -1285,7 +1315,10 @@ pub fn render_purge_preview(
         };
         let mut shown = Vec::new();
         for item in group_items {
-            if is_empty(item) {
+            if is_empty(item) && linked_root_skipped(item) {
+                selected_count += 1;
+                linked_only.push(&item.title);
+            } else if is_empty(item) {
                 selected_count += 1;
                 already_empty.push(&item.title);
             } else if !item.selected {
@@ -1340,6 +1373,11 @@ pub fn render_purge_preview(
             };
             out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(&detail, 6)));
             out.push('\n');
+            if linked_root_skipped(item) {
+                let note = format!("Some locations {LINKED_ROOT_SKIPPED}.");
+                out.push_str(&ui.paint_lines(style::CAVEAT, &ui.wrap(&note, 6)));
+                out.push('\n');
+            }
         }
         out.push('\n');
     }
@@ -1383,6 +1421,14 @@ pub fn render_purge_preview(
         out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(&line, 0)));
         out.push('\n');
     }
+    if !linked_only.is_empty() {
+        let line = format!(
+            "Not cleaned, {LINKED_ROOT_SKIPPED}: {}.",
+            linked_only.join(", ")
+        );
+        out.push_str(&ui.paint_lines(style::CAVEAT, &ui.wrap(&line, 0)));
+        out.push('\n');
+    }
     if !kept_polite.is_empty() {
         let line = format!("Kept by --polite: {}.", kept_polite.join(", "));
         out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(&line, 0)));
@@ -1398,7 +1444,11 @@ pub fn render_purge_preview(
         ));
         out.push('\n');
     }
-    if !already_empty.is_empty() || !kept_polite.is_empty() || filtered_out > 0 {
+    if !already_empty.is_empty()
+        || !linked_only.is_empty()
+        || !kept_polite.is_empty()
+        || filtered_out > 0
+    {
         out.push('\n');
     }
 
@@ -1466,6 +1516,8 @@ pub(crate) fn purge_preview_report(
         files_retained: usize,
         files_denied: usize,
         error: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skipped_reason: Option<&'a str>,
     }
 
     #[derive(Serialize)]
@@ -1495,6 +1547,7 @@ pub(crate) fn purge_preview_report(
             files_retained: 0,
             files_denied: 0,
             error: None,
+            skipped_reason: linked_root_skipped(item).then_some(LINKED_ROOT_SKIPPED),
         })
         .collect();
 
@@ -1536,6 +1589,7 @@ pub fn render_purge_report(
             || item.files_retained > 0
             || item.files_denied > 0
             || item.error.is_some()
+            || item.skipped_reason.is_some()
             || item.category == crate::model::residue::ResidueCategory::SystemMaintenance
         {
             let key = (item.category.group_rank(), item.category.group_title());
@@ -1550,7 +1604,7 @@ pub fn render_purge_report(
             let skipped = item.files_retained > 0 || item.files_denied > 0;
             let tag = if item.error.is_some() {
                 ui.paint(style::outcome_style(Outcome::Error), bullet)
-            } else if skipped {
+            } else if skipped || item.skipped_reason.is_some() {
                 ui.paint(style::CAVEAT, bullet)
             } else {
                 ui.paint(style::outcome_style(Outcome::Pass), bullet)
@@ -1576,6 +1630,15 @@ pub fn render_purge_report(
                 ));
             } else if item.error.is_some() {
                 // The error line above already reports this target.
+            } else if item.files_removed == 0
+                && item.bytes_reclaimed == 0
+                && let Some(reason) = &item.skipped_reason
+            {
+                out.push_str(&format!(
+                    "    {tag} {}: not cleaned, {reason}\n",
+                    item.title
+                ));
+                continue;
             } else if item.files_removed == 0 && item.bytes_reclaimed == 0 {
                 out.push_str(&format!("    {tag} {}: nothing to remove\n", item.title));
             } else if item.files_removed == 0 {
@@ -1594,6 +1657,11 @@ pub fn render_purge_report(
                     item.files_removed,
                     count_label(item.files_removed, "file", "files")
                 ));
+            }
+            if let Some(reason) = &item.skipped_reason {
+                let note = format!("Some locations {reason}.");
+                out.push_str(&ui.paint_lines(style::CAVEAT, &ui.wrap(&note, 6)));
+                out.push('\n');
             }
         }
         out.push('\n');
@@ -3162,6 +3230,33 @@ mod tests {
         assert!(management_notice(&Ui::plain(), &unmanaged, 0).is_empty());
     }
 
+    #[test]
+    fn management_fields_match_the_cli_plan_and_apply_json() {
+        for managed in [
+            Fact::Known(crate::model::host::Management::Managed(vec![
+                ManagementAuthority::Mdm,
+            ])),
+            Fact::Known(crate::model::host::Management::Unmanaged),
+            Fact::Unknown,
+        ] {
+            let host = host_with(managed);
+            let fields = management_fields(&host, 3);
+            assert_eq!(fields.len(), 2);
+            assert_eq!(
+                fields["management"],
+                serde_json::to_value(ManagementSummary::from_host(&host)).unwrap()
+            );
+            assert_eq!(fields["managed_withheld"], 3);
+        }
+        let host = host_with(Fact::Known(crate::model::host::Management::Managed(vec![
+            ManagementAuthority::Mdm,
+        ])));
+        assert_eq!(
+            management_fields(&host, 0)["management"],
+            serde_json::json!({"state": "managed", "evidence": ["mdm"]})
+        );
+    }
+
     fn empty_report() -> Report {
         Report {
             schema: SCHEMA,
@@ -3822,6 +3917,7 @@ mod tests {
                     files_retained: 1,
                     files_denied: 0,
                     error: None,
+                    skipped_reason: None,
                 },
                 ResiduePurgeItem {
                     id: "target.denied".to_owned(),
@@ -3833,6 +3929,7 @@ mod tests {
                     files_retained: 0,
                     files_denied: 2,
                     error: None,
+                    skipped_reason: None,
                 },
             ],
             total_files_affected: 3,
@@ -3855,6 +3952,97 @@ mod tests {
             "Permission-denied target: 512 B reclaimed (1 file removed, skipped 2 access denied)"
         ));
         assert!(rendered.contains("Skipped: 1 locked (in use), 2 access denied."));
+    }
+
+    #[test]
+    fn a_location_skipped_for_a_link_is_shown_in_preview_and_results() {
+        use crate::model::residue::*;
+        let preview = |id: &str, files: usize, reason: Option<&str>| ResiduePreviewItem {
+            id: id.to_owned(),
+            title: format!("Title {id}"),
+            category: ResidueCategory::AppCache,
+            trade_off: String::new(),
+            path_display: String::new(),
+            file_count: files,
+            size_bytes: files as u64 * 10,
+            selected: true,
+            retained_reason: reason.map(str::to_owned),
+            requires_risk_ack: false,
+            requires_elevation: false,
+        };
+        let items = vec![
+            preview("t.linked", 0, Some(LINKED_ROOT_SKIPPED)),
+            preview("t.partly", 2, Some(LINKED_ROOT_SKIPPED)),
+            preview("t.empty", 0, None),
+        ];
+        let text = render_purge_preview(&Ui::plain(), PurgeMode::Aggressive, &items, None, true);
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains(&format!(
+                "Not cleaned, {LINKED_ROOT_SKIPPED}: Title t.linked."
+            )),
+            "{text}"
+        );
+        assert!(flat.contains(&format!("Some locations {LINKED_ROOT_SKIPPED}.")));
+        assert!(flat.contains("Already empty, nothing to remove: Title t.empty."));
+        assert!(!flat.contains("nothing to remove: Title t.linked"));
+
+        let json = serde_json::to_value(purge_preview_report(PurgeMode::Aggressive, &items, None))
+            .unwrap();
+        assert_eq!(json["items"][0]["skipped_reason"], LINKED_ROOT_SKIPPED);
+        assert_eq!(json["items"][1]["skipped_reason"], LINKED_ROOT_SKIPPED);
+        assert!(json["items"][2].get("skipped_reason").is_none());
+
+        let result = |id: &str, removed: usize, reason: Option<&str>| ResiduePurgeItem {
+            id: id.to_owned(),
+            title: format!("Title {id}"),
+            category: ResidueCategory::AppCache,
+            trade_off: String::new(),
+            files_removed: removed,
+            bytes_reclaimed: removed as u64 * 10,
+            files_retained: 0,
+            files_denied: 0,
+            error: None,
+            skipped_reason: reason.map(str::to_owned),
+        };
+        let report = PurgeReport {
+            schema: 1,
+            mode: PurgeMode::Aggressive,
+            items: vec![
+                result("t.linked", 0, Some(LINKED_ROOT_SKIPPED)),
+                result("t.partly", 2, Some(LINKED_ROOT_SKIPPED)),
+            ],
+            total_files_affected: 2,
+            total_bytes_affected: 20,
+            dry_run: false,
+            trim: None,
+            status: None,
+            journal_error: None,
+            transaction_id: None,
+            elevated_transaction_id: None,
+            not_run_requires_elevation: Vec::new(),
+        };
+        let rendered = render_purge_report(&Ui::plain(), &report, None);
+        let flat = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains(&format!(
+                "Title t.linked: not cleaned, {LINKED_ROOT_SKIPPED}"
+            )),
+            "{rendered}"
+        );
+        assert!(flat.contains("Title t.partly: 20 B reclaimed (2 files removed)"));
+        assert!(flat.contains(&format!("Some locations {LINKED_ROOT_SKIPPED}.")));
+        assert!(!flat.contains("Title t.linked: nothing to remove"));
+        // A skip is reported, and an item without one serializes as before.
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["items"][0]["skipped_reason"], LINKED_ROOT_SKIPPED);
+        let plain = result("t.plain", 1, None);
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("skipped_reason")
+                .is_none()
+        );
     }
 
     #[test]

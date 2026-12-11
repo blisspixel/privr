@@ -150,6 +150,23 @@ pub struct ResiduePurgeItem {
     #[serde(default)]
     pub files_denied: usize,
     pub error: Option<String>,
+    /// Why some or all of this target was skipped rather than cleaned, such
+    /// as [`LINKED_ROOT_SKIPPED`]. A skip is not a failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_reason: Option<String>,
+}
+
+/// Reason given, in previews and results, for a target location reached
+/// through a symlink or junction. Cleanup never follows links, so such a
+/// location is not counted or cleaned, and the person is told so instead of
+/// seeing zero files.
+pub const LINKED_ROOT_SKIPPED: &str =
+    "skipped: reached through a symlink or junction; privr does not follow links";
+
+/// The preview reason for a target whose locations were inspected: the
+/// caller's reason, else the link skip when a location was skipped.
+pub fn preview_reason(caller: Option<String>, linked_skipped: bool) -> Option<String> {
+    caller.or_else(|| linked_skipped.then(|| LINKED_ROOT_SKIPPED.to_owned()))
 }
 
 /// Free space TRIM / Deallocate status for a volume.

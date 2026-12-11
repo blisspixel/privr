@@ -507,7 +507,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     },
                     "yes": {
                         "type": "boolean",
-                        "description": "Explicit confirmation to purge residue. Required when dry_run is false, unless the client declares form elicitation and trim is false; then the person confirms in the client instead."
+                        "description": "Explicit confirmation to purge residue. Required when dry_run is false and the client does not declare form elicitation. When it does, the person always confirms in the client, TRIM included, and this flag cannot skip that."
                     },
                     "accept_risk": {
                         "type": "string",
@@ -867,6 +867,7 @@ fn dispatch_tool(
 
             let mut planned = Vec::new();
             let mut unautomated_drift = 0;
+            let mut managed_withheld = 0;
             let mut requires_elevation_drift = 0;
             let mut scope = crate::report::PlanScope::default();
             for c in &all_controls {
@@ -959,6 +960,9 @@ fn dispatch_tool(
                         }));
                     } else {
                         unautomated_drift += 1;
+                        if crate::report::withheld_by_management(&eval) {
+                            managed_withheld += 1;
+                        }
                     }
                 }
             }
@@ -971,7 +975,7 @@ fn dispatch_tool(
                 profile.as_str().to_owned()
             };
 
-            let report = json!({
+            let mut report = json!({
                 "schema": 1,
                 "profile": profile_name,
                 "workload": workload.map(|w| w.as_str()),
@@ -985,6 +989,9 @@ fn dispatch_tool(
                 "requires_elevation_drift": requires_elevation_drift,
                 "changes": planned
             });
+            if let Value::Object(fields) = &mut report {
+                fields.extend(crate::report::management_fields(host, managed_withheld));
+            }
             audit_tool_result(&report)
         }
         "privr_apply" => {
@@ -1229,6 +1236,7 @@ fn dispatch_tool(
             }
 
             let mut unautomated_drift = 0;
+            let mut managed_withheld = 0;
             let mut requires_elevation_drift = 0;
 
             for c in &all_controls {
@@ -1342,6 +1350,9 @@ fn dispatch_tool(
                         }
                     } else {
                         unautomated_drift += 1;
+                        if crate::report::withheld_by_management(&eval) {
+                            managed_withheld += 1;
+                        }
                     }
                 }
             }
@@ -1352,7 +1363,7 @@ fn dispatch_tool(
                 let _ = std::fs::remove_file(root.join(format!("{tx_id}.json")));
             }
 
-            let report = json!({
+            let mut report = json!({
                 "schema": 1,
                 "profile": profile_name,
                 "workload": workload.map(|w| w.as_str()),
@@ -1362,6 +1373,9 @@ fn dispatch_tool(
                 "unautomated_drift": unautomated_drift,
                 "requires_elevation_drift": requires_elevation_drift
             });
+            if let Value::Object(fields) = &mut report {
+                fields.extend(crate::report::management_fields(host, managed_withheld));
+            }
             tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
         }
         "privr_rollback" => {
@@ -3373,13 +3387,12 @@ expires = "2029-01-01"
     }
 
     #[test]
-    fn apply_rollback_history_purge_and_trim_never_elicit() {
+    fn apply_rollback_and_history_purge_never_elicit() {
         let host = clean_confirm::tests::DisposableHost::new("never", &["test.a"]);
         for (name, arguments) in [
             ("privr_apply", json!({})),
             ("privr_rollback", json!({"transaction_id": "tx-fake"})),
             ("privr_history", json!({"purge": true})),
-            ("privr_clean", json!({"dry_run": false, "trim": true})),
         ] {
             let response = modern_call(
                 &host,
@@ -3396,6 +3409,111 @@ expires = "2029-01-01"
         }
         assert_eq!(host.executions.get(), 0);
         assert_eq!(host.files_left(), 2);
+    }
+
+    #[test]
+    fn an_eliciting_client_confirms_a_trim_clean_in_the_form_even_with_yes() {
+        let host = clean_confirm::tests::DisposableHost::new("trim", &["test.a"]);
+        let trim_clean = json!({"dry_run": false, "trim": true, "yes": true});
+        let first = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            trim_clean.clone(),
+            json!({}),
+        );
+        let state = assert_form(&first);
+        let message = first["result"]["inputRequests"]["privr_clean_confirm"]["params"]["message"]
+            .as_str()
+            .unwrap();
+        assert!(message.contains("TRIM is included"), "{message}");
+        assert!(message.contains("unrecoverable"), "{message}");
+        assert_eq!(host.executions.get(), 0);
+        assert_eq!(host.trims.get(), 0);
+        assert_eq!(host.files_left(), 2);
+
+        // A form confirmed without TRIM cannot authorize a clean with TRIM,
+        // and the reverse.
+        let plain = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            json!({"dry_run": false}),
+            json!({}),
+        );
+        let plain_state = assert_form(&plain);
+        assert!(
+            !plain["result"]["inputRequests"]["privr_clean_confirm"]["params"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("TRIM is included")
+        );
+        let swapped = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            trim_clean.clone(),
+            accept(&plain_state, true),
+        );
+        assert_form(&swapped);
+        let dropped = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            json!({"dry_run": false}),
+            accept(&state, true),
+        );
+        assert_form(&dropped);
+        assert_eq!(host.executions.get(), 0);
+        assert_eq!(host.files_left(), 2);
+
+        let confirmed = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            trim_clean,
+            accept(&state, true),
+        );
+        assert_eq!(confirmed["result"]["isError"], false, "{confirmed}");
+        assert_eq!(host.executions.get(), 1);
+        assert_eq!(host.trims.get(), 1);
+        assert_eq!(host.files_left(), 0);
+        let report: Value = serde_json::from_str(tool_text(&confirmed)).unwrap();
+        assert_eq!(report["trim"]["executed"], true);
+    }
+
+    #[test]
+    fn a_client_without_elicitation_keeps_the_yes_gate_for_a_trim_clean() {
+        let host = clean_confirm::tests::DisposableHost::new("trimyes", &["test.a"]);
+        let refused = modern_call(
+            &host,
+            true,
+            json!({}),
+            "privr_clean",
+            json!({"dry_run": false, "trim": true}),
+            json!({}),
+        );
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(tool_text(&refused).contains("'yes': true"));
+        assert_eq!(host.executions.get(), 0);
+
+        let ran = modern_call(
+            &host,
+            true,
+            json!({}),
+            "privr_clean",
+            json!({"dry_run": false, "trim": true, "yes": true}),
+            json!({}),
+        );
+        assert_eq!(ran["result"]["isError"], false, "{ran}");
+        assert!(ran["result"].get("inputRequests").is_none());
+        assert_eq!(host.trims.get(), 1);
+        assert_eq!(host.files_left(), 0);
     }
 
     #[test]
@@ -3643,6 +3761,78 @@ expires = "2029-01-01"
             error_msg.contains("Elevated apply does not support inline policies"),
             "unexpected error message: {error_msg}"
         );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn privr_plan_reports_management_and_withheld_controls_like_the_cli() {
+        use crate::model::evidence::{Evidence, RawValue};
+        use crate::model::host::{
+            Fact, HostFacts, Management, ManagementAuthority, ManagementSource, OsVersion, Platform,
+        };
+        use crate::platform::windows::registry::{Hive, Registry, Target, View, key};
+
+        let target = Target::new(
+            Hive::LocalMachine,
+            r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient",
+            "EnableMulticast",
+            View::Native,
+        );
+        let registry = Registry::Recorded(
+            [(
+                key(&target),
+                Evidence::Present {
+                    source: ManagementSource::Unknown,
+                    value: RawValue::u32(1),
+                },
+            )]
+            .into(),
+        );
+        let plan = |managed: Fact<Management>| {
+            let mut host = HostFacts::unknown(Platform::Windows);
+            host.version = Fact::Known(OsVersion::new(vec![10, 0, 26100], "10.0.26100"));
+            host.elevated = Fact::Known(true);
+            host.managed = managed;
+            let context = crate::catalog::Context {
+                host: &host,
+                registry: &registry,
+            };
+            let req = json!({
+                "name": "privr_plan",
+                "arguments": {"control": "windows.security.llmnr"}
+            });
+            let resp = super::handle_tools_call_with_check_context(
+                Some(&req),
+                false,
+                &mut Vec::new(),
+                Some(&context),
+            )
+            .expect("response");
+            assert_eq!(resp["isError"], false, "{resp}");
+            serde_json::from_str::<Value>(resp["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+
+        // A managed host: the drifting policy-store control is withheld, and
+        // the report says so exactly as `privr plan --format json` does.
+        let managed = plan(Fact::Known(Management::Managed(vec![
+            ManagementAuthority::GroupPolicy,
+        ])));
+        assert_eq!(managed["planned_changes"], 0, "{managed}");
+        assert_eq!(managed["unautomated_drift"], 1);
+        assert_eq!(managed["managed_withheld"], 1);
+        assert_eq!(managed["management"]["state"], "managed");
+        assert_eq!(managed["management"]["evidence"], json!(["group_policy"]));
+
+        // An unmanaged host plans the change and withholds nothing.
+        let unmanaged = plan(Fact::Known(Management::Unmanaged));
+        assert_eq!(unmanaged["planned_changes"], 1, "{unmanaged}");
+        assert_eq!(unmanaged["managed_withheld"], 0);
+        assert_eq!(unmanaged["management"], json!({"state": "unmanaged"}));
+
+        // Unknown management never claims unmanaged.
+        let unknown = plan(Fact::Unknown);
+        assert_eq!(unknown["management"], json!({"state": "unknown"}));
+        assert_eq!(unknown["managed_withheld"], 0);
     }
 
     #[test]

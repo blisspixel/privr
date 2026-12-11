@@ -1138,9 +1138,7 @@ fn dispatch(
                         });
                     } else {
                         unautomated_drift += 1;
-                        if eval.remediation_reason
-                            == Some(crate::model::outcome::RemediationReason::ManagedExternally)
-                        {
+                        if crate::report::withheld_by_management(&eval) {
                             managed_withheld += 1;
                         }
                     }
@@ -2248,9 +2246,7 @@ fn dispatch(
                         }
                     } else {
                         unautomated_drift += 1;
-                        if eval.remediation_reason
-                            == Some(crate::model::outcome::RemediationReason::ManagedExternally)
-                        {
+                        if crate::report::withheld_by_management(&eval) {
                             managed_withheld += 1;
                         }
                     }

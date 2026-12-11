@@ -135,6 +135,7 @@ pub fn purge_residue_target(
             files_retained: 0,
             files_denied: 0,
             error: Some("Platform does not support residue purge".to_owned()),
+            skipped_reason: None,
         }
     }
 }

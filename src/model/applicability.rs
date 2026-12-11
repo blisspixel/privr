@@ -44,6 +44,23 @@ impl Applies {
 }
 
 /// Evaluate a fact against a test, preserving undeterminedness.
+/// A version bound more precise than the version that could be read cannot be
+/// decided when the readable components match it: a missing update revision
+/// must not be treated as revision 0 and let a revision-gated control apply.
+fn version_check(
+    fact: &Fact<OsVersion>,
+    bound: &OsVersion,
+    test: impl FnOnce(&OsVersion) -> bool,
+) -> Applies {
+    if let Fact::Known(actual) = fact {
+        let known = actual.components.len();
+        if known < bound.components.len() && actual.components[..] == bound.components[..known] {
+            return Applies::Undetermined;
+        }
+    }
+    check(fact, test)
+}
+
 fn check<T>(fact: &Fact<T>, test: impl FnOnce(&T) -> bool) -> Applies {
     match fact {
         Fact::Known(value) => {
@@ -111,9 +128,11 @@ impl Predicate {
                 }
             }
             Self::VersionAtLeast(minimum) => {
-                check(&host.version, |actual| actual.at_least(minimum))
+                version_check(&host.version, minimum, |actual| actual.at_least(minimum))
             }
-            Self::VersionBelow(ceiling) => check(&host.version, |actual| !actual.at_least(ceiling)),
+            Self::VersionBelow(ceiling) => {
+                version_check(&host.version, ceiling, |actual| !actual.at_least(ceiling))
+            }
             Self::ArchitectureIn(allowed) => {
                 check(&host.architecture, |actual| allowed.contains(actual))
             }
@@ -314,6 +333,27 @@ mod tests {
 
         let below = Predicate::VersionBelow(OsVersion::new(vec![10, 0, 99999], "10.0.99999"));
         assert_eq!(below.evaluate(&host), Applies::Yes);
+    }
+
+    #[test]
+    fn a_missing_update_revision_never_satisfies_a_revision_bound() {
+        let mut host = windows_host();
+        host.version = Fact::Known(OsVersion::new(vec![10, 0, 22631], "10.0.22631"));
+        let revision_bound = OsVersion::new(vec![10, 0, 22631, 4249], "10.0.22631.4249");
+        assert_eq!(
+            Predicate::VersionBelow(revision_bound.clone()).evaluate(&host),
+            Applies::Undetermined
+        );
+        assert_eq!(
+            Predicate::VersionAtLeast(revision_bound).evaluate(&host),
+            Applies::Undetermined
+        );
+        // A different build still decides without the revision.
+        let other_build = OsVersion::new(vec![10, 0, 26100, 1], "10.0.26100.1");
+        assert_eq!(
+            Predicate::VersionBelow(other_build).evaluate(&host),
+            Applies::Yes
+        );
     }
 
     #[test]

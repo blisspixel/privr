@@ -157,7 +157,11 @@ irreversible deletion, and open-writer limits. Mutation requires an explicit
 acceptance and a true confirmation field. The server trusts the client to
 show the form and return the person's answer for this operation alone.
 Callers without form support retain the existing explicit `yes: true` path.
-Apply, rollback, history purge, and hardware TRIM retain their existing gates.
+For a client that declares form elicitation, a requested hardware TRIM is part
+of the confirmed selection: the form states that TRIM makes deleted data
+unrecoverable, the approval binds the TRIM choice, and `yes: true` never
+skips the form. Apply, rollback, and history purge retain their existing
+gates.
 
 Bind the approval to the exact reviewed selection and candidate set.
 Reject forged, expired, or reused continuation state and require fresh

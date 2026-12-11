@@ -45,45 +45,15 @@ fn is_real_dir_no_symlink(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn has_symlink_ancestor_under(base: &Path, target: &Path) -> bool {
-    let Ok(rel) = target.strip_prefix(base) else {
-        return false;
-    };
-    let mut cur = base.to_path_buf();
-    for comp in rel.components() {
-        cur.push(comp);
-        match fs::symlink_metadata(&cur) {
-            Ok(m) if m.file_type().is_symlink() => return true,
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-            Err(_) => return true,
-        }
-    }
-    false
-}
+use crate::platform::xdg::{has_symlink_ancestor_under, link_free_root};
 
 /// Whether a resolved target root is reached through a symlink.
 ///
-/// Below the home directory every component from home down to the root is
-/// checked; a root elsewhere (such as a relocated `XDG_DATA_HOME`) is checked
-/// from `/`. If `~/Library/Caches/pip` links to another volume, its contents
-/// are not the reviewed location and the root is skipped.
-fn root_has_symlink_component(path: &Path) -> bool {
-    root_has_symlink_component_under(home_dir().as_deref(), path)
-}
-
+/// See [`link_free_root`]. If `~/Library/Caches/pip` links to another volume,
+/// its contents are not the reviewed location and the root is skipped.
+#[cfg(test)]
 fn root_has_symlink_component_under(home: Option<&Path>, path: &Path) -> bool {
-    if !path.is_absolute()
-        || path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return true;
-    }
-    let base = home
-        .filter(|home| path.starts_with(home))
-        .unwrap_or(Path::new("/"));
-    has_symlink_ancestor_under(base, path)
+    link_free_root(home, path).is_none()
 }
 
 fn chromium_profile_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
@@ -752,12 +722,18 @@ pub fn inspect_target(
     retained_reason: Option<String>,
 ) -> ResiduePreviewItem {
     let rule = find_rule(&spec.id);
+    let home = home_dir();
+    let mut linked = false;
     let (path_display, file_count, size_bytes) = match rule {
         Some(r) => {
             let paths = (r.resolve_paths)();
             let mut total_count = 0;
             let mut total_bytes = 0;
-            for p in paths.into_iter().filter(|p| !root_has_symlink_component(p)) {
+            for p in paths {
+                let Some(p) = link_free_root(home.as_deref(), &p) else {
+                    linked = true;
+                    continue;
+                };
                 let (c, b) = scan_path(&p, r.file_filter, r.recurse_filter, true, MAX_DEPTH);
                 total_count += c;
                 total_bytes += b;
@@ -776,7 +752,7 @@ pub fn inspect_target(
         file_count,
         size_bytes,
         selected,
-        retained_reason,
+        retained_reason: crate::model::residue::preview_reason(retained_reason, linked),
         requires_risk_ack: spec.requires_risk_ack,
         requires_elevation: spec.requires_elevation,
     }
@@ -795,8 +771,14 @@ pub fn purge_target(
             let mut total_bytes = 0;
             let mut total_retained = 0;
             let mut total_denied = 0;
+            let mut linked = false;
+            let home = home_dir();
 
-            for p in paths.into_iter().filter(|p| !root_has_symlink_component(p)) {
+            for p in paths {
+                let Some(p) = link_free_root(home.as_deref(), &p) else {
+                    linked = true;
+                    continue;
+                };
                 let (rem, b, ret, den) = purge_path(
                     &p,
                     r.file_filter,
@@ -821,6 +803,8 @@ pub fn purge_target(
                 files_retained: total_retained,
                 files_denied: total_denied,
                 error: None,
+                skipped_reason: linked
+                    .then(|| crate::model::residue::LINKED_ROOT_SKIPPED.to_owned()),
             }
         }
         None => ResiduePurgeItem {
@@ -833,6 +817,7 @@ pub fn purge_target(
             files_retained: 0,
             files_denied: 0,
             error: Some("No adapter rule configured for target".to_owned()),
+            skipped_reason: None,
         },
     }
 }

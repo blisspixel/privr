@@ -18,11 +18,12 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
   machine.
 
 ### Added
-- MCP: a non-preview `privr_clean` without TRIM asks the person to confirm in
-  their own app when a 2026-07-28 request declares form elicitation. The
-  confirmation is bound to the exact target set and filters, expires, works
-  once, and a decline or cancel removes nothing. Other clients, apply,
-  rollback, history purge, and TRIM keep the explicit `yes` gate (#88).
+- MCP: a non-preview `privr_clean` always asks the person to confirm in their
+  own app when a 2026-07-28 request declares form elicitation; `yes: true`
+  cannot skip it. The confirmation is bound to the exact target set, filters,
+  and TRIM choice, states that TRIM makes deleted data unrecoverable, expires,
+  works once, and a decline or cancel removes nothing. Other clients, apply,
+  rollback, and history purge keep the explicit `yes` gate (#88).
 - `privr clean` covers at least everything Windows Disk Cleanup covers: a
   `cleanmgr /sagerun` sweep with every registered handler (Windows Update
   Cleanup, `Windows.old`, temporary setup files, Recycle Bin, old driver
@@ -57,6 +58,12 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
   reached through a symlink in the root or any ancestor under home, in both the
   preview and the purge, as Windows and macOS already do. The walk never
   follows a symlink, not even to test whether a root exists.
+- `clean` skipped a location reached through a symlink or junction silently,
+  so a linked cache looked empty. The preview, the results, and their JSON
+  (`skipped_reason`) now say it was skipped because privr does not follow
+  links. On Linux and macOS, a home reached through a link, such as Fedora
+  Silverblue's `/home` linking to `/var/home`, no longer causes legitimate
+  caches to be skipped; no link below home is ever followed.
 - MCP `privr_plan` and `privr_apply` matched `control` by raw prefix, so `w`
   selected every `windows.` control. They now use the CLI's whole dotted
   segment selector, and `w` selects nothing.
@@ -76,13 +83,21 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
   applies a change, and is not applicable on Home.
 - `windows.ai.copilot-shell` passed on a deprecated policy that Home ignores
   and that does not govern the Copilot app on Windows 11 24H2 and later. It now
-  applies only to Pro and above on the builds Microsoft lists.
+  applies only to Pro and above on the builds Microsoft lists, and only before
+  the Copilot app replaced the legacy experience: Windows 11 22H2 and 23H2
+  builds before 22621.4249 and 22631.4249 (September 2024), and Windows 10
+  builds before 19044.5131 and 19045.5131 (November 2024). A host whose update
+  revision cannot be read is undetermined for such bounds, never assumed to be
+  on revision 0.
 - `windows.security.ncsi-probing` fell through a denied or undetermined policy
   read to the service setting and could pass. Any read other than present or
   absent is now unknown. The same rule now covers the other Windows probes.
 - On a managed device, or a device whose management is unknown, `plan` offered
   and `apply` wrote values in policy stores that Group Policy or MDM may own.
   Those writes are now refused.
+- MCP `privr_plan` and `privr_apply` JSON omitted the `management` object and
+  `managed_withheld` count that the CLI reports. They now carry the same
+  fields, computed the same way.
 - The edition-gated diagnostic level note, and other diagnostic level text,
   contained runs of spaces from a broken line continuation.
 - `privr clean` no longer stops at the first locked or access-denied file.

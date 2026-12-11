@@ -1382,9 +1382,14 @@ fn applicability_for_control(id: &str) -> Applicability {
             ],
         )]),
         // TurnOffWindowsCopilot is deprecated, Pro and above only, and does not
-        // govern the Copilot app that replaced the Copilot pane in Windows 11
-        // version 24H2. It is listed for 21H2 and 22H2 of Windows 10 from the
-        // November 2023 update, and for Windows 11 22H2 and 23H2.
+        // govern the Copilot app. It is listed for 21H2 and 22H2 of Windows 10
+        // from the November 2023 update, and for Windows 11 22H2 and 23H2. The
+        // Copilot app replaced the legacy Copilot in Windows experience on
+        // Windows 11 from the September 2024 optional update (22621.4249 and
+        // 22631.4249, and every 24H2 build) and on Windows 10 from the
+        // November 2024 update (19044.5131 and 19045.5131). From those builds
+        // a set policy says nothing about the app, so the control applies
+        // only before them.
         "windows.ai.copilot-shell" => Applicability::new(vec![
             Variant::new(
                 "windows-10-21h2",
@@ -1392,7 +1397,7 @@ fn applicability_for_control(id: &str) -> Applicability {
                     windows.clone(),
                     pro_or_higher(),
                     Predicate::VersionAtLeast(version(&[10, 0, 19044, 3758], "10.0.19044.3758")),
-                    Predicate::VersionBelow(version(&[10, 0, 19045], "10.0.19045")),
+                    Predicate::VersionBelow(version(&[10, 0, 19044, 5131], "10.0.19044.5131")),
                 ],
             ),
             Variant::new(
@@ -1401,16 +1406,25 @@ fn applicability_for_control(id: &str) -> Applicability {
                     windows.clone(),
                     pro_or_higher(),
                     Predicate::VersionAtLeast(version(&[10, 0, 19045, 3758], "10.0.19045.3758")),
-                    Predicate::VersionBelow(version(&[10, 0, 19046], "10.0.19046")),
+                    Predicate::VersionBelow(version(&[10, 0, 19045, 5131], "10.0.19045.5131")),
                 ],
             ),
             Variant::new(
-                "windows-11-22h2-23h2",
+                "windows-11-22h2",
+                vec![
+                    windows.clone(),
+                    pro_or_higher(),
+                    Predicate::VersionAtLeast(version(&[10, 0, 22621, 2361], "10.0.22621.2361")),
+                    Predicate::VersionBelow(version(&[10, 0, 22621, 4249], "10.0.22621.4249")),
+                ],
+            ),
+            Variant::new(
+                "windows-11-23h2",
                 vec![
                     windows,
                     pro_or_higher(),
-                    Predicate::VersionAtLeast(version(&[10, 0, 22621, 2361], "10.0.22621.2361")),
-                    Predicate::VersionBelow(version(&[10, 0, 26100], "10.0.26100")),
+                    Predicate::VersionAtLeast(version(&[10, 0, 22631], "10.0.22631")),
+                    Predicate::VersionBelow(version(&[10, 0, 22631, 4249], "10.0.22631.4249")),
                 ],
             ),
         ]),
@@ -1488,6 +1502,12 @@ fn toggle_control_with_desired(
 
 const COPILOT_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowscopilot";
+const COPILOT_APP_DOCS: &str =
+    "https://learn.microsoft.com/windows/client-management/manage-windows-copilot";
+const WINDOWS_11_RELEASES: &str =
+    "https://learn.microsoft.com/windows/release-health/windows11-release-information";
+const WINDOWS_10_RELEASES: &str =
+    "https://learn.microsoft.com/windows/release-health/release-information";
 const WINDOWS_AI_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai";
 const DELIVERY_OPTIMIZATION_DOCS: &str =
@@ -1967,6 +1987,27 @@ pub fn controls() -> Vec<Control> {
                             Enterprise, Education, and IoT Enterprise, lists Windows 10 21H2 \
                             and 22H2 and Windows 11 22H2 and 23H2, and is not for the new \
                             Copilot experience.",
+                    reviewed: "2026-12-11",
+                },
+                Source {
+                    url: COPILOT_APP_DOCS,
+                    claim: "States that the Copilot app replaced the legacy Copilot in Windows \
+                            experience from the September 2024 optional update and the \
+                            October 2024 security update on Windows 11, and in November 2024 \
+                            on Windows 10, and that AppLocker, not TurnOffWindowsCopilot, \
+                            controls the app.",
+                    reviewed: "2026-12-11",
+                },
+                Source {
+                    url: WINDOWS_11_RELEASES,
+                    claim: "Lists builds 22621.4249 and 22631.4249 for the September 2024 \
+                            optional update.",
+                    reviewed: "2026-12-11",
+                },
+                Source {
+                    url: WINDOWS_10_RELEASES,
+                    claim: "Lists builds 19044.5131 and 19045.5131 for the November 2024 \
+                            security update.",
                     reviewed: "2026-12-11",
                 },
             ],
@@ -3544,7 +3585,7 @@ mod tests {
 
         // Home does not act on the policy at all.
         let mut home = windows_host();
-        home.version = Fact::Known(OsVersion::new(vec![10, 0, 22631, 4460], "23H2"));
+        home.version = Fact::Known(OsVersion::new(vec![10, 0, 22631, 4169], "23H2"));
         home.edition = Fact::Known("Core".to_owned());
         let result = run("windows.ai.copilot-shell", &home, disabled_by_policy());
         assert_eq!(result.outcome, Outcome::NotApplicable);
@@ -3557,20 +3598,40 @@ mod tests {
 
         // An unknown edition is never assumed to honour it.
         let mut unknown = windows_host();
-        unknown.version = Fact::Known(OsVersion::new(vec![10, 0, 22631, 4460], "23H2"));
+        unknown.version = Fact::Known(OsVersion::new(vec![10, 0, 22631, 4169], "23H2"));
         unknown.edition = Fact::Unknown;
         let result = run("windows.ai.copilot-shell", &unknown, disabled_by_policy());
         assert_ne!(result.outcome, Outcome::Pass);
 
+        // Builds that received the Copilot app, which the policy does not
+        // govern, never pass on it.
+        for build in [
+            vec![10, 0, 22621, 4249],
+            vec![10, 0, 22631, 4249],
+            vec![10, 0, 22631, 4460],
+            vec![10, 0, 22631, 7711],
+            vec![10, 0, 19044, 5131],
+            vec![10, 0, 19045, 5131],
+            vec![10, 0, 19045, 6456],
+        ] {
+            let mut host = windows_host();
+            host.version = Fact::Known(OsVersion::new(build.clone(), "with app"));
+            let result = run("windows.ai.copilot-shell", &host, disabled_by_policy());
+            assert_eq!(result.outcome, Outcome::NotApplicable, "{build:?}");
+        }
+
         // Where it is honoured, it can pass.
-        let mut pro = windows_host();
-        pro.version = Fact::Known(OsVersion::new(vec![10, 0, 22631, 4460], "23H2"));
-        let result = run("windows.ai.copilot-shell", &pro, disabled_by_policy());
-        assert_eq!(result.outcome, Outcome::Pass);
-        let mut win10 = windows_host();
-        win10.version = Fact::Known(OsVersion::new(vec![10, 0, 19045, 5000], "22H2"));
-        let result = run("windows.ai.copilot-shell", &win10, disabled_by_policy());
-        assert_eq!(result.outcome, Outcome::Pass);
+        for build in [
+            vec![10, 0, 22621, 4169],
+            vec![10, 0, 22631, 4169],
+            vec![10, 0, 19045, 5073],
+            vec![10, 0, 19044, 5011],
+        ] {
+            let mut host = windows_host();
+            host.version = Fact::Known(OsVersion::new(build.clone(), "before app"));
+            let result = run("windows.ai.copilot-shell", &host, disabled_by_policy());
+            assert_eq!(result.outcome, Outcome::Pass, "{build:?}");
+        }
     }
 
     fn edge_installed(version: &str) -> (Target, Evidence) {

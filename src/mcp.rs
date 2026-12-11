@@ -867,6 +867,7 @@ fn dispatch_tool(
 
             let mut planned = Vec::new();
             let mut unautomated_drift = 0;
+            let mut managed_withheld = 0;
             let mut requires_elevation_drift = 0;
             let mut scope = crate::report::PlanScope::default();
             for c in &all_controls {
@@ -959,6 +960,9 @@ fn dispatch_tool(
                         }));
                     } else {
                         unautomated_drift += 1;
+                        if crate::report::withheld_by_management(&eval) {
+                            managed_withheld += 1;
+                        }
                     }
                 }
             }
@@ -971,7 +975,7 @@ fn dispatch_tool(
                 profile.as_str().to_owned()
             };
 
-            let report = json!({
+            let mut report = json!({
                 "schema": 1,
                 "profile": profile_name,
                 "workload": workload.map(|w| w.as_str()),
@@ -985,6 +989,9 @@ fn dispatch_tool(
                 "requires_elevation_drift": requires_elevation_drift,
                 "changes": planned
             });
+            if let Value::Object(fields) = &mut report {
+                fields.extend(crate::report::management_fields(host, managed_withheld));
+            }
             audit_tool_result(&report)
         }
         "privr_apply" => {
@@ -1229,6 +1236,7 @@ fn dispatch_tool(
             }
 
             let mut unautomated_drift = 0;
+            let mut managed_withheld = 0;
             let mut requires_elevation_drift = 0;
 
             for c in &all_controls {
@@ -1342,6 +1350,9 @@ fn dispatch_tool(
                         }
                     } else {
                         unautomated_drift += 1;
+                        if crate::report::withheld_by_management(&eval) {
+                            managed_withheld += 1;
+                        }
                     }
                 }
             }
@@ -1352,7 +1363,7 @@ fn dispatch_tool(
                 let _ = std::fs::remove_file(root.join(format!("{tx_id}.json")));
             }
 
-            let report = json!({
+            let mut report = json!({
                 "schema": 1,
                 "profile": profile_name,
                 "workload": workload.map(|w| w.as_str()),
@@ -1362,6 +1373,9 @@ fn dispatch_tool(
                 "unautomated_drift": unautomated_drift,
                 "requires_elevation_drift": requires_elevation_drift
             });
+            if let Value::Object(fields) = &mut report {
+                fields.extend(crate::report::management_fields(host, managed_withheld));
+            }
             tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
         }
         "privr_rollback" => {
@@ -3747,6 +3761,78 @@ expires = "2029-01-01"
             error_msg.contains("Elevated apply does not support inline policies"),
             "unexpected error message: {error_msg}"
         );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn privr_plan_reports_management_and_withheld_controls_like_the_cli() {
+        use crate::model::evidence::{Evidence, RawValue};
+        use crate::model::host::{
+            Fact, HostFacts, Management, ManagementAuthority, ManagementSource, OsVersion, Platform,
+        };
+        use crate::platform::windows::registry::{Hive, Registry, Target, View, key};
+
+        let target = Target::new(
+            Hive::LocalMachine,
+            r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient",
+            "EnableMulticast",
+            View::Native,
+        );
+        let registry = Registry::Recorded(
+            [(
+                key(&target),
+                Evidence::Present {
+                    source: ManagementSource::Unknown,
+                    value: RawValue::u32(1),
+                },
+            )]
+            .into(),
+        );
+        let plan = |managed: Fact<Management>| {
+            let mut host = HostFacts::unknown(Platform::Windows);
+            host.version = Fact::Known(OsVersion::new(vec![10, 0, 26100], "10.0.26100"));
+            host.elevated = Fact::Known(true);
+            host.managed = managed;
+            let context = crate::catalog::Context {
+                host: &host,
+                registry: &registry,
+            };
+            let req = json!({
+                "name": "privr_plan",
+                "arguments": {"control": "windows.security.llmnr"}
+            });
+            let resp = super::handle_tools_call_with_check_context(
+                Some(&req),
+                false,
+                &mut Vec::new(),
+                Some(&context),
+            )
+            .expect("response");
+            assert_eq!(resp["isError"], false, "{resp}");
+            serde_json::from_str::<Value>(resp["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+
+        // A managed host: the drifting policy-store control is withheld, and
+        // the report says so exactly as `privr plan --format json` does.
+        let managed = plan(Fact::Known(Management::Managed(vec![
+            ManagementAuthority::GroupPolicy,
+        ])));
+        assert_eq!(managed["planned_changes"], 0, "{managed}");
+        assert_eq!(managed["unautomated_drift"], 1);
+        assert_eq!(managed["managed_withheld"], 1);
+        assert_eq!(managed["management"]["state"], "managed");
+        assert_eq!(managed["management"]["evidence"], json!(["group_policy"]));
+
+        // An unmanaged host plans the change and withholds nothing.
+        let unmanaged = plan(Fact::Known(Management::Unmanaged));
+        assert_eq!(unmanaged["planned_changes"], 1, "{unmanaged}");
+        assert_eq!(unmanaged["managed_withheld"], 0);
+        assert_eq!(unmanaged["management"], json!({"state": "unmanaged"}));
+
+        // Unknown management never claims unmanaged.
+        let unknown = plan(Fact::Unknown);
+        assert_eq!(unknown["management"], json!({"state": "unknown"}));
+        assert_eq!(unknown["managed_withheld"], 0);
     }
 
     #[test]

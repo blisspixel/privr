@@ -361,6 +361,28 @@ impl ManagementSummary {
     }
 }
 
+/// Whether a drifting control's remediation was withheld because an
+/// organization manages the host. Plan and apply, in the CLI and over MCP,
+/// count these as `managed_withheld`.
+pub fn withheld_by_management(result: &ControlResult) -> bool {
+    result.remediation_reason == Some(crate::model::outcome::RemediationReason::ManagedExternally)
+}
+
+/// The `management` and `managed_withheld` fields of plan and apply JSON, for
+/// reports assembled as JSON values. They match the CLI report fields.
+pub fn management_fields(
+    host: &HostFacts,
+    withheld: usize,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut fields = serde_json::Map::new();
+    fields.insert(
+        "management".to_owned(),
+        serde_json::to_value(ManagementSummary::from_host(host)).unwrap_or_default(),
+    );
+    fields.insert("managed_withheld".to_owned(), withheld.into());
+    fields
+}
+
 /// The management lines for plan and apply output.
 ///
 /// `withheld` counts drifting controls whose remediation was refused because
@@ -3160,6 +3182,33 @@ mod tests {
             crate::model::host::Management::Unmanaged,
         )));
         assert!(management_notice(&Ui::plain(), &unmanaged, 0).is_empty());
+    }
+
+    #[test]
+    fn management_fields_match_the_cli_plan_and_apply_json() {
+        for managed in [
+            Fact::Known(crate::model::host::Management::Managed(vec![
+                ManagementAuthority::Mdm,
+            ])),
+            Fact::Known(crate::model::host::Management::Unmanaged),
+            Fact::Unknown,
+        ] {
+            let host = host_with(managed);
+            let fields = management_fields(&host, 3);
+            assert_eq!(fields.len(), 2);
+            assert_eq!(
+                fields["management"],
+                serde_json::to_value(ManagementSummary::from_host(&host)).unwrap()
+            );
+            assert_eq!(fields["managed_withheld"], 3);
+        }
+        let host = host_with(Fact::Known(crate::model::host::Management::Managed(vec![
+            ManagementAuthority::Mdm,
+        ])));
+        assert_eq!(
+            management_fields(&host, 0)["management"],
+            serde_json::json!({"state": "managed", "evidence": ["mdm"]})
+        );
     }
 
     fn empty_report() -> Report {

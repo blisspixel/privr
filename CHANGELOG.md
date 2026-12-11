@@ -84,6 +84,9 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 - On a managed device, or a device whose management is unknown, `plan` offered
   and `apply` wrote values in policy stores that Group Policy or MDM may own.
   Those writes are now refused.
+- MCP `privr_plan` and `privr_apply` JSON omitted the `management` object and
+  `managed_withheld` count that the CLI reports. They now carry the same
+  fields, computed the same way.
 - The edition-gated diagnostic level note, and other diagnostic level text,
   contained runs of spaces from a broken line continuation.
 - `privr clean` no longer stops at the first locked or access-denied file.

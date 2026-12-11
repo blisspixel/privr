@@ -999,7 +999,7 @@ impl Report {
             ));
         } else if self.summary.drift > 0 {
             out.push('\n');
-            let next = "Next: 'privr plan' previews the fixes, 'privr apply' applies them (undo with 'privr undo'), and 'privr clean' removes residue.";
+            let next = "Next: 'privr apply' shows the fixes and applies the ones you approve, with one admin prompt for those that need it (undo with 'privr undo'). 'privr clean' removes residue.";
             out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(next, 0)));
             out.push('\n');
         } else if self.complete {

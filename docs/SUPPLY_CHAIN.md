@@ -140,10 +140,25 @@ artifact attestation for every archive; a final job with only `contents`
 write verifies the checksums again and uploads to the release. Actions are
 pinned to full commit identifiers and checkouts do not persist credentials.
 
+The publish job never replaces a published asset: there is no `--clobber`.
+A manual run for an existing tag uploads only when the release holds none of
+the files it built, and fails naming any that already exist. Builds are not
+bit-for-bit reproducible, so a rebuilt archive would not match a published
+`SHA256SUMS` or attestation. If an upload stops partway, the owner deletes the
+partial assets by hand and reruns.
+
+The publish job runs in the `release` GitHub environment. The owner should
+configure required reviewers on that environment (repository Settings,
+Environments, `release`, Required reviewers) and restrict it to `v*` tags, so
+no upload happens without a second approval. The workflow cannot enforce this
+itself: an environment without protection rules is created on first use and
+does not wait.
+
 Done from the list above: x64 and ARM64 builds in a dedicated workflow,
 SHA-256 checksums, and provenance attestations. Still open: Authenticode
-signing, macOS Developer ID signing and notarization, an SBOM, two-person
-release approval (a protected environment), and clean-VM verification before
+signing, macOS Developer ID signing and notarization, an SBOM, required
+reviewers on the `release` environment (the job already targets it; the
+repository setting is the owner's), and clean-VM verification before
 publication. Until those land, a release is integrity-checked and attested but
 not code-signed, and [INSTALL.md](INSTALL.md) says so.
 
@@ -183,7 +198,10 @@ matches its single `SHA256SUMS` entry and the extracted binary reports the
 expected version. HTTP and extraction use the operating system's `curl` and
 `tar` with fixed arguments, so no networking, TLS, or archive crate is linked;
 the dependency denylist and the offline guarantee for every other command are
-unchanged. The one added crate is `sha2` for the digest.
+unchanged. The one added crate is `sha2` for the digest. The archive is hashed
+in a scratch directory private to the user, through a handle that on Windows
+denies every other writer until extraction ends, and hashed again immediately
+before `tar` reads it, so the verified bytes are the extracted bytes.
 
 What this protects against, honestly stated: corruption and tampering in
 transit or at the download host. It does not protect against an attacker who
@@ -192,6 +210,14 @@ can publish release assets, since that attacker can replace the archive and
 verifies it; `privr update` does not link a Sigstore verifier, and the
 installers verify it only when `gh` is available. Code signing remains the
 planned answer. Catalogue and binary updates remain separate trust events.
+
+**Tracked debt: release signature on `SHA256SUMS`.** `privr update` should
+verify a detached signature over `SHA256SUMS` against a public key embedded in
+the binary before trusting any checksum, so that an attacker who can publish
+release assets but does not hold the offline signing key cannot ship an
+update. This needs key generation, offline custody, rotation, and revocation
+decided first, and is not implemented yet. Until then the limit stated above
+stands. It is listed under Next in [ROADMAP.md](../ROADMAP.md).
 
 Published versions are never silently replaced. A compromised signing key or
 release workflow requires a documented revocation and recovery procedure before

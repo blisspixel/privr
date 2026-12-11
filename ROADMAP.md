@@ -64,6 +64,9 @@ Ordered by what makes privr most useful to a person on their own machine.
 1. **Install and update in one command.** Binaries, installers, and release
    `update` are in place; next are WinGet, Homebrew, and Scoop entries, and
    Windows code signing and macOS notarization as soon as certificates exist.
+   Tracked debt: `privr update` should verify a release signature over
+   `SHA256SUMS` with an embedded public key, once key custody and rotation are
+   decided ([SUPPLY_CHAIN.md](docs/SUPPLY_CHAIN.md#update-ownership)).
 2. **A CLI that is easy and powerful.** One obvious entry point (`privr` shows
    your state and the next step), help grouped by workflow, consistent meters
    and wording, shell completions, and JSON for everything are in place; next

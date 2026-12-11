@@ -2,8 +2,10 @@ name: Release
 
 # Builds release archives for a version tag, publishes SHA256SUMS and GitHub
 # artifact attestations, and uploads everything to the GitHub release for the
-# tag. A manual run rebuilds an existing tag; it replaces that release's
-# assets and attests the new ones.
+# tag. Published assets are never replaced: a manual run for an existing tag
+# may only upload to a release that holds none of the files it built, and
+# fails otherwise. The publish job runs in the `release` environment, so
+# required reviewers configured there gate every upload.
 
 on:
   push:
@@ -208,6 +210,9 @@ jobs:
     name: Publish release
     needs: [verify, attest]
     runs-on: ubuntu-26.04
+    # Configure required reviewers on this environment in the repository
+    # settings; the job waits for approval before it can write a release.
+    environment: release
     permissions:
       contents: write
     steps:
@@ -230,7 +235,24 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
+            # Never replace a published asset. Builds are not bit-for-bit
+            # reproducible, so a rebuilt archive would not match a
+            # published SHA256SUMS or attestation. Fill in a release only
+            # when it holds none of these files; anything else needs the
+            # owner to delete the partial assets first.
+            existing="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            clash=0
+            for file in dist/*; do
+              name="${file##*/}"
+              if printf '%s\n' "$existing" | grep -Fxq -- "$name"; then
+                echo "::error::Release $TAG already has $name; published assets are never replaced"
+                clash=1
+              fi
+            done
+            if [ "$clash" -ne 0 ]; then
+              exit 1
+            fi
+            gh release upload "$TAG" dist/*
             exit 0
           fi
           : > "$RUNNER_TEMP/notes.md"

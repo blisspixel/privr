@@ -163,7 +163,9 @@ Current check contract: control and section selectors define the scope before
 observation and aggregation, using the same compiled report builder as CLI
 `check`. Explicit control selection requests evaluation regardless of the
 profile; a section selector alone preserves the profile. Control selectors
-match an exact ID or case-sensitive prefix. Section selectors match an exact
+match an exact ID or a case-sensitive prefix of whole dotted segments in every
+tool, so `windows.browser` selects `windows.browser.edge` and `w` selects
+nothing. Section selectors match an exact
 name or prefix without ASCII case sensitivity. The two kinds combine with AND;
 repeated CLI selectors within one kind combine with OR.
 

@@ -53,6 +53,9 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
   reports carry a `management` object with no identifiers.
 
 ### Fixed
+- MCP `privr_plan` and `privr_apply` matched `control` by raw prefix, so `w`
+  selected every `windows.` control. They now use the CLI's whole dotted
+  segment selector, and `w` selects nothing.
 - `windows.browser.edge.telemetry` read and wrote `MetricsReportingEnabled`,
   which Edge ignores after version 88, so it could pass on an inert value. It
   now reads `DiagnosticData` (machine policy first), never passes when no

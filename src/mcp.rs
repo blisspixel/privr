@@ -870,10 +870,7 @@ fn dispatch_tool(
             let mut requires_elevation_drift = 0;
             let mut scope = crate::report::PlanScope::default();
             for c in &all_controls {
-                if let Some(f) = filter
-                    && c.spec.id != f
-                    && !c.spec.id.starts_with(f)
-                {
+                if !control_selected(&c.spec.id, filter) {
                     continue;
                 }
                 if let Some(s) = section_filter
@@ -1089,10 +1086,7 @@ fn dispatch_tool(
             });
 
             let requires_elevation = all_controls.iter().any(|c| {
-                if let Some(f) = filter
-                    && c.spec.id != f
-                    && !c.spec.id.starts_with(f)
-                {
+                if !control_selected(&c.spec.id, filter) {
                     return false;
                 }
                 if let Some(s) = section_filter
@@ -1238,10 +1232,7 @@ fn dispatch_tool(
             let mut requires_elevation_drift = 0;
 
             for c in &all_controls {
-                if let Some(f) = filter
-                    && c.spec.id != f
-                    && !c.spec.id.starts_with(f)
-                {
+                if !control_selected(&c.spec.id, filter) {
                     continue;
                 }
                 if let Some(s) = section_filter
@@ -1689,6 +1680,13 @@ fn dispatch_tool(
         }
         unknown => Err((-32601, format!("Unknown tool '{unknown}'"))),
     }
+}
+
+/// Whether a control ID is in scope for an optional `control` argument. The
+/// selector matches an exact ID or whole dotted segments, as the CLI does, so
+/// `w` selects nothing and `windows` selects every `windows.` control.
+fn control_selected(id: &str, filter: Option<&str>) -> bool {
+    filter.is_none_or(|selector| crate::model::id_selector_matches(id, selector))
 }
 
 /// Whether a `policy` argument is an inline policy rather than a file path.
@@ -2543,6 +2541,56 @@ mod tests {
         assert_eq!(resp["id"], 5);
         let text = resp["result"]["content"][0]["text"].as_str().expect("text");
         assert!(text.contains("planned_changes"));
+    }
+
+    #[test]
+    fn control_filters_match_whole_dotted_segments_like_the_cli() {
+        assert!(control_selected("windows.browser.edge", None));
+        assert!(control_selected(
+            "windows.browser.edge",
+            Some("windows.browser.edge")
+        ));
+        assert!(control_selected("windows.browser.edge", Some("windows")));
+        assert!(control_selected(
+            "windows.browser.edge",
+            Some("windows.browser.")
+        ));
+        for selector in ["w", "win", "windows.brow", "windows.browser.ed", "", "."] {
+            assert!(
+                !control_selected("windows.browser.edge", Some(selector)),
+                "{selector}"
+            );
+        }
+    }
+
+    #[test]
+    fn privr_plan_partial_segment_selectors_select_nothing() {
+        let ids: Vec<String> = crate::catalog::all()
+            .iter()
+            .map(|c| c.spec.id.clone())
+            .collect();
+        let first = ids[0].split('.').next().unwrap();
+        let partial = &first[..first.len() - 1];
+        assert!(
+            ids.iter().all(|id| id.split('.').next() != Some(partial)),
+            "precondition: '{partial}' is not a whole segment"
+        );
+        for selector in [&first[..1], partial] {
+            let req = json!({
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": {"name": "privr_plan", "arguments": {"control": selector}}
+            });
+            let resp = handle_message(&req, false, &mut Vec::new()).expect("response");
+            assert_eq!(resp["result"]["isError"], false, "{resp}");
+            let report: Value = serde_json::from_str(tool_text(&resp)).expect("plan json");
+            assert_eq!(report["planned_changes"], 0, "{selector}: {report}");
+            assert_eq!(report["evaluated"], 0, "{selector}: {report}");
+            assert_eq!(
+                report["could_not_be_established"], 0,
+                "{selector}: {report}"
+            );
+            assert_eq!(report["changes"], json!([]), "{selector}");
+        }
     }
 
     #[test]

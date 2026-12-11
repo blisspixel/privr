@@ -1396,9 +1396,9 @@ pub fn render_purge_report(
                 ));
             } else if item.error.is_some() {
                 // The error line above already reports this target.
-            } else if item.files_removed == 0
-                && item.category == crate::model::residue::ResidueCategory::SystemMaintenance
-            {
+            } else if item.files_removed == 0 && item.bytes_reclaimed == 0 {
+                out.push_str(&format!("    {tag} {}: nothing to remove\n", item.title));
+            } else if item.files_removed == 0 {
                 // Disk Cleanup reports no file counts; the size is the
                 // measured free-space gain on the system volume.
                 out.push_str(&format!(

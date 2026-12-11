@@ -55,7 +55,9 @@ fn free_bytes(drive_root: &Path) -> Option<u64> {
         .chars()
         .next()
         .filter(char::is_ascii_alphabetic)?;
-    let script = format!("[System.IO.DriveInfo]::new('{letter}').AvailableFreeSpace");
+    let script = format!(
+        "$ProgressPreference = 'SilentlyContinue'; [System.IO.DriveInfo]::new('{letter}').AvailableFreeSpace"
+    );
     let output = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()

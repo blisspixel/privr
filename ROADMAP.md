@@ -95,7 +95,7 @@ Mutation (blocks 0.2.0):
   - Honest reporting: `plan` on unevaluated Linux scope never claims policy match (issue 52).
   - Selector validation: unknown control and residue selectors fail with exit code 2 and write no journal (issues 53, 62).
   - Contract alignment: MCP tool schemas advertise valid profiles (issue 54); inline policies are caught before elevation (issue 70); plugin manifest version matches package version (issue 61); global `--no-input` flag suppresses prompts (issue 55).
-  - Cleanup diagnostics: permission-denied files are distinguished from in-use retentions in reports and failure gates (issue 59).
+  - Cleanup diagnostics: permission-denied files are distinguished from in-use retentions in reports (issue 59). Both are skipped and counted; they no longer stop or fail the run, so one locked temporary file cannot block every later target.
   - State roots: Linux transaction journals reside under `$XDG_STATE_HOME/privr/transactions`, with fallback support for legacy paths (issue 63).
   - Timestamps and display: RFC 3339 UTC format for JSON reports and human-readable UTC display for history, with documented ordering (issue 58).
   - Simulate output: text view uses dimension display names with an explicit `c/d/c` legend (issue 64).

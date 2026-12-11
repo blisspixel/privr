@@ -167,6 +167,26 @@ Managed devices are scan-only by default. Group Policy, MDM, and configuration
 profiles remain authoritative. A managed value can pass or drift, but `privr`
 does not continuously reapply a conflicting local preference.
 
+On Windows, discovery reads two registry signals, read-only: the Group Policy
+client's record of applied GPOs (a GPO linked to a site, domain, or
+organizational unit, or a non-empty machine distinguished name) and MDM
+enrollments (an enrolled entry that names a discovery service or the Intune
+provider). Only the kind of authority, `mdm` or `group_policy`, leaves
+discovery; names, URLs, and enrollment identifiers are dropped.
+
+- **Managed.** `check`, `plan`, and `apply` print a warning near the top: the
+  device is managed by an organization, which can set policies, collect
+  diagnostics, and may monitor it, and `privr` cannot make it private. Controls
+  that write a policy store (`SOFTWARE\Policies` or `CurrentVersion\Policies`,
+  either hive) report pass or drift but are never remediated, and `plan` and
+  `apply` count the withheld changes. JSON reports carry a `management` object
+  with `state` and `evidence`.
+- **Unknown.** When a signal cannot be read, nothing is claimed. A muted note
+  says management could not be established, and machine policy stores are left
+  unchanged in case an organization governs them. Per-user settings still apply.
+- **Unmanaged.** The ordinary home case: no warning, and every remediable
+  control can be applied.
+
 ## Prohibited behavior
 
 The project rejects features that:

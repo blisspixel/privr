@@ -37,8 +37,38 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 - Grouped top-level help, a scope meter and a one-line next step in `check`,
   and a compact `clean` preview that ends in a single plan line.
 - `CHANGELOG.md`, and a shorter README with a use-at-your-own-risk notice.
+- Windows management detection: MDM enrollment and directory Group Policy are
+  read from the registry, read-only. A managed device gets a plain warning in
+  `check`, `plan`, and `apply` that the organization can set policies, collect
+  diagnostics, and may monitor it, and that privr cannot make it private. JSON
+  reports carry a `management` object with no identifiers.
 
 ### Fixed
+- `windows.browser.edge.telemetry` read and wrote `MetricsReportingEnabled`,
+  which Edge ignores after version 88, so it could pass on an inert value. It
+  now reads `DiagnosticData` (machine policy first), never passes when no
+  policy is set, is not applicable for an Edge older than 122, and writes the
+  per-user required-only value.
+- `windows.storage.dma-protection` treated the documented default (1) as the
+  only compliant value and absent as disabled. 0 and 1 and absent now read as
+  restricted, and the control asks for review because the policy is inert
+  unless firmware Kernel DMA Protection is on. It no longer applies a change
+  and is not applicable on Home.
+- `windows.storage.bitlocker-cipher` passed on the cipher policy alone, even
+  with BitLocker off or a drive already encrypted at 128 bits. It is now a
+  policy-only review item that says how to confirm the drive, no longer
+  applies a change, and is not applicable on Home.
+- `windows.ai.copilot-shell` passed on a deprecated policy that Home ignores
+  and that does not govern the Copilot app on Windows 11 24H2 and later. It now
+  applies only to Pro and above on the builds Microsoft lists.
+- `windows.security.ncsi-probing` fell through a denied or undetermined policy
+  read to the service setting and could pass. Any read other than present or
+  absent is now unknown. The same rule now covers the other Windows probes.
+- On a managed device, or a device whose management is unknown, `plan` offered
+  and `apply` wrote values in policy stores that Group Policy or MDM may own.
+  Those writes are now refused.
+- The edition-gated diagnostic level note, and other diagnostic level text,
+  contained runs of spaces from a broken line continuation.
 - `privr clean` no longer stops at the first locked or access-denied file.
   Such files are skipped, counted, and summarized; every target runs (#122).
 - Deep package caches (npm, Codex) were cut off at depth 8 and reported as

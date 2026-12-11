@@ -120,17 +120,19 @@ probe file under validated storage.
 
 Every MCP mutation path requires a server started with `--allow-apply`.
 
-`privr_clean` without a preview, and without `trim`, asks the person when the
-request is a 2026-07-28 request whose client capabilities declare form
-elicitation (`"elicitation": {}` or `"elicitation": {"form": {}}`). The call
-returns an `InputRequiredResult` with one `elicitation/create` form request
-under the key `privr_clean_confirm`. Its message is the cleanup preview:
-selected target IDs, file counts, bytes, permanent deletion, and the limit
-that files held open by running applications are skipped. The form has one
-boolean field, `confirm`. The `requestState` is opaque, expires after ten
-minutes, is protected by an HMAC keyed per server process, and binds a digest
-of the target set that would run and of the `control`, `category`,
-`accept_risk`, and `polite` arguments.
+`privr_clean` without a preview, with or without `trim`, always asks the
+person when the request is a 2026-07-28 request whose client capabilities
+declare form elicitation (`"elicitation": {}` or
+`"elicitation": {"form": {}}`). The call returns an `InputRequiredResult` with
+one `elicitation/create` form request under the key `privr_clean_confirm`.
+Its message is the cleanup preview: selected target IDs, file counts, bytes,
+permanent deletion, and the limit that files held open by running applications
+are skipped. With `trim`, it also shows the TRIM check and states that TRIM
+makes deleted data unrecoverable. The form has one boolean field, `confirm`.
+The `requestState` is opaque, expires after ten minutes, is protected by an
+HMAC keyed per server process, and binds a digest of the target set that would
+run and of the `control`, `category`, `accept_risk`, `polite`, and `trim`
+arguments.
 
 The client retries the same call with `inputResponses` and the echoed
 `requestState`. The clean runs only when the answer is `accept` with
@@ -147,8 +149,9 @@ Every other mutation path, and every client that does not declare form
 elicitation, requires an explicit `yes: true` tool argument. That argument
 comes from the caller, so show the person the plan, cleanup preview, or
 history and ask them before setting it. This covers `privr_apply`,
-`privr_rollback`, `privr_history` purge, and `privr_clean` with `trim`; these
-never elicit. History purge and cleanup deletion are permanent. Apply also
+`privr_rollback`, and `privr_history` purge, which never elicit, and
+`privr_clean`, with or without `trim`, for a client without form
+elicitation. History purge and cleanup deletion are permanent. Apply also
 enforces the risk and elevation requirements for the selected controls.
 
 [Decision 8](DECISIONS.md#8-mutating-tools-are-absent-unless-explicitly-enabled)

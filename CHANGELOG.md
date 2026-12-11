@@ -18,11 +18,12 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
   machine.
 
 ### Added
-- MCP: a non-preview `privr_clean` without TRIM asks the person to confirm in
-  their own app when a 2026-07-28 request declares form elicitation. The
-  confirmation is bound to the exact target set and filters, expires, works
-  once, and a decline or cancel removes nothing. Other clients, apply,
-  rollback, history purge, and TRIM keep the explicit `yes` gate (#88).
+- MCP: a non-preview `privr_clean` always asks the person to confirm in their
+  own app when a 2026-07-28 request declares form elicitation; `yes: true`
+  cannot skip it. The confirmation is bound to the exact target set, filters,
+  and TRIM choice, states that TRIM makes deleted data unrecoverable, expires,
+  works once, and a decline or cancel removes nothing. Other clients, apply,
+  rollback, and history purge keep the explicit `yes` gate (#88).
 - `privr clean` covers at least everything Windows Disk Cleanup covers: a
   `cleanmgr /sagerun` sweep with every registered handler (Windows Update
   Cleanup, `Windows.old`, temporary setup files, Recycle Bin, old driver

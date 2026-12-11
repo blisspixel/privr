@@ -2,13 +2,15 @@
 //!
 //! Decision 8, as amended, allows exactly one operation class to be confirmed
 //! in the person's MCP client instead of a terminal: a non-preview clean of
-//! residue targets without hardware TRIM. When a 2026-07-28 request declares
-//! form elicitation, such a clean returns an `InputRequiredResult` carrying a
-//! one-field form and an integrity-protected `requestState`. The clean runs
+//! residue targets, with or without hardware TRIM. When a 2026-07-28 request
+//! declares form elicitation, such a clean always returns an
+//! `InputRequiredResult` carrying a one-field form and an integrity-protected
+//! `requestState`; a caller-set `"yes": true` never skips it. The clean runs
 //! only on a retry that accepts the form with `confirm: true` and presents a
-//! state this process issued, before its expiry, for the same target set and
-//! filters that a fresh selection produces now. Anything else removes nothing.
-//! Clients that do not declare elicitation keep the `"yes": true` gate.
+//! state this process issued, before its expiry, for the same target set,
+//! filters, and TRIM choice that a fresh selection produces now. Anything else
+//! removes nothing. Clients that do not declare elicitation keep the
+//! `"yes": true` gate.
 
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
@@ -159,9 +161,9 @@ pub(super) fn clean_tool(
     let control_filter = string_list(arguments, "control");
     let accept_risks = string_list(arguments, "accept_risk");
 
-    // TRIM makes deleted data unrecoverable, so it never takes the
-    // elicitation path and keeps the explicit "yes" gate.
-    let elicit = !dry_run && !trim && elicitation.form;
+    // A client that can show a form always confirms a non-preview clean
+    // there, TRIM included: an agent-set "yes" must not skip the person.
+    let elicit = !dry_run && elicitation.form;
     if !dry_run {
         if !allow_apply {
             return Err((
@@ -252,6 +254,7 @@ pub(super) fn clean_tool(
             &accept_risks,
             &runnable,
             &not_run,
+            trim,
         );
         let now = unix_now();
         match decide(elicitation, process_key(), consumed_states(), &digest, now) {
@@ -276,7 +279,9 @@ pub(super) fn clean_tool(
                         }
                     })
                     .collect();
-                let message = confirmation_message(mode, &items, &not_run, elevated);
+                let trim_status = trim.then(|| host.trim_status());
+                let message =
+                    confirmation_message(mode, &items, &not_run, elevated, trim_status.as_ref());
                 let state = issue_state(process_key(), &digest, now);
                 return Ok(input_required(message, state));
             }
@@ -399,10 +404,11 @@ fn confirmation_message(
     items: &[ResiduePreviewItem],
     not_run: &[String],
     elevated: bool,
+    trim: Option<&TrimStatus>,
 ) -> String {
     use crate::report::{count_label, format_byte_size};
     let mut message =
-        crate::report::render_purge_preview(&crate::ui::Ui::plain(), mode, items, None, elevated);
+        crate::report::render_purge_preview(&crate::ui::Ui::plain(), mode, items, trim, elevated);
     message.push_str("\nTargets to clean:\n");
     for item in items.iter().filter(|item| item.selected) {
         message.push_str(&format!(
@@ -418,6 +424,13 @@ fn confirmation_message(
             "Not run, needs an elevated server: {}.\n",
             not_run.join(", ")
         ));
+    }
+    if trim.is_some() {
+        message.push_str(
+            "TRIM is included: after the clean, privr asks the solid-state drive to discard \
+             its free space. That makes deleted data unrecoverable, including files other \
+             programs deleted earlier.\n",
+        );
     }
     message.push_str(
         "Files are deleted permanently, not moved to a trash or recycle bin. Files that are \
@@ -436,6 +449,7 @@ fn selection_digest(
     accept_risks: &[String],
     runnable: &[ResidueSpec],
     not_run: &[String],
+    trim: bool,
 ) -> String {
     fn sorted(values: impl IntoIterator<Item = String>) -> Vec<String> {
         let mut values: Vec<String> = values.into_iter().collect();
@@ -451,6 +465,7 @@ fn selection_digest(
         "accept_risk": sorted(accept_risks.iter().cloned()),
         "run": sorted(runnable.iter().map(|spec| spec.id.clone())),
         "not_run": sorted(not_run.iter().cloned()),
+        "trim": trim,
     });
     hex(&Sha256::digest(canonical.to_string().as_bytes()))
 }
@@ -666,6 +681,8 @@ pub(super) mod tests {
         pub root: PathBuf,
         pub specs: Vec<ResidueSpec>,
         pub executions: Cell<usize>,
+        /// Executions that asked for TRIM. Recorded, never performed.
+        pub trims: Cell<usize>,
     }
 
     impl DisposableHost {
@@ -699,6 +716,7 @@ pub(super) mod tests {
                 root,
                 specs,
                 executions: Cell::new(0),
+                trims: Cell::new(0),
             }
         }
 
@@ -759,7 +777,13 @@ pub(super) mod tests {
         }
 
         fn trim_status(&self) -> TrimStatus {
-            panic!("tests never query TRIM")
+            TrimStatus {
+                volume: "<disposable>".to_owned(),
+                media_type: "SSD".to_owned(),
+                supported: true,
+                executed: false,
+                message: "Disposable TRIM check; nothing is sent to a drive.".to_owned(),
+            }
         }
 
         fn inspect(
@@ -801,8 +825,11 @@ pub(super) mod tests {
             trim: bool,
             _journal_root: &Path,
         ) -> Result<PurgeReport, String> {
-            assert!(!trim, "tests never run TRIM");
+            // Never sends TRIM to a drive: a requested TRIM is only recorded.
             self.executions.set(self.executions.get() + 1);
+            if trim {
+                self.trims.set(self.trims.get() + 1);
+            }
             let mut items = Vec::new();
             for spec in targets {
                 let dir = self.root.join(&spec.id);
@@ -833,7 +860,10 @@ pub(super) mod tests {
                 total_files_affected: items.iter().map(|item| item.files_removed).sum(),
                 total_bytes_affected: 0,
                 items,
-                trim: None,
+                trim: trim.then(|| TrimStatus {
+                    executed: true,
+                    ..self.trim_status()
+                }),
                 elevated_transaction_id: None,
                 not_run_requires_elevation: Vec::new(),
             })

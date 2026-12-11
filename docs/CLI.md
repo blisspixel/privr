@@ -402,11 +402,14 @@ discovery entirely** unless `--allow-apply` is passed. There is no mode flag on
 a mutating tool, and no dry-run boolean on apply: a read is a different tool from
 a write.
 
-Approval is structural. The confirmation token required to apply cannot be
-obtained through any tool call and originates from a terminal on the machine
-being changed, so a caller cannot approve on the operator's behalf. The one
-exception is a non-preview `privr_clean` without TRIM, which a client that
-declares form elicitation confirms with the person in its own form
+Every mutating tool needs a server started with `--allow-apply`, and then a
+confirmation. `privr_apply`, `privr_rollback`, and `privr_history` purge take
+an explicit `yes: true` argument, as does `privr_clean` for a client that does
+not declare form elicitation. That argument is set by the caller, so the
+caller must show the person the plan or preview and ask before setting it. A
+client that declares form elicitation confirms every non-preview
+`privr_clean`, TRIM included, with the person in its own form, and
+`yes: true` cannot skip that form
 ([docs/AGENT_INTERFACE.md](AGENT_INTERFACE.md#approval)).
 
 `privr` makes no network requests and never calls a language model. The server

@@ -507,7 +507,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     },
                     "yes": {
                         "type": "boolean",
-                        "description": "Explicit confirmation to purge residue. Required when dry_run is false, unless the client declares form elicitation and trim is false; then the person confirms in the client instead."
+                        "description": "Explicit confirmation to purge residue. Required when dry_run is false and the client does not declare form elicitation. When it does, the person always confirms in the client, TRIM included, and this flag cannot skip that."
                     },
                     "accept_risk": {
                         "type": "string",
@@ -3373,13 +3373,12 @@ expires = "2029-01-01"
     }
 
     #[test]
-    fn apply_rollback_history_purge_and_trim_never_elicit() {
+    fn apply_rollback_and_history_purge_never_elicit() {
         let host = clean_confirm::tests::DisposableHost::new("never", &["test.a"]);
         for (name, arguments) in [
             ("privr_apply", json!({})),
             ("privr_rollback", json!({"transaction_id": "tx-fake"})),
             ("privr_history", json!({"purge": true})),
-            ("privr_clean", json!({"dry_run": false, "trim": true})),
         ] {
             let response = modern_call(
                 &host,
@@ -3396,6 +3395,111 @@ expires = "2029-01-01"
         }
         assert_eq!(host.executions.get(), 0);
         assert_eq!(host.files_left(), 2);
+    }
+
+    #[test]
+    fn an_eliciting_client_confirms_a_trim_clean_in_the_form_even_with_yes() {
+        let host = clean_confirm::tests::DisposableHost::new("trim", &["test.a"]);
+        let trim_clean = json!({"dry_run": false, "trim": true, "yes": true});
+        let first = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            trim_clean.clone(),
+            json!({}),
+        );
+        let state = assert_form(&first);
+        let message = first["result"]["inputRequests"]["privr_clean_confirm"]["params"]["message"]
+            .as_str()
+            .unwrap();
+        assert!(message.contains("TRIM is included"), "{message}");
+        assert!(message.contains("unrecoverable"), "{message}");
+        assert_eq!(host.executions.get(), 0);
+        assert_eq!(host.trims.get(), 0);
+        assert_eq!(host.files_left(), 2);
+
+        // A form confirmed without TRIM cannot authorize a clean with TRIM,
+        // and the reverse.
+        let plain = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            json!({"dry_run": false}),
+            json!({}),
+        );
+        let plain_state = assert_form(&plain);
+        assert!(
+            !plain["result"]["inputRequests"]["privr_clean_confirm"]["params"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("TRIM is included")
+        );
+        let swapped = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            trim_clean.clone(),
+            accept(&plain_state, true),
+        );
+        assert_form(&swapped);
+        let dropped = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            json!({"dry_run": false}),
+            accept(&state, true),
+        );
+        assert_form(&dropped);
+        assert_eq!(host.executions.get(), 0);
+        assert_eq!(host.files_left(), 2);
+
+        let confirmed = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            trim_clean,
+            accept(&state, true),
+        );
+        assert_eq!(confirmed["result"]["isError"], false, "{confirmed}");
+        assert_eq!(host.executions.get(), 1);
+        assert_eq!(host.trims.get(), 1);
+        assert_eq!(host.files_left(), 0);
+        let report: Value = serde_json::from_str(tool_text(&confirmed)).unwrap();
+        assert_eq!(report["trim"]["executed"], true);
+    }
+
+    #[test]
+    fn a_client_without_elicitation_keeps_the_yes_gate_for_a_trim_clean() {
+        let host = clean_confirm::tests::DisposableHost::new("trimyes", &["test.a"]);
+        let refused = modern_call(
+            &host,
+            true,
+            json!({}),
+            "privr_clean",
+            json!({"dry_run": false, "trim": true}),
+            json!({}),
+        );
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(tool_text(&refused).contains("'yes': true"));
+        assert_eq!(host.executions.get(), 0);
+
+        let ran = modern_call(
+            &host,
+            true,
+            json!({}),
+            "privr_clean",
+            json!({"dry_run": false, "trim": true, "yes": true}),
+            json!({}),
+        );
+        assert_eq!(ran["result"]["isError"], false, "{ran}");
+        assert!(ran["result"].get("inputRequests").is_none());
+        assert_eq!(host.trims.get(), 1);
+        assert_eq!(host.files_left(), 0);
     }
 
     #[test]

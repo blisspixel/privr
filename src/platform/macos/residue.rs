@@ -62,6 +62,30 @@ fn has_symlink_ancestor_under(base: &Path, target: &Path) -> bool {
     false
 }
 
+/// Whether a resolved target root is reached through a symlink.
+///
+/// Below the home directory every component from home down to the root is
+/// checked; a root elsewhere (such as a relocated `XDG_DATA_HOME`) is checked
+/// from `/`. If `~/Library/Caches/pip` links to another volume, its contents
+/// are not the reviewed location and the root is skipped.
+fn root_has_symlink_component(path: &Path) -> bool {
+    root_has_symlink_component_under(home_dir().as_deref(), path)
+}
+
+fn root_has_symlink_component_under(home: Option<&Path>, path: &Path) -> bool {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return true;
+    }
+    let base = home
+        .filter(|home| path.starts_with(home))
+        .unwrap_or(Path::new("/"));
+    has_symlink_ancestor_under(base, path)
+}
+
 fn chromium_profile_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
     let mut v = Vec::new();
     if !is_real_dir_no_symlink(user_data_dir) {
@@ -733,7 +757,7 @@ pub fn inspect_target(
             let paths = (r.resolve_paths)();
             let mut total_count = 0;
             let mut total_bytes = 0;
-            for p in paths {
+            for p in paths.into_iter().filter(|p| !root_has_symlink_component(p)) {
                 let (c, b) = scan_path(&p, r.file_filter, r.recurse_filter, true, MAX_DEPTH);
                 total_count += c;
                 total_bytes += b;
@@ -772,7 +796,7 @@ pub fn purge_target(
             let mut total_retained = 0;
             let mut total_denied = 0;
 
-            for p in paths {
+            for p in paths.into_iter().filter(|p| !root_has_symlink_component(p)) {
                 let (rem, b, ret, den) = purge_path(
                     &p,
                     r.file_filter,
@@ -917,5 +941,43 @@ mod tests {
         assert!(preserved_skill_file.exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolved_roots_reached_through_a_symlink_are_skipped() {
+        use std::os::unix::fs::symlink;
+        // Canonicalize so the system's own /var link is not part of the test.
+        let temp = fs::canonicalize(std::env::temp_dir()).expect("canonical temp");
+        let base = temp.join(format!("privr-macos-root-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let outside = base.join("outside");
+        fs::create_dir_all(home.join("real").join("cache")).expect("create real cache");
+        fs::create_dir_all(outside.join("Caches").join("pip")).expect("create outside");
+        fs::write(outside.join("Caches").join("pip").join("keep.bin"), b"keep")
+            .expect("write keep");
+        symlink(&outside, home.join("Library")).expect("link Library");
+        symlink(&outside, home.join("pip-link")).expect("link root");
+
+        let via_ancestor = home.join("Library").join("Caches").join("pip");
+        assert!(root_has_symlink_component_under(Some(&home), &via_ancestor));
+        assert!(root_has_symlink_component_under(
+            Some(&home),
+            &home.join("pip-link")
+        ));
+        assert!(!root_has_symlink_component_under(
+            Some(&home),
+            &home.join("real").join("cache")
+        ));
+        // Outside home the whole path from / is checked.
+        assert!(root_has_symlink_component_under(None, &via_ancestor));
+        assert!(!root_has_symlink_component_under(None, &home.join("real")));
+        assert!(root_has_symlink_component_under(
+            Some(&home),
+            Path::new("relative")
+        ));
+        assert!(outside.join("Caches").join("pip").join("keep.bin").exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

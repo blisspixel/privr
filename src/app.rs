@@ -101,10 +101,15 @@ impl<'a> JournalAccess<'a> {
 }
 
 pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
+    crate::platform::self_update::remove_stale();
     if matches!(
         cli.command,
         Some(
-            Command::Version | Command::List { .. } | Command::Explain { .. } | Command::Mcp { .. }
+            Command::Version
+                | Command::Update { .. }
+                | Command::List { .. }
+                | Command::Explain { .. }
+                | Command::Mcp { .. }
         )
     ) {
         return dispatch(cli, out, err, JournalAccess::Unused, None);
@@ -162,7 +167,7 @@ fn section_stop_line(applied: usize, deferred: usize) -> String {
 
 /// `Ok(true)` proceeds. `Ok(false)` cancels, including an empty entry.
 /// `Err(2)` is a confirmation read failure.
-fn interpret_confirmation(read: std::io::Result<String>) -> Result<bool, i32> {
+pub(crate) fn interpret_confirmation(read: std::io::Result<String>) -> Result<bool, i32> {
     let input = read.map_err(|_| 2)?;
     let trimmed = input.trim();
     Ok(trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes"))
@@ -523,6 +528,9 @@ fn dispatch(
                 )
             };
             if result.is_err() { 2 } else { 0 }
+        }
+        Command::Update { check, yes } => {
+            crate::update::run(check, yes, cli.no_input, format, out, err)
         }
         Command::Check {
             profile,

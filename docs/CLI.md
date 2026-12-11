@@ -40,6 +40,8 @@ privr profiles show <name>
 privr profiles validate <path>
 privr mcp [--allow-apply]
 privr doctor
+privr version
+privr update [--check] [--yes]
 ```
 
 `privr` without a subcommand means `privr check`.
@@ -433,6 +435,42 @@ and the [os-release specification](https://www.freedesktop.org/software/systemd/
 `/etc/os-release` exclusively takes precedence over the vendor file; an
 unreadable or malformed present file does not permit a lower-priority fallback.
 
+## `update`
+
+`update` brings the installed binary up to the latest `main` of the git
+checkout it was built from. Signed releases do not exist yet, so that checkout
+is the only source. The build embeds the checkout's absolute path; reports show
+it with the home directory replaced by `~`.
+
+It is the only command that contacts the network, and only when invoked. It
+runs `git fetch --prune origin` in the checkout, then reports the installed
+commit, the checkout `HEAD`, `origin/main`, and the subjects of commits not
+yet installed. Up to date means the installed binary was built from a clean
+tree at exactly `origin/main`; the checkout's state never substitutes for that.
+
+`update --check` changes nothing beyond remote-tracking refs. It exits `0`
+when up to date and `1` when an update is available. `--format json` is
+supported.
+
+Without `--check`, `update` refuses with exit `5` when the checkout is not on
+`main`, has uncommitted tracked changes, or has diverged from `origin/main`.
+Otherwise it shows the incoming commits and asks for confirmation (default
+no). `--yes` skips the prompt; without a terminal and without `--yes` it exits
+`2`. On confirmation it runs `git merge --ff-only`, verifies `HEAD`, then
+`cargo install --locked --path <checkout>`, streaming Cargo's output to
+standard error. When the checkout is already at `origin/main` but the
+installed binary is older, it rebuilds without merging.
+
+On Windows a running executable cannot be overwritten. When the running
+binary is the one Cargo will replace (`$CARGO_INSTALL_ROOT/bin`,
+`$CARGO_HOME/bin`, or `~/.cargo/bin`), it is renamed to `privr.exe.old`
+first, restored if the install fails, and deleted on a later run. Otherwise
+the running binary is left alone and the report names the install directory.
+
+If the embedded checkout is missing or is not a git checkout, `update` prints
+the manual steps (`git pull`, then `cargo install --locked --path .`) and exits
+`5`. A failed fetch exits `3`. A failed fast-forward or install exits `4`.
+
 ## Selection
 
 `--control` is repeatable. Each value is an exact semantic control ID or a
@@ -462,7 +500,7 @@ completeness rules.
 | Code | Meaning |
 |---|---|
 | `0` | Success, including an apply the operator intentionally stopped after approving some sections |
-| `1` | Complete check with enforce-mode drift |
+| `1` | Complete check with enforce-mode drift, or `update --check` found an update |
 | `2` | Usage, policy parsing, or confirmation failure |
 | `3` | Incomplete result caused by unknown state, unsupported scope, missing privilege, or failed observation |
 | `4` | Apply or rollback failed or was interrupted, and state may be partially changed |
@@ -512,4 +550,5 @@ whether it is retained.
 - Noninteractive mutation without required confirmation fails closed.
 - Sensitive values never appear in arguments, prompts, progress output, or
   errors.
-- Normal commands do not use the network.
+- Normal commands do not use the network. Only an explicit `privr update`
+  contacts the checkout's git remote.

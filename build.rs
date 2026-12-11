@@ -29,6 +29,12 @@ fn main() {
         );
     }
 
+    // Source checkout used only by `privr update`. Reports show it redacted.
+    build_value(
+        "PRIVR_BUILD_SOURCE_DIR",
+        &env::var("CARGO_MANIFEST_DIR").unwrap_or_default(),
+    );
+
     // An unpacked release may live inside an unrelated checkout.
     if !Path::new(".git").exists() {
         build_value("PRIVR_BUILD_COMMIT", "unknown");

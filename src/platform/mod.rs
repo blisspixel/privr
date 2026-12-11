@@ -16,6 +16,7 @@ pub mod windows;
 
 pub mod cancellation;
 pub mod elevation;
+pub(crate) mod self_update;
 
 #[cfg(not(windows))]
 pub(crate) mod xdg;

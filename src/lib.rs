@@ -21,6 +21,7 @@ pub mod platform;
 pub mod policy;
 mod report;
 pub mod ui;
+mod update;
 
 #[cfg(all(test, target_os = "linux"))]
 mod test_context;

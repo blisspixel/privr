@@ -21,11 +21,13 @@ const ELEVATED_OUTPUT_DIR_PREFIX: &str = "privr-elevated-";
 
 /// Exit code the elevation host uses only when the UAC prompt was declined
 /// (Win32 `ERROR_CANCELLED`).
+#[cfg(any(windows, test))]
 pub(crate) const ELEVATION_CANCELLED_EXIT: i32 = 1223;
 
 /// Exit code the elevation host uses when the elevated process could not be
 /// started for any reason other than a declined prompt. privr itself never
 /// exits with this code.
+#[cfg(any(windows, test))]
 pub(crate) const ELEVATION_LAUNCH_FAILED_EXIT: i32 = 7101;
 
 /// Result of an elevated execution attempt.
@@ -41,6 +43,7 @@ pub enum ElevationResult {
 
 /// What an elevation host exit code means.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(any(windows, test))]
 pub(crate) enum HostExit {
     /// The operator declined the UAC prompt.
     Cancelled,
@@ -52,6 +55,7 @@ pub(crate) enum HostExit {
 
 /// Maps the elevation host's exit code. Only the dedicated cancel code means
 /// the operator declined; every other launch failure stays a failure.
+#[cfg(any(windows, test))]
 pub(crate) fn classify_host_exit(code: i32) -> HostExit {
     match code {
         ELEVATION_CANCELLED_EXIT => HostExit::Cancelled,
@@ -827,7 +831,7 @@ mod tests {
             ELEVATED_OUTPUT_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).expect("create test dir");
-        let file_path = dir.join(&test_output_name("dual"));
+        let file_path = dir.join(test_output_name("dual"));
         let mut primary_buf = Vec::new();
 
         {
@@ -853,7 +857,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create test dir");
 
         // Pre-existing sentinel must never be appended to or overwritten.
-        let existing = dir.join(&test_output_name("sentinel"));
+        let existing = dir.join(test_output_name("sentinel"));
         std::fs::write(&existing, "untouched").expect("write sentinel");
         let mut primary_buf = Vec::new();
         {
@@ -867,7 +871,7 @@ mod tests {
 
         // Missing parent directory must not be created by the elevated writer.
         let missing_dir = dir.join("never-created");
-        let missing_target = missing_dir.join(&test_output_name("missing"));
+        let missing_target = missing_dir.join(test_output_name("missing"));
         let mut primary_buf2 = Vec::new();
         {
             let mut writer = DualWriter::new(&mut primary_buf2, Some(&missing_target));
@@ -902,7 +906,7 @@ mod tests {
             .expect("mklink /J");
         assert!(status.success(), "mklink /J should succeed in temp dir");
 
-        let redirected = junction.join(&test_output_name("hijack"));
+        let redirected = junction.join(test_output_name("hijack"));
         let mut primary_buf = Vec::new();
         {
             let mut writer = DualWriter::new(&mut primary_buf, Some(&redirected));
@@ -911,7 +915,7 @@ mod tests {
                 .expect("write");
         }
         assert!(
-            !real_target.join(&test_output_name("hijack")).exists(),
+            !real_target.join(test_output_name("hijack")).exists(),
             "NTFS junction ancestor must not redirect elevated output into sentinel directory"
         );
 
@@ -937,11 +941,11 @@ mod tests {
         std::fs::create_dir_all(&real_target).expect("create target dir");
         symlink(&real_target, &link_parent).expect("create symlink parent");
 
-        let redirected = link_parent.join(&test_output_name("hijack"));
+        let redirected = link_parent.join(test_output_name("hijack"));
         assert!(open_elevated_output_file(&redirected).is_err());
-        assert!(!real_target.join(&test_output_name("hijack")).exists());
+        assert!(!real_target.join(test_output_name("hijack")).exists());
 
-        let leaf_link = real_target.join(&test_output_name("leaf"));
+        let leaf_link = real_target.join(test_output_name("leaf"));
         symlink(real_target.join("other.tmp"), &leaf_link).expect("create leaf symlink");
         assert!(open_elevated_output_file(&leaf_link).is_err());
 

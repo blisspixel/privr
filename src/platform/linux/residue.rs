@@ -119,6 +119,64 @@ fn has_symlink_ancestor_under(base: &Path, target: &Path) -> bool {
     false
 }
 
+/// Whether a resolved target root is reached through a symlink.
+///
+/// Below the home directory every component from home down to the root is
+/// checked; a root elsewhere (such as a relocated `XDG_CACHE_HOME`) is checked
+/// from `/`. If `~/.cache` or `~/.cache/pip` links to another location, its
+/// contents are not the reviewed location and the root is skipped. Relative
+/// roots and roots with `..` are always skipped.
+fn root_has_symlink_component_under(home: Option<&Path>, path: &Path) -> bool {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return true;
+    }
+    let base = home
+        .filter(|home| path.starts_with(home))
+        .unwrap_or(Path::new("/"));
+    has_symlink_ancestor_under(base, path)
+}
+
+/// Count files under every root that is not reached through a symlink.
+fn scan_roots(
+    home: Option<&Path>,
+    paths: Vec<PathBuf>,
+    filter: Option<fn(&Path, &str) -> bool>,
+    recurse_filter: Option<fn(&Path) -> bool>,
+) -> (usize, u64) {
+    paths
+        .into_iter()
+        .filter(|p| !root_has_symlink_component_under(home, p))
+        .map(|p| scan_path(&p, filter, recurse_filter, true, MAX_DEPTH))
+        .fold((0, 0), |(count, bytes), (c, b)| (count + c, bytes + b))
+}
+
+/// Purge every root that is not reached through a symlink.
+fn purge_roots(
+    home: Option<&Path>,
+    paths: Vec<PathBuf>,
+    filter: Option<fn(&Path, &str) -> bool>,
+    recurse_filter: Option<fn(&Path) -> bool>,
+    cancellation: &crate::platform::cancellation::Cancellation,
+) -> (usize, u64, usize, usize) {
+    let mut totals = (0, 0, 0, 0);
+    for p in paths
+        .into_iter()
+        .filter(|p| !root_has_symlink_component_under(home, p))
+    {
+        let (rem, b, ret, den) =
+            purge_path(&p, filter, recurse_filter, true, MAX_DEPTH, cancellation);
+        totals.0 += rem;
+        totals.1 += b;
+        totals.2 += ret;
+        totals.3 += den;
+    }
+    totals
+}
+
 fn chromium_profile_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
     let mut v = Vec::new();
     if !is_real_dir_no_symlink(user_data_dir) {
@@ -537,7 +595,7 @@ fn scan_path_under(
     _is_root_dir: bool,
     max_depth: usize,
 ) -> (usize, u64) {
-    if max_depth == 0 || !path.exists() {
+    if max_depth == 0 {
         return (0, 0);
     }
 
@@ -817,14 +875,12 @@ pub fn inspect_target(
     }
     let (path_display, file_count, size_bytes) = match rule {
         Some(r) => {
-            let paths = (r.resolve_paths)();
-            let mut total_count = 0;
-            let mut total_bytes = 0;
-            for p in paths {
-                let (c, b) = scan_path(&p, r.file_filter, r.recurse_filter, true, MAX_DEPTH);
-                total_count += c;
-                total_bytes += b;
-            }
+            let (total_count, total_bytes) = scan_roots(
+                home_dir().as_deref(),
+                (r.resolve_paths)(),
+                r.file_filter,
+                r.recurse_filter,
+            );
             (r.path_display.to_owned(), total_count, total_bytes)
         }
         None => ("(unknown location)".to_owned(), 0, 0),
@@ -864,26 +920,13 @@ pub fn purge_target(
             error: Some(INVALID_ROOT.to_owned()),
         },
         Some(r) => {
-            let paths = (r.resolve_paths)();
-            let mut total_removed = 0;
-            let mut total_bytes = 0;
-            let mut total_retained = 0;
-            let mut total_denied = 0;
-
-            for p in paths {
-                let (rem, b, ret, den) = purge_path(
-                    &p,
-                    r.file_filter,
-                    r.recurse_filter,
-                    true,
-                    MAX_DEPTH,
-                    cancellation,
-                );
-                total_removed += rem;
-                total_bytes += b;
-                total_retained += ret;
-                total_denied += den;
-            }
+            let (total_removed, total_bytes, total_retained, total_denied) = purge_roots(
+                home_dir().as_deref(),
+                (r.resolve_paths)(),
+                r.file_filter,
+                r.recurse_filter,
+                cancellation,
+            );
 
             ResiduePurgeItem {
                 id: spec.id.clone(),
@@ -1135,5 +1178,73 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn cleanup_roots_reached_through_a_symlink_are_skipped_for_preview_and_purge() {
+        use std::os::unix::fs::symlink;
+        let temp = fs::canonicalize(std::env::temp_dir()).expect("canonical temp");
+        let base = temp.join(format!("privr-linux-root-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let outside = base.join("outside");
+
+        // Outside data that must never be counted or removed.
+        fs::create_dir_all(outside.join("pip")).expect("create outside pip");
+        fs::create_dir_all(outside.join("_cacache")).expect("create outside npm");
+        fs::write(outside.join("pip").join("keep.bin"), b"keep").expect("write keep");
+        fs::write(outside.join("_cacache").join("keep.bin"), b"keep").expect("write keep");
+        fs::write(outside.join("secret.txt"), b"keep").expect("write secret");
+
+        // A real cache root whose tree contains links to the outside data.
+        let real = home.join(".cargo").join("registry").join("cache");
+        fs::create_dir_all(real.join("nested")).expect("create real root");
+        fs::write(real.join("crate.bin"), b"cache").expect("write cache");
+        fs::write(real.join("nested").join("more.bin"), b"cache").expect("write cache");
+        symlink(outside.join("secret.txt"), real.join("link-file")).expect("link file");
+        symlink(&outside, real.join("nested").join("link-dir")).expect("link dir");
+
+        // An ancestor link (~/.cache -> outside) and a root link
+        // (~/.npm/_cacache -> outside/_cacache).
+        symlink(&outside, home.join(".cache")).expect("link .cache");
+        fs::create_dir_all(home.join(".npm")).expect("create .npm");
+        symlink(outside.join("_cacache"), home.join(".npm").join("_cacache"))
+            .expect("link _cacache");
+        let via_ancestor = home.join(".cache").join("pip");
+        let via_root = home.join(".npm").join("_cacache");
+
+        assert!(root_has_symlink_component_under(Some(&home), &via_ancestor));
+        assert!(root_has_symlink_component_under(Some(&home), &via_root));
+        assert!(!root_has_symlink_component_under(Some(&home), &real));
+        assert!(root_has_symlink_component_under(None, &via_ancestor));
+        assert!(!root_has_symlink_component_under(None, &real));
+        assert!(root_has_symlink_component_under(
+            Some(&home),
+            Path::new("relative")
+        ));
+        assert!(root_has_symlink_component_under(
+            Some(&home),
+            &home.join("x").join("..").join(".cargo")
+        ));
+
+        let roots = || vec![via_ancestor.clone(), via_root.clone(), real.clone()];
+        assert_eq!(scan_roots(Some(&home), roots(), None, None), (2, 10));
+        let (removed, bytes, retained, denied) = purge_roots(
+            Some(&home),
+            roots(),
+            None,
+            None,
+            &crate::platform::cancellation::Cancellation::default(),
+        );
+        assert_eq!((removed, bytes, retained, denied), (2, 10, 0, 0));
+        assert!(!real.join("crate.bin").exists());
+        assert!(!real.join("nested").join("more.bin").exists());
+        assert!(real.is_dir(), "target root is preserved");
+        // Links inside the tree are neither followed nor their targets removed.
+        assert!(outside.join("pip").join("keep.bin").exists());
+        assert!(outside.join("_cacache").join("keep.bin").exists());
+        assert!(outside.join("secret.txt").exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

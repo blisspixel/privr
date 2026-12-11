@@ -53,6 +53,10 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
   reports carry a `management` object with no identifiers.
 
 ### Fixed
+- Linux `clean` skips a cleanup root (pip, npm, cargo, and the others) that is
+  reached through a symlink in the root or any ancestor under home, in both the
+  preview and the purge, as Windows and macOS already do. The walk never
+  follows a symlink, not even to test whether a root exists.
 - MCP `privr_plan` and `privr_apply` matched `control` by raw prefix, so `w`
   selected every `windows.` control. They now use the CLI's whole dotted
   segment selector, and `w` selects nothing.

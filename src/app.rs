@@ -3775,6 +3775,43 @@ mod tests {
                 }
             }
         }
+        // Strict selects controls that read evidence; with none recorded they
+        // stay unknown, never pass. The baseline scope from issue 19 selects
+        // nothing on this host and must not read anything at all.
+        assert!(!reader.requested().is_empty());
+        let reader = crate::test_context::reader([]);
+        let context = crate::test_context::context(&host, &reader);
+        for format in ["json", "text"] {
+            let cli = Cli::try_parse_from([
+                "privr",
+                "--color",
+                "never",
+                "--format",
+                format,
+                "check",
+                "--profile",
+                "baseline",
+            ])
+            .unwrap();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = run_with_check_context(
+                cli,
+                &mut out,
+                &mut err,
+                std::path::Path::new("unused-read-only-check"),
+                Some(&context),
+            );
+            assert_eq!(code, 3, "baseline/{format}");
+            assert!(err.is_empty());
+            let text = String::from_utf8(out).unwrap();
+            assert!(!text.contains("Machine is compliant"));
+            if format == "json" {
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(value["complete"], false);
+                assert_eq!(value["summary"]["pass"], 0);
+            }
+        }
         assert!(reader.requested().is_empty());
         assert!(reader.requested_configurations().is_empty());
     }

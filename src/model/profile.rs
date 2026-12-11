@@ -21,9 +21,10 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
     /// Disable passive collection while retaining features and security protections.
-    #[default]
     Baseline,
-    /// Add controls with real, disclosed functionality tradeoffs.
+    /// Add controls with real, disclosed functionality tradeoffs. The default:
+    /// privr is opinionated toward refusing optional telemetry.
+    #[default]
     Strict,
     /// Add controls with substantial convenience or functionality cost.
     Restrictive,

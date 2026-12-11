@@ -296,9 +296,9 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                 "properties": {
                     "profile": {
                         "type": "string",
-                        "description": "Policy profile to evaluate (baseline, strict, restrictive; default is baseline)",
+                        "description": "Policy profile to evaluate (baseline, strict, restrictive; default is strict)",
                         "enum": ["baseline", "strict", "restrictive"],
-                        "default": "baseline"
+                        "default": "strict"
                     },
                     "all": {
                         "type": "boolean",
@@ -346,9 +346,9 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                 "properties": {
                     "profile": {
                         "type": "string",
-                        "description": "Policy profile to plan (baseline, strict, restrictive; default is baseline)",
+                        "description": "Policy profile to plan (baseline, strict, restrictive; default is strict)",
                         "enum": ["baseline", "strict", "restrictive"],
-                        "default": "baseline"
+                        "default": "strict"
                     },
                     "workload": {
                         "type": "string",
@@ -408,9 +408,9 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                 "properties": {
                     "profile": {
                         "type": "string",
-                        "description": "Policy profile to simulate (baseline, strict, restrictive; default is baseline)",
+                        "description": "Policy profile to simulate (baseline, strict, restrictive; default is strict)",
                         "enum": ["baseline", "strict", "restrictive"],
-                        "default": "baseline"
+                        "default": "strict"
                     },
                     "policy": {
                         "type": "string",
@@ -501,9 +501,9 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                 "properties": {
                     "profile": {
                         "type": "string",
-                        "description": "Policy profile to apply (baseline, strict, restrictive; default is baseline)",
+                        "description": "Policy profile to apply (baseline, strict, restrictive; default is strict)",
                         "enum": ["baseline", "strict", "restrictive"],
-                        "default": "baseline"
+                        "default": "strict"
                     },
                     "workload": {
                         "type": "string",
@@ -647,7 +647,7 @@ fn dispatch_tool(
             let profile_str = arguments
                 .get("profile")
                 .and_then(Value::as_str)
-                .unwrap_or("baseline");
+                .unwrap_or("strict");
             let profile = parse_profile(profile_str)?;
             let controls: Vec<String> = arguments
                 .get("control")
@@ -798,7 +798,7 @@ fn dispatch_tool(
             let profile_str = arguments
                 .get("profile")
                 .and_then(Value::as_str)
-                .unwrap_or("baseline");
+                .unwrap_or("strict");
             let profile = parse_profile(profile_str)?;
 
             let recommended_ids: Option<std::collections::BTreeSet<String>> = workload.map(|w| {
@@ -1047,7 +1047,7 @@ fn dispatch_tool(
                 let profile_str = arguments
                     .get("profile")
                     .and_then(Value::as_str)
-                    .unwrap_or("baseline");
+                    .unwrap_or("strict");
                 parse_profile(profile_str)?
             };
 
@@ -1574,7 +1574,7 @@ fn dispatch_tool(
             let profile_str = arguments
                 .get("profile")
                 .and_then(Value::as_str)
-                .unwrap_or("baseline");
+                .unwrap_or("strict");
             let profile = parse_profile(profile_str)?;
             let control_filter = arguments
                 .get("control")
@@ -2131,7 +2131,10 @@ mod tests {
         let host = crate::test_context::host("debian", "hyprland");
         let reader = crate::test_context::reader(crate::test_context::fstrim_enabled());
         let context = crate::test_context::context(&host, &reader);
-        let (_, report) = recorded_check(json!({"section":"SyStEmD","all":true}), &context);
+        let (_, report) = recorded_check(
+            json!({"section":"SyStEmD","all":true,"profile":"baseline"}),
+            &context,
+        );
         assert_eq!(report["results"].as_array().unwrap().len(), 5);
         assert_eq!(report["summary"]["pass"], 0);
         assert_eq!(report["summary"]["not_selected"], 3);
@@ -2139,9 +2142,14 @@ mod tests {
         assert_eq!(report["carried"], 17);
         assert!(reader.requested().is_empty());
 
-        let (_, shown) = recorded_check(json!({"control":"systemd.fstrim", "all":true}), &context);
-        let (_, hidden) =
-            recorded_check(json!({"control":"systemd.fstrim", "all":false}), &context);
+        let (_, shown) = recorded_check(
+            json!({"control":"systemd.fstrim", "all":true, "profile":"baseline"}),
+            &context,
+        );
+        let (_, hidden) = recorded_check(
+            json!({"control":"systemd.fstrim", "all":false, "profile":"baseline"}),
+            &context,
+        );
         assert_eq!(shown["summary"]["pass"], 1);
         assert_eq!(shown["summary"], hidden["summary"]);
         assert_eq!(shown["complete"], true);
@@ -2161,16 +2169,31 @@ mod tests {
         );
         let context = crate::test_context::context(&host, &reader);
         for (arguments, rows, not_applicable, not_selected) in [
-            (json!({"all":true}), 17, 7, 7),
-            (json!({"control":"missing","all":true}), 0, 0, 0),
-            (json!({"section":"UbU","all":true}), 2, 2, 0),
+            (json!({"all":true,"profile":"baseline"}), 17, 7, 7),
             (
-                json!({"control":"systemd", "section":"ubuntu","all":true}),
+                json!({"control":"missing","all":true,"profile":"baseline"}),
                 0,
                 0,
                 0,
             ),
-            (json!({"control":"Systemd","all":true}), 0, 0, 0),
+            (
+                json!({"section":"UbU","all":true,"profile":"baseline"}),
+                2,
+                2,
+                0,
+            ),
+            (
+                json!({"control":"systemd", "section":"ubuntu","all":true,"profile":"baseline"}),
+                0,
+                0,
+                0,
+            ),
+            (
+                json!({"control":"Systemd","all":true,"profile":"baseline"}),
+                0,
+                0,
+                0,
+            ),
         ] {
             let (_, report) = recorded_check(arguments, &context);
             assert_eq!(report["results"].as_array().unwrap().len(), rows);
@@ -2217,7 +2240,10 @@ mod tests {
             &["fedora".to_owned()],
             &[],
         );
-        let (_, mcp) = recorded_check(json!({"control": "fedora", "all": true}), &context);
+        let (_, mcp) = recorded_check(
+            json!({"control": "fedora", "all": true, "profile": "baseline"}),
+            &context,
+        );
         let cli: Value = serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
         let mut mcp_no_ts = mcp.clone();
         let mut cli_no_ts = cli.clone();

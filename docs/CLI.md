@@ -77,7 +77,7 @@ the selected policy. It does not mutate, and it does not request elevation
 merely to turn an unreadable result green.
 
 Options:
-- `--profile <baseline|strict|restrictive>`: Built-in target profile (default: `baseline`).
+- `--profile <baseline|strict|restrictive>`: Built-in target profile (default: `strict`).
 - `--policy <path>`: Custom policy file in TOML or JSON format extending a profile with per-control overrides and expiring exceptions.
 - `--all`: Include every passing control in text output.
 - `--compare <saved-check.json>`: Compare live evaluation against a historical JSON report to detect regression drift and OS platform updates.
@@ -234,7 +234,7 @@ Externally managed controls are not overwritten.
 based on evaluated machine drift, workload personas, and friction ceilings.
 It examines the full eligible compiled catalogue across profiles, then applies
 the workload, dimension, and friction filters. This differs from `check`, which
-defaults to baseline. Only confirmed drift produces a recommendation. An empty
+defaults to strict. Only confirmed drift produces a recommendation. An empty
 list does not establish compliance: unknown, unchecked, and filtered controls
 remain outside that claim. Use `check` for selected-profile completeness.
 
@@ -259,7 +259,7 @@ vector transitions, friction tier breakdowns, and pending restart or signout
 requirements without modifying machine state.
 
 Options:
-- `--profile <baseline|strict|restrictive>`: Target policy profile to simulate (default: `baseline`).
+- `--profile <baseline|strict|restrictive>`: Target policy profile to simulate (default: `strict`).
 - `--policy <path>`: Simulate applying a custom local policy (TOML/JSON) with overrides and active exceptions.
 - `-s, --section <name>`: Simulate changes only in specific posture section(s).
 - `-c, --control <id>`: Simulate changes only for specific control(s).
@@ -530,7 +530,7 @@ a shell.
 `--section` selects a named section from the closed section list.
 
 `--profile` and `--policy` are mutually exclusive. Built-in profiles are ordered:
-`baseline` (the default), `strict`, and `restrictive`. Each is a strict superset
+`baseline`, `strict` (the default), and `restrictive`. Each is a strict superset
 of the one below. No profile in that ladder contains a control that reduces
 security; those require explicit selection and `--accept-risk`.
 

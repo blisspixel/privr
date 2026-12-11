@@ -317,7 +317,7 @@ fn render_overview_for(controls: &[Control], ui: &Ui) -> String {
     ));
     out.push_str(&format!(
         "  {:18} {}\n",
-        ui.paint(style::IDENT, "privr diff"),
+        ui.paint(style::IDENT, "privr plan"),
         ui.paint(
             style::MUTED,
             "Preview eligible changes, current/desired state, and friction"

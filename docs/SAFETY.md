@@ -6,7 +6,7 @@
 rollback, and reporting workflows do not require network access and do not emit
 product telemetry.
 
-The default `baseline` profile preserves updates, encryption, malware protection,
+Every built-in profile, including the default `strict`, preserves updates, encryption, malware protection,
 reputation services, local diagnostic capability, and recovery. Uncertainty fails
 closed and remains visible.
 

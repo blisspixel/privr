@@ -128,10 +128,11 @@ partial rollback honestly.
 ### The profile ladder
 
 Three built-in profiles, ordered, each a strict superset of the one below:
-`baseline` (the default), `strict`, and `restrictive`.
+`baseline`, `strict` (the default), and `restrictive`.
 
-`baseline` is the recommended setting, not a cautious floor. What separates it
-from the deeper levels is the distinction between collection and features:
+privr is opinionated toward refusing optional telemetry, so `strict` is the
+default. `baseline` is the floor beneath it. What separates `baseline` from the
+deeper levels is the distinction between collection and features:
 
 - **Passive continuous collection is disabled.** Data flows that occur whether or
   not the operator uses anything: diagnostic transmission, advertising

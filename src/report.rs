@@ -888,7 +888,7 @@ impl Report {
             ));
         } else if self.summary.drift > 0 {
             out.push('\n');
-            let next = "Next steps: Run 'privr diff' to preview, 'privr fix' to apply safe remediations, or 'privr clean' to purge residue.";
+            let next = "Next: 'privr plan' previews the fixes, 'privr apply' applies them (undo with 'privr undo'), and 'privr clean' removes residue.";
             out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(next, 0)));
             out.push('\n');
         } else if self.complete {
@@ -927,7 +927,11 @@ fn render_scope_meter(
 ) -> String {
     let parts = [pass, other_evaluated, unevaluated];
     let cells = apportion(&parts, width);
-    let (pass_char, other_char, rest_char) = ("=", "!", ".");
+    let (pass_char, other_char, rest_char) = if ui.unicode() {
+        ("█", "█", "░")
+    } else {
+        ("=", "!", ".")
+    };
     let pass_bar = ui.paint(
         style::outcome_style(Outcome::Pass),
         &pass_char.repeat(cells[0]),
@@ -1025,7 +1029,7 @@ fn write_result_row(
     if result.outcome == Outcome::Drift {
         let friction_badge = match result.friction {
             FrictionTier::Tier0Transparent => {
-                ui.paint(style::outcome_style(Outcome::Pass), "transparent")
+                ui.paint(style::outcome_style(Outcome::Pass), "no visible impact")
             }
             FrictionTier::Tier1Cosmetic => ui.paint(style::INFO, "cosmetic"),
             FrictionTier::Tier2WorkflowAltering => ui.paint(style::CAVEAT, "workflow-altering"),
@@ -1035,8 +1039,8 @@ fn write_result_row(
         };
         out.push_str(&format!("               {friction_badge}"));
         if control.is_some_and(|item| item.spec.requires_elevation) {
-            out.push(' ');
-            out.push_str(&ui.paint(style::CAVEAT, "requires elevation"));
+            out.push_str(if ui.unicode() { " · " } else { ", " });
+            out.push_str(&ui.paint(style::CAVEAT, "needs admin"));
         }
         out.push('\n');
     }
@@ -1126,6 +1130,7 @@ pub fn render_purge_preview(
     mode: crate::model::residue::PurgeMode,
     items: &[crate::model::residue::ResiduePreviewItem],
     trim: Option<&crate::model::residue::TrimStatus>,
+    elevated: bool,
 ) -> String {
     let mut out = String::new();
     let header = format!("privr clean (preview, {} mode)\n\n", mode.display_name());
@@ -1154,53 +1159,76 @@ pub fn render_purge_preview(
         .unwrap_or(42)
         .max(42);
 
+    // Selected targets with nothing in them are listed once at the end, so the
+    // preview spends its lines on what will actually be removed.
+    // Unselected targets are summarized once as well: polite-mode retentions by
+    // name, filtered-out targets by count.
+    let mut already_empty: Vec<&str> = Vec::new();
+    let mut kept_polite: Vec<&str> = Vec::new();
+    let mut filtered_out = 0usize;
     for ((_, group_title), group_items) in group_map {
-        out.push_str(&format!("  {}\n", ui.paint(style::HEADING, group_title)));
+        let size_hidden =
+            |item: &crate::model::residue::ResiduePreviewItem| item.requires_elevation && !elevated;
+        let is_empty = |item: &crate::model::residue::ResiduePreviewItem| {
+            item.selected && item.file_count == 0 && item.size_bytes == 0 && !size_hidden(item)
+        };
+        let mut shown = Vec::new();
         for item in group_items {
+            if is_empty(item) {
+                selected_count += 1;
+                already_empty.push(&item.title);
+            } else if !item.selected {
+                retained_count += 1;
+                retained_bytes += item.size_bytes;
+                if item
+                    .retained_reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("polite"))
+                {
+                    kept_polite.push(&item.title);
+                } else {
+                    filtered_out += 1;
+                }
+            } else {
+                shown.push(item);
+            }
+        }
+        if shown.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("  {}\n", ui.paint(style::HEADING, group_title)));
+        for item in shown {
             let size_str = format_byte_size(item.size_bytes);
             let count_str = format!(
                 "{} {}",
                 item.file_count,
                 count_label(item.file_count, "file", "files")
             );
-            let scope_str = format!("{size_str:>9}  ({count_str:>10})");
+            let scope_str = format!("{size_str:>10}  {count_str:>11}");
 
-            if item.selected {
-                selected_count += 1;
-                selected_files += item.file_count;
-                selected_bytes += item.size_bytes;
+            selected_count += 1;
+            selected_files += item.file_count;
+            selected_bytes += item.size_bytes;
 
-                let bullet = if ui.unicode() { "•" } else { "*" };
-                let tag = ui.paint(style::outcome_style(Outcome::Drift), bullet);
-                out.push_str(&format!(
-                    "    {tag} {:<width$} {}\n",
-                    item.title,
-                    ui.paint(style::VALUE, &scope_str),
-                    width = max_title_len
-                ));
-                out.push_str(&format!("      {}\n", item.id));
-                if !item.trade_off.is_empty() {
-                    out.push_str(&format!("      {}\n", item.trade_off));
-                }
+            let bullet = if ui.unicode() { "•" } else { "*" };
+            let tag = ui.paint(style::outcome_style(Outcome::Drift), bullet);
+            let scope = if size_hidden(item) && item.size_bytes == 0 {
+                ui.paint(style::MUTED, "size known after elevation")
             } else {
-                retained_count += 1;
-                retained_bytes += item.size_bytes;
-
-                let bullet = if ui.unicode() { "•" } else { "-" };
-                let tag = ui.paint(style::MUTED, bullet);
-                let note = if let Some(reason) = &item.retained_reason {
-                    format!(" [retained: {reason}]")
-                } else {
-                    " [retained]".to_owned()
-                };
-                out.push_str(&format!(
-                    "    {tag} {:<width$} {}{}\n",
-                    ui.paint(style::MUTED, &item.title),
-                    ui.paint(style::MUTED, &scope_str),
-                    ui.paint(style::MUTED, &note),
-                    width = max_title_len
-                ));
-            }
+                ui.paint(style::VALUE, &scope_str)
+            };
+            out.push_str(&format!(
+                "    {tag} {:<width$} {scope}\n",
+                item.title,
+                width = max_title_len
+            ));
+            let detail = if item.trade_off.is_empty() {
+                item.id.clone()
+            } else {
+                format!("{}: {}", item.id, item.trade_off)
+            };
+            out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(&detail, 6)));
+            out.push('\n');
         }
         out.push('\n');
     }
@@ -1236,31 +1264,72 @@ pub fn render_purge_preview(
         }
     }
 
-    out.push_str("Deletion is permanent; cleanup cannot be rolled back.\n");
+    if !already_empty.is_empty() {
+        let line = format!(
+            "Already empty, nothing to remove: {}.",
+            already_empty.join(", ")
+        );
+        out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(&line, 0)));
+        out.push('\n');
+    }
+    if !kept_polite.is_empty() {
+        let line = format!("Kept by --polite: {}.", kept_polite.join(", "));
+        out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(&line, 0)));
+        out.push('\n');
+    }
+    if filtered_out > 0 {
+        out.push_str(&ui.paint(
+            style::MUTED,
+            &format!(
+                "Not in this selection: {filtered_out} other {}.",
+                count_label(filtered_out, "target", "targets")
+            ),
+        ));
+        out.push('\n');
+    }
+    if !already_empty.is_empty() || !kept_polite.is_empty() || filtered_out > 0 {
+        out.push('\n');
+    }
+
+    let mut notes = vec!["Deletion is permanent; cleanup cannot be rolled back.".to_owned()];
     if items.iter().any(|item| {
         item.selected && item.category == crate::model::residue::ResidueCategory::RecentActivity
     }) {
-        out.push_str("Selected history and recent activity will be removed. Close affected applications first; open applications can recreate records.\n");
+        notes.push("History and recent activity will be removed. Close affected applications first; open applications can recreate records.".to_owned());
     }
     let machine = items
         .iter()
         .filter(|item| item.selected && item.requires_elevation)
         .count();
-    if machine > 0 {
-        out.push_str(&format!(
-            "{machine} system {} run as administrator after confirmation (one UAC prompt). Disk Cleanup sizes are a lower bound; Windows measures update cleanup itself.\n",
+    if machine > 0 && !elevated {
+        notes.push(format!(
+            "{machine} system {} run as administrator after you confirm (one UAC prompt). Disk Cleanup sizes are a lower bound; Windows measures update cleanup itself.",
             count_label(machine, "target", "targets")
         ));
     }
-    out.push_str(&format!(
-        "Plan: {} to clean ({}, {} {}), {} retained ({}).\n",
-        selected_count,
+    for note in notes {
+        out.push_str(&ui.wrap(&note, 0));
+        out.push('\n');
+    }
+    let plan = format!(
+        "Plan: clean {} in {} {} ({} {} found now)",
         format_byte_size(selected_bytes),
+        selected_count,
+        count_label(selected_count, "target", "targets"),
         selected_files,
         count_label(selected_files, "file", "files"),
-        retained_count,
-        format_byte_size(retained_bytes)
-    ));
+    );
+    let retained = if retained_count > 0 {
+        format!(
+            ", keep {retained_count} {} ({})",
+            count_label(retained_count, "target", "targets"),
+            format_byte_size(retained_bytes)
+        )
+    } else {
+        String::new()
+    };
+    out.push_str(&ui.paint(style::HEADING, &format!("{plan}{retained}.")));
+    out.push('\n');
 
     out
 }

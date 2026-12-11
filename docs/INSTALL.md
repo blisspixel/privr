@@ -72,8 +72,9 @@ privr update --yes     # the same without the prompt
 `privr update` is the only command that uses the network, and only when you
 run it. For a binary installed from a release it reads the latest release from
 the GitHub API, downloads the archive and `SHA256SUMS` with the system `curl`,
-verifies the SHA-256 and that the new binary reports the expected version, and
-only then replaces the running executable. It never downgrades. A failed
+verifies the SHA-256 (hashing the archive again immediately before extracting
+it) and that the new binary reports the expected version, and only then
+replaces the running executable. It never downgrades. A failed
 verification exits `4` and changes nothing. See [CLI.md](CLI.md#update) for
 every exit code and the source-checkout mode.
 

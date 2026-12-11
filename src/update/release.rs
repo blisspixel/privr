@@ -509,10 +509,18 @@ pub(crate) fn run_with(
         Ok(expected) => expected,
         Err(error) => return verify_failed(err, out, error.describe()),
     };
-    let Ok(bytes) = fs::read(&archive_path) else {
+    // `tar` reads the archive from disk, so the bytes hashed here must be the
+    // bytes extracted. The scratch directory is private to this user, the
+    // archive is hashed through a handle that (on Windows) denies every
+    // other writer until extraction ends, and the file is hashed again
+    // immediately before `tar` runs. A same-user process could still race
+    // the last re-hash on Unix, but it could equally replace this
+    // executable, so that is not a privilege boundary.
+    let Ok((pinned, bytes)) = open_pinned(&archive_path) else {
         return verify_failed(err, out, "the downloaded archive could not be read");
     };
     let actual = sha256_hex(&bytes);
+    drop(bytes);
     if actual != expected {
         return verify_failed(
             err,
@@ -527,9 +535,17 @@ pub(crate) fn run_with(
     let member = binary_member(latest.version, target);
     let extracted = scratch.0.join("extract");
     let binary = extracted.join(&member);
+    if !archive_matches(&archive_path, &expected) {
+        return verify_failed(
+            err,
+            out,
+            &format!("{archive} changed on disk after its SHA-256 was verified"),
+        );
+    }
     let extracted_ok = fs::create_dir(&extracted).is_ok()
         && host.extract(&archive_path, &member, &extracted).is_ok()
         && fs::symlink_metadata(&binary).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+    drop(pinned);
     if !extracted_ok {
         return verify_failed(err, out, "the archive does not contain the expected binary");
     }
@@ -568,6 +584,54 @@ pub(crate) fn run_with(
         Some(executable),
         0,
     )
+}
+
+/// Open the downloaded archive and read it through the returned handle.
+///
+/// On Windows the handle shares only read access, so no other process can
+/// open the file for writing, rename it, or delete it while the handle is
+/// held; `tar` can still read it. Elsewhere the handle is an ordinary read
+/// handle and [`archive_matches`] closes the remaining gap.
+fn open_pinned(path: &Path) -> io::Result<(fs::File, Vec<u8>)> {
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ
+        options.share_mode(0x0000_0001);
+    }
+    let mut file = options.open(path)?;
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_ARCHIVE_BYTES)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 >= MAX_ARCHIVE_BYTES {
+        return Err(io::Error::other("archive too large"));
+    }
+    Ok((file, bytes))
+}
+
+/// Upper bound on a release archive read into memory.
+const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Whether the archive on disk still has the verified SHA-256.
+fn archive_matches(path: &Path, expected: &str) -> bool {
+    use std::io::Read;
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_ARCHIVE_BYTES)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 >= MAX_ARCHIVE_BYTES
+    {
+        return false;
+    }
+    sha256_hex(&bytes) == expected
 }
 
 /// The operating system's `curl` with fixed, HTTPS-only arguments.
@@ -1366,5 +1430,33 @@ mod tests {
         assert_eq!(code, 4);
         assert!(stderr.contains("restored"));
         assert_eq!(json(&stdout)["result"], "failed");
+    }
+
+    /// False-pass guard: an archive that changes after its hash was
+    /// verified is never handed to `tar`.
+    #[test]
+    fn archive_is_rehashed_and_pinned_before_extraction() {
+        let dir = self_update::create_scratch_dir().expect("scratch");
+        let scratch = Scratch(dir);
+        let path = scratch.0.join(ARCHIVE);
+        fs::write(&path, ARCHIVE_BYTES).expect("write");
+        let expected = sha256_hex(ARCHIVE_BYTES);
+
+        let (pinned, bytes) = open_pinned(&path).expect("open");
+        assert_eq!(sha256_hex(&bytes), expected);
+        // Readers are still allowed while the archive is pinned.
+        assert!(archive_matches(&path, &expected));
+        #[cfg(windows)]
+        {
+            // No other writer can open, replace, or delete it meanwhile.
+            assert!(fs::OpenOptions::new().write(true).open(&path).is_err());
+            assert!(fs::remove_file(&path).is_err());
+        }
+        drop(pinned);
+
+        fs::write(&path, b"swapped after verification").expect("swap");
+        assert!(!archive_matches(&path, &expected));
+        fs::remove_file(&path).expect("remove");
+        assert!(!archive_matches(&path, &expected));
     }
 }

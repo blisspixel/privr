@@ -375,14 +375,21 @@ setting that hides crash prompts is not proof that capture or upload is disabled
 
 ### mDNS publishing
 
-`avahi-daemon` publishes address records unless `disable-publishing` is yes,
-or `publish-addresses`, `publish-hinfo`, and `publish-workstation` are all no.
-The documented defaults are `disable-publishing=no` and `publish-addresses=yes`.
-`systemctl is-active` prints whether the unit is running: `inactive` means
-stopped, and `failed` means the unit failed. A stopped daemon is not
-publishing-off. The check stays unknown unless the merged publish settings
-turn announcements off, or the daemon is active and those settings leave
-announcements on:
+`avahi-daemon` publishes records unless `disable-publishing` is yes. Setting
+`publish-addresses`, `publish-hinfo`, and `publish-workstation` to no stops
+only the host records: static service files and D-Bus clients still publish,
+so those settings alone stay unknown. The documented defaults are
+`disable-publishing=no` and `publish-addresses=yes`. The daemon reads one
+file, `/etc/avahi/avahi-daemon.conf`, with its own parser: there is no
+drop-in directory, group and key names match without regard to case, nothing
+around `=` is trimmed, unknown groups or keys stop the daemon, and a boolean
+is true only when its first character is `y`, `Y`, `1`, `t`, or `T` (so `on`
+is false). A vendor or drop-in layer that is present anyway makes the check
+unknown. `systemctl is-active` prints whether the unit is running: `inactive`
+means stopped, and `failed` means the unit failed. A stopped daemon is not
+publishing-off. The check stays unknown unless `disable-publishing` is yes,
+or the daemon is active and the settings leave host records on:
+[avahi-daemon source](https://github.com/avahi/avahi/blob/master/avahi-daemon/main.c),
 [avahi-daemon.conf](https://manpages.debian.org/testing/avahi-daemon/avahi-daemon.conf.5.en.html)
 and
 [systemctl](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html).

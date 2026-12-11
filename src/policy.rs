@@ -207,10 +207,45 @@ struct PolicyExceptionJson {
     expires: String,
 }
 
+/// The largest policy or saved report file privr reads. Real policies are a
+/// few kilobytes; the cap stops a device or a huge file exhausting memory.
+pub const MAX_INPUT_FILE_BYTES: u64 = 1024 * 1024;
+
+/// Read a regular file of at most `limit` bytes as UTF-8 text.
+///
+/// The path is checked to be a regular file before it is opened, so a FIFO
+/// or device is never opened, and the opened handle is checked again. The
+/// limit is enforced while reading, not only from metadata, because a file
+/// can grow and some special files report a size of zero.
+pub fn read_bounded_text(path: &Path, limit: u64) -> Result<String, String> {
+    use std::io::Read;
+    let not_regular = || "is not a regular file".to_owned();
+    let too_large = || format!("is larger than {} KiB", limit / 1024);
+    let metadata = fs::metadata(path).map_err(|e| e.to_string())?;
+    if !metadata.is_file() {
+        return Err(not_regular());
+    }
+    if metadata.len() > limit {
+        return Err(too_large());
+    }
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err(not_regular());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    String::from_utf8(bytes).map_err(|_| "is not UTF-8 text".to_owned())
+}
+
 impl CustomPolicy {
     /// Load, parse, and validate a custom policy from a file path.
     pub fn from_file(path: &Path) -> Result<Self, String> {
-        let content = fs::read_to_string(path).map_err(|e| {
+        let content = read_bounded_text(path, MAX_INPUT_FILE_BYTES).map_err(|e| {
             format!(
                 "privr: failed to read policy file '{}': {e}",
                 path.display()
@@ -580,6 +615,34 @@ impl CustomPolicy {
 mod tests {
     use super::*;
     use std::str::FromStr;
+
+    #[test]
+    fn policy_files_are_bounded_and_must_be_regular() {
+        let path = std::env::temp_dir().join(format!(
+            "privr-policy-bounded-test-{}.toml",
+            std::process::id()
+        ));
+        let mut big = b"schema = 1\nextends = \"builtin:baseline@0.1\"\n".to_vec();
+        big.resize(
+            usize::try_from(MAX_INPUT_FILE_BYTES).expect("cap fits") + 1,
+            b'#',
+        );
+        fs::write(&path, &big).expect("write");
+        let error = CustomPolicy::from_file(&path).expect_err("oversized");
+        assert!(error.contains("larger than"), "{error}");
+        assert!(read_bounded_text(&path, 8).is_err());
+        let text = read_bounded_text(&path, MAX_INPUT_FILE_BYTES + 1).expect("within cap");
+        assert_eq!(text.len(), big.len());
+        let _ = fs::remove_file(&path);
+
+        let error = CustomPolicy::from_file(&std::env::temp_dir()).expect_err("directory");
+        assert!(error.contains("regular file"), "{error}");
+        #[cfg(unix)]
+        {
+            let error = CustomPolicy::from_file(Path::new("/dev/zero")).expect_err("device");
+            assert!(error.contains("regular file"), "{error}");
+        }
+    }
 
     #[test]
     fn parse_valid_toml_policy() {

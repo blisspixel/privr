@@ -2132,6 +2132,11 @@ mod tests {
                     Target::FstrimAdmin,
                     Target::FstrimLib,
                     Target::FstrimVendor,
+                    Target::SystemdRuntime,
+                    Target::FstrimServiceEtc,
+                    Target::FstrimServiceRun,
+                    Target::FstrimServiceLocal,
+                    Target::FstrimServiceUsr,
                 ],
             ),
             (
@@ -2426,6 +2431,11 @@ mod tests {
                     Target::FstrimAdmin,
                     Target::FstrimLib,
                     Target::FstrimVendor,
+                    Target::SystemdRuntime,
+                    Target::FstrimServiceEtc,
+                    Target::FstrimServiceRun,
+                    Target::FstrimServiceLocal,
+                    Target::FstrimServiceUsr,
                 ],
             ),
         ] {
@@ -2851,6 +2861,107 @@ mod tests {
             Some(Uncertainty::Malformed)
         );
         assert_eq!(report.summary.pass, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fstrim_enabled_timer_does_not_pass_without_systemd_or_a_runnable_service() {
+        use crate::engine::evaluate::Uncertainty;
+        use crate::model::evidence::{DenialReason, Evidence};
+        use crate::model::host::ManagementSource;
+        use crate::platform::linux::evidence::Target;
+        use crate::test_context::{fstrim_enabled, fstrim_runtime, text, with_entries};
+
+        let host = crate::test_context::host("arch", "hyprland");
+        let check = |entries: Vec<(Target, Evidence)>| {
+            let reader = crate::test_context::reader(entries);
+            let context = crate::test_context::context(&host, &reader);
+            let report = Report::build_with_context(
+                &context,
+                Some("baseline"),
+                None,
+                &["systemd.fstrim".to_owned()],
+                &[],
+            );
+            (reader, report)
+        };
+        const SERVICE: &[u8] = b"[Service]\nExecStart=fstrim -a\n# /home/secret-user\n";
+
+        // Container, chroot, or WSL without systemd: the wants symlink and
+        // both unit files are present, and the timer never starts.
+        let (reader, report) = check(with_entries(
+            fstrim_enabled(),
+            fstrim_runtime(false, Some((Target::FstrimServiceUsr, SERVICE))),
+        ));
+        let result = &report.results[0];
+        assert_eq!(result.outcome, Outcome::Unknown);
+        assert_ne!(result.outcome, Outcome::Pass);
+        assert_eq!(result.observation_reason, Some(Uncertainty::Unsupported));
+        assert_eq!(report.summary.pass, 0);
+        assert!(!report.complete);
+        let note = result.note.as_deref().expect("note");
+        assert!(note.contains("systemd is not the running init system"));
+        assert!(!note.contains('/'));
+        assert!(reader.requested().contains(&Target::SystemdRuntime));
+        assert!(!reader.requested().contains(&Target::FstrimServiceEtc));
+
+        // The runtime marker cannot be read: never a pass.
+        let (_, report) = check(with_entries(
+            fstrim_enabled(),
+            [(
+                Target::SystemdRuntime,
+                Evidence::Denied {
+                    source: ManagementSource::LocalPolicy,
+                    reason: DenialReason::Permission,
+                },
+            )],
+        ));
+        assert_eq!(report.results[0].outcome, Outcome::Unknown);
+        assert_eq!(report.summary.pass, 0);
+
+        // fstrim.service masked by an empty admin or runtime unit file.
+        for masked_at in [Target::FstrimServiceEtc, Target::FstrimServiceRun] {
+            let (_, report) = check(with_entries(fstrim_enabled(), [(masked_at, text(b""))]));
+            let result = &report.results[0];
+            assert_eq!(result.outcome, Outcome::Drift, "{masked_at:?}");
+            assert_ne!(result.outcome, Outcome::Pass);
+            assert_eq!(result.observed.as_deref(), Some("disabled"));
+            let note = result.note.as_deref().expect("note");
+            assert!(note.contains("masked"));
+            assert!(!note.contains('/'));
+        }
+
+        // No fstrim.service anywhere: the timer has nothing to start.
+        let (_, report) = check(with_entries(fstrim_enabled(), fstrim_runtime(true, None)));
+        assert_eq!(report.results[0].outcome, Outcome::Drift);
+        assert_eq!(report.summary.pass, 0);
+
+        // An unreadable service unit file stops the conclusion.
+        let (_, report) = check(with_entries(
+            fstrim_enabled(),
+            [(
+                Target::FstrimServiceEtc,
+                Evidence::Denied {
+                    source: ManagementSource::LocalPolicy,
+                    reason: DenialReason::Permission,
+                },
+            )],
+        ));
+        assert_eq!(report.results[0].outcome, Outcome::Unknown);
+        assert_eq!(report.summary.pass, 0);
+
+        // Running systemd and a loadable service in the admin directory:
+        // the admin file wins over a masked lower layer and passes.
+        let (_, report) = check(with_entries(
+            fstrim_enabled(),
+            [
+                (Target::FstrimServiceEtc, text(SERVICE)),
+                (Target::FstrimServiceUsr, text(b"")),
+            ],
+        ));
+        assert_eq!(report.results[0].outcome, Outcome::Pass);
+        let json = serde_json::to_string(&report).expect("json");
+        assert!(!json.contains("secret-user"));
     }
 
     fn empty_report() -> Report {

@@ -1,7 +1,8 @@
 //! Desktop-independent network exposure and thumbnail observations.
 //!
-//! NetworkManager and Avahi share one drop-in merge. systemd-resolved is read
-//! from its D-Bus properties. Thumbnail presence is the cache directory itself.
+//! NetworkManager configuration is a drop-in merge. avahi-daemon reads one
+//! file with its own parser. systemd-resolved is read from its D-Bus
+//! properties. Thumbnail presence is the cache directory itself.
 //! Recorded observations never fall back to the live machine.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -288,42 +289,85 @@ fn connectivity(files: &NmFiles) -> Result<Resolution, Uncertainty> {
     ))
 }
 
+/// Groups avahi-daemon accepts. Any other group makes the daemon refuse
+/// to load its configuration (avahi-daemon/main.c `load_config_file`).
+const AVAHI_GROUPS: &[&str] = &["server", "publish", "wide-area", "reflector", "rlimits"];
+
+/// Keys avahi-daemon accepts in `[publish]`. Any other key, including a
+/// known key with trailing whitespace before `=`, makes it refuse to load.
+const AVAHI_PUBLISH_KEYS: &[&str] = &[
+    "publish-addresses",
+    "publish-hinfo",
+    "publish-workstation",
+    "publish-domain",
+    "publish-resolv-conf-dns-servers",
+    "disable-publishing",
+    "disable-user-service-publishing",
+    "add-service-cookie",
+    "publish-dns-servers",
+    "publish-a-on-ipv6",
+    "publish-aaaa-on-ipv4",
+];
+
+/// avahi-daemon/ini-file-parser.c reads lines with `fgets` into a 1024-byte
+/// buffer. A longer line is split into two, which this decoder does not
+/// model.
+const AVAHI_MAX_LINE_BYTES: usize = 1022;
+
 /// Publish settings decide whether the daemon announces this host.
 ///
-/// `systemctl is-active` prints whether the unit is running. `inactive` means
-/// stopped, and `failed` means the unit failed. Neither state is
-/// `disable-publishing`, which defaults to no. `publish-addresses` defaults
-/// to yes, so a stopped daemon with those defaults stays unknown.
+/// avahi-daemon reads exactly one file, `/etc/avahi/avahi-daemon.conf` (or
+/// the file named by `-f`). Upstream has no vendor file and no drop-in
+/// directory. When such a layer is present anyway, a distribution build may
+/// read it, so the result is undetermined rather than guessed.
+///
+/// Only `disable-publishing` turns announcements off. `publish-addresses`,
+/// `publish-hinfo`, and `publish-workstation` stop the host records, but
+/// static service files and D-Bus clients still publish services. A
+/// stopped daemon has not been shown to be configured off: the next start
+/// uses these settings, so it stays unknown unless publishing is disabled.
 fn publishing(files: &AvahiFiles) -> Result<Resolution, Uncertainty> {
     if let Activity::Unknown(reason) = files.active {
         return Err(reason);
     }
-    let selected = ordered_avahi(files)?;
-    let mut values: BTreeMap<String, (String, ManagementSource)> = BTreeMap::new();
-    for (file, source) in selected {
-        for (key, value) in assignments(&file, "publish")? {
-            if matches!(
-                key.as_str(),
-                "disable-publishing"
-                    | "publish-addresses"
-                    | "publish-hinfo"
-                    | "publish-workstation"
-            ) {
-                values.insert(key, (value, source));
-            }
-        }
+    let unread_layer = [
+        &files.vendor_main,
+        &files.vendor_dropin,
+        &files.run_dropin,
+        &files.etc_dropin,
+    ]
+    .into_iter()
+    .any(avahi_layer_present);
+    if unread_layer {
+        return Ok(undetermined_with(
+            "A vendor or drop-in avahi-daemon configuration is present. Upstream avahi-daemon reads only its one configuration file, but a distribution build that reads these layers could differ, so the effective publish settings are not established.",
+        ));
     }
-    let flag = |key: &str, default: bool| -> Result<(bool, ManagementSource), Uncertainty> {
+    let text = match &files.etc_main {
+        LayerBody::Absent | LayerBody::File(ConfigurationFile::Absent) => {
+            return Ok(undetermined_with(
+                "avahi-daemon.conf is absent. The daemon does not start without it, so a running daemon was started from a different file.",
+            ));
+        }
+        LayerBody::Unreadable(reason) | LayerBody::File(ConfigurationFile::Uncertain(reason)) => {
+            return Err(*reason);
+        }
+        LayerBody::Directory { .. } => return Err(Uncertainty::Malformed),
+        // A link to the null device reads as an empty file: every default.
+        LayerBody::File(ConfigurationFile::Mask) => "",
+        LayerBody::File(file) => validated_keyfile_text(file)?.unwrap_or(""),
+    };
+    let values = avahi_publish_settings(text)?;
+    let flag = |key: &str, default: bool| -> (bool, ManagementSource) {
         match values.get(key) {
-            Some((value, source)) => Ok((parse_bool(value)?, *source)),
-            None => Ok((default, ManagementSource::Default)),
+            Some(value) => (*value, ManagementSource::User),
+            None => (default, ManagementSource::Default),
         }
     };
-    let (disable_publishing, disable_source) = flag("disable-publishing", false)?;
-    let (addresses, address_source) = flag("publish-addresses", true)?;
-    let (hinfo, hinfo_source) = flag("publish-hinfo", false)?;
-    let (workstation, workstation_source) = flag("publish-workstation", false)?;
-    let publishing = !disable_publishing && (addresses || hinfo || workstation);
+    let (disable_publishing, disable_source) = flag("disable-publishing", false);
+    let (addresses, address_source) = flag("publish-addresses", true);
+    let (hinfo, hinfo_source) = flag("publish-hinfo", false);
+    let (workstation, workstation_source) = flag("publish-workstation", false);
     let activity = match files.active {
         Activity::Active => "active",
         Activity::Inactive => "inactive",
@@ -336,30 +380,114 @@ fn publishing(files: &AvahiFiles) -> Result<Resolution, Uncertainty> {
         yes_no(hinfo),
         yes_no(workstation)
     );
-    let explicit = [
-        disable_source,
-        address_source,
-        hinfo_source,
-        workstation_source,
-    ]
-    .into_iter()
-    .find(|source| *source != ManagementSource::Default)
-    .unwrap_or(ManagementSource::Default);
-    // A unit that is not running has not been shown to be configured off.
-    // The next start uses these publish settings. Only those settings can
-    // establish that announcements are off.
-    if publishing && files.active != Activity::Active {
-        let mut resolution =
-            Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::Unknown);
-        resolution.note = Some(format!(
-            "{note}. The service is not active, so this does not establish that publishing is off."
+    if disable_publishing {
+        return Ok(noted(
+            Resolution::determined(disabled(), disable_source),
+            note,
         ));
-        return Ok(resolution);
     }
-    Ok(noted(
-        Resolution::determined(if publishing { enabled() } else { disabled() }, explicit),
-        note,
-    ))
+    if files.active != Activity::Active {
+        return Ok(undetermined_with(format!(
+            "{note}. The service is not active, so this does not establish that publishing is off."
+        )));
+    }
+    if !(addresses || hinfo || workstation) {
+        return Ok(undetermined_with(format!(
+            "{note}. Host records are off, but static service files and D-Bus clients can still announce this host. Only disable-publishing turns publishing off."
+        )));
+    }
+    let explicit = [address_source, hinfo_source, workstation_source]
+        .into_iter()
+        .find(|source| *source != ManagementSource::Default)
+        .unwrap_or(ManagementSource::Default);
+    Ok(noted(Resolution::determined(enabled(), explicit), note))
+}
+
+fn undetermined_with(note: impl Into<String>) -> Resolution {
+    let mut resolution =
+        Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::Unknown);
+    resolution.note = Some(note.into());
+    resolution
+}
+
+/// A layer upstream avahi-daemon does not read, but that could matter.
+fn avahi_layer_present(layer: &LayerBody) -> bool {
+    match layer {
+        LayerBody::Absent | LayerBody::File(ConfigurationFile::Absent) => false,
+        LayerBody::Directory {
+            listing: DirectoryListing::Absent,
+            ..
+        } => false,
+        LayerBody::Directory {
+            listing: DirectoryListing::Complete(names),
+            ..
+        } => !names.is_empty(),
+        _ => true,
+    }
+}
+
+/// Decode `[publish]` the way avahi-daemon itself does.
+///
+/// Follows avahi-daemon/ini-file-parser.c and main.c: leading spaces and
+/// tabs are skipped, the line ends at the first carriage return, `#` and `%`
+/// start comments, group and key names match without regard to ASCII case,
+/// and nothing else is trimmed. A line the daemon would reject is malformed
+/// here. The daemon applies duplicate keys in reverse file order; a
+/// duplicate that disagrees is reported as undetermined instead.
+fn avahi_publish_settings(text: &str) -> Result<BTreeMap<String, bool>, Uncertainty> {
+    let mut group: Option<String> = None;
+    let mut found: BTreeMap<String, bool> = BTreeMap::new();
+    for raw in text.split('\n') {
+        if raw.len() > AVAHI_MAX_LINE_BYTES {
+            return Err(Uncertainty::Undetermined);
+        }
+        let line = raw.trim_start_matches([' ', '\t']);
+        let line = line.split('\r').next().unwrap_or_default();
+        if line.is_empty() || line.starts_with(['#', '%']) {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            let Some((name, _)) = rest.split_once(']') else {
+                return Err(Uncertainty::Malformed);
+            };
+            let name = name.to_ascii_lowercase();
+            if !AVAHI_GROUPS.contains(&name.as_str()) {
+                return Err(Uncertainty::Malformed);
+            }
+            group = Some(name);
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(Uncertainty::Malformed);
+        };
+        let Some(current) = group.as_deref() else {
+            return Err(Uncertainty::Malformed);
+        };
+        if current != "publish" {
+            continue;
+        }
+        let key = key.to_ascii_lowercase();
+        if !AVAHI_PUBLISH_KEYS.contains(&key.as_str()) {
+            return Err(Uncertainty::Malformed);
+        }
+        let decoded = avahi_is_yes(value);
+        if found
+            .insert(key, decoded)
+            .is_some_and(|previous| previous != decoded)
+        {
+            return Err(Uncertainty::Undetermined);
+        }
+    }
+    Ok(found)
+}
+
+/// avahi-daemon `is_yes`: only the first character counts. `on`, `enable`,
+/// and an empty value are all false; `true`, `yes`, and `1` are true.
+fn avahi_is_yes(value: &str) -> bool {
+    matches!(
+        value.as_bytes().first(),
+        Some(b'y' | b'Y' | b'1' | b't' | b'T')
+    )
 }
 
 enum NmIntern {
@@ -421,41 +549,6 @@ fn ordered_nm(files: &NmFiles) -> Result<NmLayers, Uncertainty> {
         files: ordered,
         intern,
     })
-}
-
-fn ordered_avahi(
-    files: &AvahiFiles,
-) -> Result<Vec<(ConfigurationFile, ManagementSource)>, Uncertainty> {
-    let mut ordered = Vec::new();
-    push_file(
-        &mut ordered,
-        &files.vendor_main,
-        ManagementSource::LocalPolicy,
-    )?;
-    let run_names = directory_names(&files.run_dropin)?;
-    let etc_names = directory_names(&files.etc_dropin)?;
-    let mut hidden = run_names;
-    hidden.extend(etc_names.iter().cloned());
-    push_directory(
-        &mut ordered,
-        &files.vendor_dropin,
-        &hidden,
-        ManagementSource::LocalPolicy,
-    )?;
-    push_directory(
-        &mut ordered,
-        &files.run_dropin,
-        &etc_names,
-        ManagementSource::LocalPolicy,
-    )?;
-    push_file(&mut ordered, &files.etc_main, ManagementSource::User)?;
-    push_directory(
-        &mut ordered,
-        &files.etc_dropin,
-        &BTreeSet::new(),
-        ManagementSource::User,
-    )?;
-    Ok(ordered)
 }
 
 fn directory_names(layer: &LayerBody) -> Result<BTreeSet<Vec<u8>>, Uncertainty> {
@@ -701,58 +794,6 @@ fn apply_nm_intern_connectivity(
         }
     }
     Ok(())
-}
-
-fn assignments(
-    file: &ConfigurationFile,
-    section: &str,
-) -> Result<Vec<(String, String)>, Uncertainty> {
-    let Some(text) = validated_keyfile_text(file)? else {
-        return Ok(Vec::new());
-    };
-    let mut relevant = false;
-    let mut found = Vec::new();
-    for line in text.split('\n') {
-        if line.len() > 4096 {
-            return Err(Uncertainty::Undetermined);
-        }
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.contains('\r') {
-            return Err(Uncertainty::Malformed);
-        }
-        let line = line.trim_matches([' ', '\t']);
-        if line.is_empty() || line.starts_with(['#', ';']) {
-            continue;
-        }
-        if line.ends_with('\\') {
-            return Err(Uncertainty::Malformed);
-        }
-        if line.starts_with('[') {
-            let Some(name) = line
-                .strip_prefix('[')
-                .and_then(|rest| rest.strip_suffix(']'))
-            else {
-                return Err(Uncertainty::Malformed);
-            };
-            if name.contains(['[', ']']) {
-                return Err(Uncertainty::Malformed);
-            }
-            relevant = name == section;
-            continue;
-        }
-        if !relevant {
-            continue;
-        }
-        let Some((key, raw)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim_matches([' ', '\t']);
-        if key.is_empty() || key.chars().any(|ch| ch.is_whitespace()) {
-            return Err(Uncertainty::Malformed);
-        }
-        found.push((key.to_owned(), raw.trim_matches([' ', '\t']).to_owned()));
-    }
-    Ok(found)
 }
 
 fn parse_bool(value: &str) -> Result<bool, Uncertainty> {
@@ -1656,7 +1697,22 @@ mod tests {
 
     #[test]
     fn avahi_fixtures_cover_defaults_overrides_and_absence() {
+        let mut stock = absent_avahi();
+        stock.etc_main = text_file(b"[server]\nuse-ipv4=yes\n");
         let (outcome, note) = checked(
+            "avahi.mdns.publishing",
+            "strict",
+            ExposureRecords {
+                avahi: Some(stock),
+                ..ExposureRecords::default()
+            },
+        );
+        assert_eq!(outcome, Outcome::Drift);
+        assert!(note.unwrap().contains("publish-addresses yes"));
+
+        // The daemon does not start without its one file. A running daemon
+        // with no file was started from somewhere this probe did not read.
+        let (outcome, _) = checked(
             "avahi.mdns.publishing",
             "strict",
             ExposureRecords {
@@ -1664,8 +1720,7 @@ mod tests {
                 ..ExposureRecords::default()
             },
         );
-        assert_eq!(outcome, Outcome::Drift);
-        assert!(note.unwrap().contains("publish-addresses yes"));
+        assert_eq!(outcome, Outcome::Unknown);
 
         let mut disabled = absent_avahi();
         disabled.etc_main = text_file(b"[publish]\ndisable-publishing=yes\n");
@@ -1679,14 +1734,53 @@ mod tests {
         );
         assert_eq!(outcome, Outcome::Pass);
 
+        // avahi-daemon reads no drop-in directory. A drop-in that says
+        // disable-publishing is not in effect and must never pass.
         let mut drop_in = absent_avahi();
         drop_in.etc_main = text_file(b"[publish]\npublish-addresses=yes\n");
         drop_in.etc_dropin = dropin("10-quiet.conf", b"[publish]\ndisable-publishing=yes\n");
-        let (outcome, _) = checked(
+        let (outcome, note) = checked(
             "avahi.mdns.publishing",
             "strict",
             ExposureRecords {
                 avahi: Some(drop_in),
+                ..ExposureRecords::default()
+            },
+        );
+        assert_eq!(outcome, Outcome::Unknown);
+        assert_ne!(outcome, Outcome::Pass);
+        assert!(note.unwrap().contains("drop-in"));
+        for layer in 0..4 {
+            let mut layered = absent_avahi();
+            layered.etc_main = text_file(b"[publish]\ndisable-publishing=yes\n");
+            let body = dropin("10-loud.conf", b"[publish]\ndisable-publishing=no\n");
+            match layer {
+                0 => layered.vendor_main = text_file(b"[publish]\ndisable-publishing=no\n"),
+                1 => layered.vendor_dropin = body,
+                2 => layered.run_dropin = body,
+                _ => layered.etc_dropin = LayerBody::Unreadable(Uncertainty::Denied),
+            }
+            let (outcome, _) = checked(
+                "avahi.mdns.publishing",
+                "strict",
+                ExposureRecords {
+                    avahi: Some(layered),
+                    ..ExposureRecords::default()
+                },
+            );
+            assert_eq!(outcome, Outcome::Unknown, "layer {layer}");
+        }
+        let mut empty_layer = absent_avahi();
+        empty_layer.etc_main = text_file(b"[publish]\ndisable-publishing=yes\n");
+        empty_layer.etc_dropin = LayerBody::Directory {
+            listing: DirectoryListing::Complete(Vec::new()),
+            files: BTreeMap::new(),
+        };
+        let (outcome, _) = checked(
+            "avahi.mdns.publishing",
+            "strict",
+            ExposureRecords {
+                avahi: Some(empty_layer),
                 ..ExposureRecords::default()
             },
         );
@@ -1824,13 +1918,126 @@ mod tests {
                 ..ExposureRecords::default()
             },
         );
-        assert_eq!(outcome, Outcome::Pass);
+        assert_eq!(outcome, Outcome::Unknown);
+        assert_ne!(outcome, Outcome::Pass);
         let note = note.expect("note");
         assert!(note.contains("publish-addresses no"));
         assert!(note.contains("publish-hinfo no"));
         assert!(note.contains("publish-workstation no"));
-        assert!(!note.contains("does not establish"));
         assert!(!note.contains('/'));
+
+        // Host records off does not stop static or D-Bus services from
+        // being announced, even while the daemon runs.
+        let mut quiet_running = absent_avahi();
+        quiet_running.etc_main = text_file(
+            b"[publish]\npublish-addresses=no\npublish-hinfo=no\npublish-workstation=no\n",
+        );
+        let (outcome, note) = checked(
+            "avahi.mdns.publishing",
+            "strict",
+            ExposureRecords {
+                avahi: Some(quiet_running),
+                ..ExposureRecords::default()
+            },
+        );
+        assert_eq!(outcome, Outcome::Unknown);
+        assert_ne!(outcome, Outcome::Pass);
+        assert!(note.unwrap().contains("static service files"));
+    }
+
+    #[test]
+    fn avahi_decoder_matches_the_daemon_parser() {
+        // is_yes reads only the first character.
+        for (value, expected) in [
+            ("yes", true),
+            ("Yes", true),
+            ("true", true),
+            ("T", true),
+            ("1", true),
+            ("yesno", true),
+            ("on", false),
+            ("ON", false),
+            ("enable", false),
+            ("no", false),
+            ("", false),
+            (" yes", false),
+        ] {
+            assert_eq!(avahi_is_yes(value), expected, "{value:?}");
+        }
+        // Group and key names match without regard to ASCII case.
+        let values =
+            avahi_publish_settings("[PUBLISH]\nDisable-Publishing=yes\n").expect("decoded");
+        assert_eq!(values.get("disable-publishing"), Some(&true));
+        // Leading whitespace is skipped, `%` starts a comment, and a
+        // carriage return ends the line.
+        let values =
+            avahi_publish_settings("% note\n  [publish]\n\tdisable-publishing=yes\r ignored\n")
+                .expect("decoded");
+        assert_eq!(values.get("disable-publishing"), Some(&true));
+        // The daemon refuses these files, so nothing is established.
+        for text in [
+            "[publish]\ndisable-publishing = yes\n",
+            "[publish]\nunknown-key=yes\n",
+            "[ publish ]\ndisable-publishing=yes\n",
+            "[unknown]\n",
+            "disable-publishing=yes\n",
+            "[publish]\ndisable-publishing\n",
+            "[publish\n",
+        ] {
+            assert_eq!(
+                avahi_publish_settings(text),
+                Err(Uncertainty::Malformed),
+                "{text:?}"
+            );
+        }
+        // Disagreeing duplicates and over-long lines are not guessed.
+        assert_eq!(
+            avahi_publish_settings("[publish]\ndisable-publishing=yes\ndisable-publishing=no\n"),
+            Err(Uncertainty::Undetermined)
+        );
+        let long = format!("[publish]\n#{}\ndisable-publishing=yes\n", "x".repeat(1100));
+        assert_eq!(
+            avahi_publish_settings(&long),
+            Err(Uncertainty::Undetermined)
+        );
+        // Keys in other groups are not publish settings.
+        let values = avahi_publish_settings("[server]\ndisable-publishing=yes\n").expect("decoded");
+        assert!(values.is_empty());
+    }
+
+    #[test]
+    fn avahi_values_the_daemon_reads_as_no_never_pass() {
+        for text in [
+            b"[publish]\ndisable-publishing=on\n".as_slice(),
+            b"[publish]\ndisable-publishing=enable\n".as_slice(),
+            b"[publish]\ndisable-publishing=\n".as_slice(),
+            b"[publish]\ndisable-publishing = yes\n".as_slice(),
+            b"[server]\ndisable-publishing=yes\n".as_slice(),
+            b"# [publish]\n# disable-publishing=yes\n".as_slice(),
+        ] {
+            let mut files = absent_avahi();
+            files.etc_main = text_file(text);
+            let (outcome, _) = checked(
+                "avahi.mdns.publishing",
+                "strict",
+                ExposureRecords {
+                    avahi: Some(files),
+                    ..ExposureRecords::default()
+                },
+            );
+            assert_ne!(outcome, Outcome::Pass, "{}", String::from_utf8_lossy(text));
+        }
+        let mut upper = absent_avahi();
+        upper.etc_main = text_file(b"[Publish]\nDISABLE-PUBLISHING=True\n");
+        let (outcome, _) = checked(
+            "avahi.mdns.publishing",
+            "strict",
+            ExposureRecords {
+                avahi: Some(upper),
+                ..ExposureRecords::default()
+            },
+        );
+        assert_eq!(outcome, Outcome::Pass);
     }
 
     #[test]

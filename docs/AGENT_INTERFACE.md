@@ -98,6 +98,13 @@ continue to use `initialize` with `2024-11-05` or `2025-11-25`.
 Tool annotations in the two newer revisions reflect the launch mode and
 treat the doctor storage probe conservatively.
 
+The `policy` and `compare` arguments take inline TOML or JSON, or a file
+path. A path must be absolute and name a local regular file of at most 1 MiB.
+Network paths (`\\host\share`), device paths (`\\.\`, `\\?\`, `/dev/zero`),
+FIFOs, and on Windows any path through a symbolic link or junction are
+refused before anything is opened. A file that does not parse is reported
+with its line number only, never with its content.
+
 Tool validation and permission refusals return `isError: true` with a
 diagnostic in the tool result. Malformed tool-call envelopes and unknown tools
 return JSON-RPC errors.

@@ -900,7 +900,7 @@ fn cleanup_preview_counts_and_execution_receipts_describe_the_same_fixture() {
         .args(["clean", "--control", "dev.residue.pip-cache", "--preview"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("1 file)"));
+        .stdout(predicate::str::contains("(1 file found now)"));
     assert_preserved(std::slice::from_ref(&path));
     assert!(!fixture.0.join("override/state/privr/transactions").exists());
 

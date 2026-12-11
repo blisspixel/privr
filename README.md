@@ -104,7 +104,9 @@ PowerShell session-only history is implemented as a guided review control
 with [its scope and tradeoffs](docs/PRIVACY_RESIDUE.md#shell-command-histories) documented.
 Privacy cleanup is implemented (`privr clean`, alias `privr purge`), thorough by
 default across supported caches, temporary residue, recent-file lists, and saved
-PowerShell ConsoleHost history. One preview and confirmation approves permanent
+PowerShell ConsoleHost history. On Windows it also covers at least everything
+Disk Cleanup covers, including Windows Update cleanup, `Windows.old`, and the
+Recycle Bin, through one UAC prompt. One preview and confirmation approves permanent
 deletion; `--yes` confirms it in scripts. Close affected applications first,
 because they can recreate records. `--polite` offers reduced cleanup. Browser
 cookies, browser history, and site/session storage are not implemented targets

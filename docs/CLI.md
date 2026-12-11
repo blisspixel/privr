@@ -282,6 +282,20 @@ platform. Browser cookies, browser history, and persistent site/session data do
 not yet have cleanup adapters. Their absence is a coverage gap, not proof that
 those traces are gone.
 
+On Windows the thorough default also covers at least everything Disk Cleanup
+covers ([decision 13a](DECISIONS.md#13a-cleanup-covers-at-least-what-windows-disk-cleanup-covers)).
+The `windows.system.*` targets are machine scope: system Temp of any age, the
+Windows Update download cache, system memory dumps, system error reports, and a
+Disk Cleanup sweep with every registered handler except Downloads and File
+History. The sweep empties the Recycle Bin, removes `Windows.old` (no going back
+to the previous Windows version), and removes superseded update backups
+(installed updates can no longer be uninstalled). It reports the measured
+free-space gain rather than file counts. User-scope targets run first; machine
+targets then run in one elevated session. A terminal confirmation raises the UAC
+prompt; scripts pass `--elevate` (`-e`). Without elevation, or when the prompt
+is declined, those targets are listed as not run and the exit code reflects only
+what ran. `--polite` keeps the Disk Cleanup sweep out of scope.
+
 In a terminal, `clean` displays the selected targets and tradeoffs, then asks for
 one confirmation. Without a terminal it previews unless `--yes` is supplied.
 `clean --yes` confirms permanent cleanup of the selected scope, including

@@ -398,6 +398,7 @@ mod windows_impl {
         let args_b64 = base64_encode(cmdline.as_bytes());
         format!(
             "$ErrorActionPreference = 'Stop'; \
+             $ProgressPreference = 'SilentlyContinue'; \
              try {{ \
                  $exe = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{exe_b64}')); \
                  $argList = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{args_b64}')); \
@@ -739,6 +740,8 @@ mod tests {
         let script = build_powershell_elevation_script(hostile_exe, hostile_args);
         assert!(!script.contains("INJECTED"));
         assert!(!script.contains('\u{2019}'));
+        // Progress records would leak to a redirected stderr as CLIXML.
+        assert!(script.contains("$ProgressPreference = 'SilentlyContinue'"));
 
         // Verify PowerShell decodes the exact hostile arguments without executing them.
         let exe_b64 = base64_encode(hostile_exe.as_bytes());

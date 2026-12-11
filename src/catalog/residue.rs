@@ -15,6 +15,7 @@ pub static WINDOWS_RESIDUE_TARGETS: &[ResidueSpec] = &[ResidueSpec {
     trade_off: String::new(),
     polite_retained: false,
     requires_risk_ack: false,
+    requires_elevation: false,
 }];
 
 /// Returns all reviewed residue target specifications for the current platform.
@@ -48,6 +49,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Applications or installers running in the background may re-create scratch files.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "windows.residue.crash-dumps".to_owned(),
@@ -57,6 +59,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Removes diagnostic post-mortem information for recently crashed applications.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "windows.residue.thumbnail-cache".to_owned(),
@@ -66,6 +69,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Explorer will momentarily regenerate previews when browsing picture and video folders.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "windows.residue.directx-shader".to_owned(),
@@ -75,6 +79,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "3D applications and games will recompile shaders on their next launch.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.edge-cache".to_owned(),
@@ -84,6 +89,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download images and resources; logins and cookies are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.chrome-cache".to_owned(),
@@ -93,6 +99,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download images and resources; logins and cookies are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "app.residue.discord".to_owned(),
@@ -102,6 +109,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Media in channels will be re-downloaded when viewed; account and session state are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "ai.residue.claude".to_owned(),
@@ -111,6 +119,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Cached UI assets will reload; credentials, active sessions, and conversation history are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "ai.residue.codex".to_owned(),
@@ -120,6 +129,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Temporary sandbox scratchpads are removed; chat history and credentials are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "windows.residue.recent-files".to_owned(),
@@ -129,6 +139,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Clears taskbar Jump Lists and recent file menus; underlying files are untouched.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "windows.residue.inetcache".to_owned(),
@@ -138,6 +149,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Cached web page assets from legacy Windows components and Office will reload.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "editor.residue.vscode".to_owned(),
@@ -147,6 +159,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Extension web views and bytecode recompile on next use; user settings and projects are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "dev.residue.pip-cache".to_owned(),
@@ -156,6 +169,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Packages re-download from PyPI on next install; active virtualenvs are untouched.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "dev.residue.npm-cache".to_owned(),
@@ -165,6 +179,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Packages re-download from npm registry on next install; node_modules directories are untouched.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "windows.residue.cryptnet-cache".to_owned(),
@@ -174,6 +189,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Windows will re-query certificate revocation status on subsequent secure TLS connections.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "windows.residue.wer-reports".to_owned(),
@@ -183,6 +199,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Removes historical crash telemetry packages prepared for submission to Microsoft.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.firefox-cache".to_owned(),
@@ -192,6 +209,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download images; logins, history, and cookies are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.brave-cache".to_owned(),
@@ -201,6 +219,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download resources; logins, shields settings, and cookies are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "windows.residue.delivery-optimization".to_owned(),
@@ -210,6 +229,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Updates will re-download directly from Microsoft servers rather than local network peers.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "windows.residue.powershell-history".to_owned(),
@@ -219,6 +239,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Permanently removes saved ConsoleHost command recall. Close PowerShell first; open shells can rewrite history. Custom history paths and other hosts are not covered.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "windows.residue.activity-history".to_owned(),
@@ -228,6 +249,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Clears historical activity timeline and cross-device clipboard cache; system recreates an empty database.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "dev.residue.cargo-cache".to_owned(),
@@ -237,6 +259,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Cargo will re-download crates from the registry on next build if not already extracted in the project.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.chromium-cache".to_owned(),
@@ -246,6 +269,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download assets; logins, cookies, and browsing history are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "windows.residue.icon-cache".to_owned(),
@@ -255,6 +279,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Explorer will rebuild icon caches on demand as applications and shortcuts are viewed.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "dev.residue.nuget-cache".to_owned(),
@@ -264,6 +289,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "NuGet will re-download package metadata and packages on subsequent dotnet restore or build.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "dev.residue.go-cache".to_owned(),
@@ -273,6 +299,57 @@ fn windows_targets() -> Vec<ResidueSpec> {
             trade_off: "Go will recompile packages on subsequent go build or go test execution.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
+        },
+        ResidueSpec {
+            id: "windows.system.temp".to_owned(),
+            title: "Windows system temporary files".to_owned(),
+            category: ResidueCategory::SystemMaintenance,
+            description: "Machine-wide scratch files in %SystemRoot%\\Temp, of any age. Disk Cleanup removes only files older than seven days.".to_owned(),
+            trade_off: "Installers and services running now may re-create scratch files; files in use are skipped.".to_owned(),
+            polite_retained: false,
+            requires_risk_ack: false,
+            requires_elevation: true,
+        },
+        ResidueSpec {
+            id: "windows.system.update-download".to_owned(),
+            title: "Windows Update download cache".to_owned(),
+            category: ResidueCategory::SystemMaintenance,
+            description: "Downloaded update payloads in %SystemRoot%\\SoftwareDistribution\\Download.".to_owned(),
+            trade_off: "An update that is downloaded but not yet installed downloads again. Installed updates are unaffected.".to_owned(),
+            polite_retained: false,
+            requires_risk_ack: false,
+            requires_elevation: true,
+        },
+        ResidueSpec {
+            id: "windows.system.crash-dumps".to_owned(),
+            title: "System memory dumps and kernel reports".to_owned(),
+            category: ResidueCategory::SystemMaintenance,
+            description: "System crash dumps: %SystemRoot%\\MEMORY.DMP, %SystemRoot%\\Minidump, and %SystemRoot%\\LiveKernelReports.".to_owned(),
+            trade_off: "Removes the evidence needed to diagnose past blue screens and kernel hangs.".to_owned(),
+            polite_retained: false,
+            requires_risk_ack: false,
+            requires_elevation: true,
+        },
+        ResidueSpec {
+            id: "windows.system.error-reports".to_owned(),
+            title: "System Windows Error Reporting files".to_owned(),
+            category: ResidueCategory::SystemMaintenance,
+            description: "Machine-wide error report archives and queues in %ProgramData%\\Microsoft\\Windows\\WER.".to_owned(),
+            trade_off: "Removes queued and archived crash reports for all users and services.".to_owned(),
+            polite_retained: false,
+            requires_risk_ack: false,
+            requires_elevation: true,
+        },
+        ResidueSpec {
+            id: "windows.system.disk-cleanup".to_owned(),
+            title: "Windows Disk Cleanup (every system handler)".to_owned(),
+            category: ResidueCategory::SystemMaintenance,
+            description: "Runs the built-in Disk Cleanup (cleanmgr /sagerun) with every registered handler selected: Windows Update Cleanup, previous Windows installations (Windows.old), temporary setup and upgrade files, Recycle Bin, old device driver packages, Delivery Optimization files, Defender, error reports, memory dumps, setup and upgrade logs, language resources, ESD installation files, RetailDemo content, and more. Excludes the Downloads folder and File History backups, which are user files.".to_owned(),
+            trade_off: "Permanently empties the Recycle Bin. Removes Windows.old, so you cannot go back to the previous Windows version, and superseded update backups, so installed updates can no longer be uninstalled. Can take several minutes.".to_owned(),
+            polite_retained: true,
+            requires_risk_ack: false,
+            requires_elevation: true,
         },
     ]
 }
@@ -288,6 +365,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "File managers will momentarily regenerate previews when browsing picture and video folders.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "linux.residue.mesa-shader".to_owned(),
@@ -297,6 +375,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "3D applications and games will recompile shaders on their next launch.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "linux.residue.recent-files".to_owned(),
@@ -306,6 +385,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Clears GTK and desktop recent file lists; underlying files are untouched.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "linux.residue.powershell-history".to_owned(),
@@ -315,6 +395,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Permanently removes saved ConsoleHost command recall. Close PowerShell first; open shells can rewrite history. Custom history paths and other hosts are not covered.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.firefox-cache".to_owned(),
@@ -324,6 +405,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download assets; logins, cookies, and browsing history are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.chrome-cache".to_owned(),
@@ -333,6 +415,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download resources; logins and cookies are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.chromium-cache".to_owned(),
@@ -342,6 +425,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download assets; logins, cookies, and browsing history are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.brave-cache".to_owned(),
@@ -351,6 +435,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download resources; logins, shields settings, and cookies are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.edge-cache".to_owned(),
@@ -360,6 +445,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download images and resources; logins and cookies are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "ai.residue.claude".to_owned(),
@@ -369,6 +455,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Cached UI assets will reload; credentials, active sessions, and conversation history are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "ai.residue.codex".to_owned(),
@@ -378,6 +465,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Temporary sandbox scratchpads are removed; chat history and credentials are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "editor.residue.vscode".to_owned(),
@@ -387,6 +475,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Extension web views and bytecode recompile on next use; user settings and projects are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "app.residue.discord".to_owned(),
@@ -396,6 +485,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Media in channels will be re-downloaded when viewed; account and session state are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "dev.residue.cargo-cache".to_owned(),
@@ -405,6 +495,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Cargo will re-download crates from the registry on next build if not already extracted in the project.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "dev.residue.npm-cache".to_owned(),
@@ -414,6 +505,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Packages re-download from npm registry on next install; node_modules directories are untouched.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "dev.residue.pip-cache".to_owned(),
@@ -423,6 +515,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Packages re-download from PyPI on next install; active virtualenvs are untouched.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "dev.residue.go-cache".to_owned(),
@@ -432,6 +525,7 @@ fn linux_targets() -> Vec<ResidueSpec> {
             trade_off: "Go will recompile packages on subsequent go build or go test execution.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
     ]
 }
@@ -447,6 +541,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download assets; logins, cookies, and browsing history are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.chrome-cache".to_owned(),
@@ -456,6 +551,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download resources; logins and cookies are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.firefox-cache".to_owned(),
@@ -465,6 +561,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download assets; logins, cookies, and browsing history are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.brave-cache".to_owned(),
@@ -474,6 +571,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download resources; logins, shields settings, and cookies are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "browser.residue.edge-cache".to_owned(),
@@ -483,6 +581,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Visited websites will re-download images and resources; logins and cookies are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "ai.residue.claude".to_owned(),
@@ -492,6 +591,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Cached UI assets will reload; credentials, active sessions, and conversation history are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "ai.residue.codex".to_owned(),
@@ -501,6 +601,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Temporary sandbox scratchpads are removed; chat history and credentials are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "editor.residue.vscode".to_owned(),
@@ -510,6 +611,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Extension web views and bytecode recompile on next use; user settings and projects are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "app.residue.discord".to_owned(),
@@ -519,6 +621,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Media in channels will be re-downloaded when viewed; account and session state are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "dev.residue.cargo-cache".to_owned(),
@@ -528,6 +631,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Cargo will re-download crates from the registry on next build if not already extracted in the project.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "dev.residue.npm-cache".to_owned(),
@@ -537,6 +641,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Packages re-download from npm registry on next install; node_modules directories are untouched.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "dev.residue.pip-cache".to_owned(),
@@ -546,6 +651,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Packages re-download from PyPI on next install; active virtualenvs are untouched.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "dev.residue.go-cache".to_owned(),
@@ -555,6 +661,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Go will recompile packages on subsequent go build or go test execution.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "macos.residue.powershell-history".to_owned(),
@@ -564,6 +671,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Permanently removes saved ConsoleHost command recall. Close PowerShell first; open shells can rewrite history. Custom history paths and other hosts are not covered.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "macos.residue.diagnostic-reports".to_owned(),
@@ -573,6 +681,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Removes historical crash telemetry and diagnostic traces for third-party applications.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
         ResidueSpec {
             id: "macos.residue.quicklook".to_owned(),
@@ -582,6 +691,7 @@ fn macos_targets() -> Vec<ResidueSpec> {
             trade_off: "Finder momentarily regenerates previews when browsing folders with Quick Look.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
+            requires_elevation: false,
         },
     ]
 }
@@ -604,7 +714,17 @@ const CATEGORY_FILTERS: &[CategoryFilter] = {
     &[
         CategoryFilter {
             names: &["system"],
-            categories: Some(&[TemporaryFiles, CrashDumps, ThumbnailCache, ShaderCache]),
+            categories: Some(&[
+                TemporaryFiles,
+                CrashDumps,
+                ThumbnailCache,
+                ShaderCache,
+                SystemMaintenance,
+            ]),
+        },
+        CategoryFilter {
+            names: &["maintenance", "disk-cleanup"],
+            categories: Some(&[SystemMaintenance]),
         },
         CategoryFilter {
             names: &["temp", "temporary"],

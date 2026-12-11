@@ -398,6 +398,13 @@ pub enum Command {
         /// Issue hardware TRIM / Deallocate to solid-state drives (SSDs/NVMe) to unmap free blocks and optimize write performance.
         #[arg(long)]
         trim: bool,
+        /// Request elevation (UAC on Windows) for machine-wide system cleanup.
+        /// Interactive confirmation in a terminal requests it automatically.
+        #[arg(short = 'e', long)]
+        elevate: bool,
+        /// Internal path used by elevated child process to return output to parent.
+        #[arg(long, hide = true)]
+        elevated_output: Option<std::path::PathBuf>,
     },
 }
 

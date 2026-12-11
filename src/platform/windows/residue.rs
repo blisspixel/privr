@@ -1506,10 +1506,24 @@ mod tests {
             fs::write(root.join(name), vec![0u8; size]).unwrap();
         }
         let cancel = crate::platform::cancellation::Cancellation::default();
-        let thumbs = purge_path(&root, Some(thumbnail_filter), None, true, MAX_DEPTH, &cancel);
+        let thumbs = purge_path(
+            &root,
+            Some(thumbnail_filter),
+            None,
+            true,
+            MAX_DEPTH,
+            &cancel,
+        );
         assert_eq!((thumbs.0, thumbs.1), (3, 60));
         assert!(root.join("iconcache_16.db").exists());
-        let icons = purge_path(&root, Some(icon_cache_filter), None, true, MAX_DEPTH, &cancel);
+        let icons = purge_path(
+            &root,
+            Some(icon_cache_filter),
+            None,
+            true,
+            MAX_DEPTH,
+            &cancel,
+        );
         assert_eq!((icons.0, icons.1), (2, 900));
         assert!(root.join("ExplorerStartupLog.etl").exists());
         let _ = fs::remove_dir_all(&root);

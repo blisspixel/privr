@@ -6,12 +6,16 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.2.1 - 2026-12-15
+
+CLI, `explain`, and `update` consistency fixes following the `v0.2.0` binary release.
+
 ### Fixed
 - `privr clean --no-input` (or piped stdin/stdout) without `--preview`, `--dry-run`, or `--yes` now fails closed with exit code `2` instead of printing a preview and exiting `0`, matching `apply`, `rollback`, `history --purge`, and `update` (#135).
 - `privr explain <id>` and MCP `privr_explain` now explain cleanup target IDs shown by `privr clean --preview` in addition to posture controls, while keeping `check`/`plan`/`apply`/`simulate` selector suggestions posture-only (#136).
 - `privr update --check` (and release download/extract failures) no longer leak raw `curl` or `tar` stderr errors before privr's own single-line diagnostic (#137).
 - Documented schema-1 `"mode": "aggressive"` (and journal `"profile": "clean:aggressive"`) as the stable serialized name for thorough cleanup mode, added `thorough` as an accepted deserialization alias, and aligned `explain` wording (#138).
-- Updated MCP `privr_clean` tool description and roadmap wording to reflect form elicitation applying with or without TRIM (#88).
+- Updated MCP `privr_clean` tool description, `ROADMAP.md`, and `SKILL.md` to reflect form elicitation applying with or without TRIM (#88).
 
 ## 0.2.0 - 2026-12-11
 

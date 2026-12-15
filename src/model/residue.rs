@@ -72,11 +72,16 @@ impl ResidueCategory {
 }
 
 /// The mode governing default target selection.
+///
+/// Schema 1 serializes the thorough default as `"aggressive"` (and writes
+/// `"clean:aggressive"` in cleanup journals) for wire compatibility while
+/// accepting `"thorough"` as a deserialization alias.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PurgeMode {
     /// Thorough clearing of supported privacy residue, including ordinary history.
     #[default]
+    #[serde(alias = "thorough")]
     Aggressive,
     /// Retains caches whose rebuilding would disrupt convenience or workflows.
     Polite,
@@ -247,4 +252,37 @@ pub struct CleanupJournal {
     pub targets: Vec<CleanupTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim: Option<CleanupStatus>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn purge_mode_preserves_schema_one_serialization_and_accepts_thorough_alias() {
+        assert_eq!(
+            serde_json::to_string(&PurgeMode::Aggressive).expect("serialize aggressive"),
+            "\"aggressive\""
+        );
+        assert_eq!(
+            serde_json::to_string(&PurgeMode::Polite).expect("serialize polite"),
+            "\"polite\""
+        );
+        assert_eq!(
+            serde_json::from_str::<PurgeMode>("\"aggressive\"").expect("deserialize aggressive"),
+            PurgeMode::Aggressive
+        );
+        assert_eq!(
+            serde_json::from_str::<PurgeMode>("\"thorough\"").expect("deserialize thorough alias"),
+            PurgeMode::Aggressive
+        );
+        assert_eq!(
+            serde_json::from_str::<PurgeMode>("\"polite\"").expect("deserialize polite"),
+            PurgeMode::Polite
+        );
+        assert_eq!(PurgeMode::Aggressive.display_name(), "thorough");
+        assert_eq!(PurgeMode::Aggressive.as_str(), "aggressive");
+        assert_eq!(PurgeMode::Polite.display_name(), "polite");
+        assert_eq!(PurgeMode::Polite.as_str(), "polite");
+    }
 }

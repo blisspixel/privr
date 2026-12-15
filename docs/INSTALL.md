@@ -43,15 +43,15 @@ telemetry.
 
 | Variable | Effect |
 |---|---|
-| `PRIVR_VERSION` | Install this version (for example `0.1.26`) instead of the latest |
+| `PRIVR_VERSION` | Install this version (for example `0.2.0`) instead of the latest |
 | `PRIVR_INSTALL_DIR` | Install into this directory |
 | `PRIVR_NO_ATTESTATION=1` | Skip the optional `gh attestation verify` step |
 | `PRIVR_NO_MODIFY_PATH=1` | Windows only: leave the user `PATH` unchanged |
 | `PRIVR_DRY_RUN=1` | Print the platform, URLs, and destination, then stop |
 
 Set them for the one command, for example
-`curl -fsSL .../install.sh | PRIVR_VERSION=0.1.26 sh`, or in PowerShell
-`$env:PRIVR_VERSION = '0.1.26'` before the `irm` line.
+`curl -fsSL .../install.sh | PRIVR_VERSION=0.2.0 sh`, or in PowerShell
+`$env:PRIVR_VERSION = '0.2.0'` before the `irm` line.
 
 Published targets: Windows x64 and ARM64 (`*-pc-windows-msvc`, statically
 linked C runtime), macOS Intel and Apple silicon (`*-apple-darwin`), and Linux
@@ -96,7 +96,7 @@ shasum -a 256 --check --ignore-missing SHA256SUMS    # macOS
 ```
 
 ```powershell
-(Get-FileHash .\privr-0.1.26-x86_64-pc-windows-msvc.zip -Algorithm SHA256).Hash
+(Get-FileHash .\privr-0.2.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256).Hash
 # compare with the matching line in SHA256SUMS
 ```
 
@@ -105,7 +105,7 @@ that ties the file's digest to this repository, the release workflow, and the
 tagged commit. Verify it with the GitHub CLI:
 
 ```sh
-gh attestation verify privr-0.1.26-x86_64-unknown-linux-musl.tar.gz --repo blisspixel/privr
+gh attestation verify privr-0.2.0-x86_64-unknown-linux-musl.tar.gz --repo blisspixel/privr
 ```
 
 A checksum alone proves the download matches `SHA256SUMS`; the attestation

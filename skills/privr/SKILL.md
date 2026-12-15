@@ -24,7 +24,7 @@ When `privr` is loaded as an MCP server (`privr mcp`), the following tools are a
 - `privr_doctor`: Evaluates host capability facts, privilege level, platform adapters, storage integrity, and schema versions.
 - `privr_catalog`: Queries compiled controls in the catalogue. Accepts optional `query` and `platform` filters.
 - `privr_check`: Evaluates host privacy posture against a profile (`baseline`, `strict`, `restrictive`). Accepts `all` boolean to include passing controls, `control` string to filter by ID or prefix, and `compare` path/JSON string to compare against prior reports for update regression analysis.
-- `privr_explain`: Returns full privacy rationale, tradeoff, mitigation, and primary vendor documentation for a specific control identifier (e.g. `windows.storage.thumbnail-cache`).
+- `privr_explain`: Returns full privacy rationale, tradeoff, mitigation, and primary vendor documentation for a posture control identifier (e.g. `windows.storage.thumbnail-cache`), or scope, mode behavior, and tradeoffs for a cleanup target identifier (e.g. `windows.residue.temp`).
 - `privr_plan`: Returns a dry-run report of proposed changes for drifted controls without modifying the host.
 - `privr_recommend`: Returns prioritized, deterministic remediation recommendations based on workload persona (`general`, `developer`, `creative`, `mobile`, `high-assurance`), friction budget, and posture dimension.
 - `privr_simulate`: Counterfactually simulates applying a profile or controls without modifying machine state, projecting posture vectors and friction breakdowns.
@@ -35,7 +35,7 @@ When `privr` is loaded as an MCP server (`privr mcp`), the following tools are a
 
 - `privr_apply`: Applies and verifies supported changes for drifted controls. Requires explicit confirmation parameter (`yes: true`). Supports `elevate: true` to request native in-place elevation. Records all operations in a transaction journal.
 - `privr_rollback`: Restores prior values recorded in a transaction journal. Requires `transaction_id` and explicit confirmation (`yes: true`).
-- `privr_clean`: Purges selected disposable caches and issues hardware TRIM when `dry_run: false`. Requires explicit confirmation (`yes: true`).
+- `privr_clean`: Purges selected disposable caches and optionally issues hardware TRIM when `dry_run: false`. On `2026-07-28` hosts that declare form elicitation, every non-preview clean (with or without `trim`) asks the person directly through a confirmation form and `yes: true` cannot skip it; on hosts without form elicitation, requires explicit confirmation (`yes: true`) after showing the preview.
 - `privr_history`: Purges transaction records when `purge: true`. Requires explicit confirmation (`yes: true`).
 
 ## CLI workflow for agents

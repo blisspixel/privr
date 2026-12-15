@@ -11,7 +11,7 @@
 # api.github.com and github.com (and, through `gh`, the attestation service).
 #
 # Environment:
-#   PRIVR_VERSION         install this version (for example 0.1.26), not the latest
+#   PRIVR_VERSION         install this version (for example 0.2.0), not the latest
 #   PRIVR_INSTALL_DIR     install directory (default: ~/.local/bin)
 #   PRIVR_NO_ATTESTATION  set to 1 to skip the optional `gh` attestation check
 #   PRIVR_DRY_RUN         set to 1 to print the plan and download nothing

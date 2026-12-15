@@ -462,12 +462,80 @@ fn explain_residue_topic_shows_forensics_and_hygiene() {
                 "privr Disposable Residue & Forensic Sanitization Architecture",
             ))
             .stdout(predicate::str::contains("Forensic Residue"))
-            .stdout(predicate::str::contains("Polite Mode vs Aggressive Mode"))
+            .stdout(predicate::str::contains("Thorough Mode vs Polite Mode"))
             .stdout(predicate::str::contains("Scientific Sanitization"))
             .stdout(predicate::str::contains(
                 "AI Agent & Developer Workspace Hygiene",
             ));
     }
+}
+
+#[test]
+fn explain_help_lists_topics_and_cleanup_targets() {
+    let mut command = Command::cargo_bin("privr").expect("binary");
+    command
+        .args(["explain", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("residue"))
+        .stdout(predicate::str::contains("storage"))
+        .stdout(predicate::str::contains("shell"))
+        .stdout(predicate::str::contains("windows.residue.temp"));
+}
+
+#[test]
+fn explain_residue_target_and_near_miss_work_while_check_rejects_residue_ids() {
+    let target_id = if cfg!(windows) {
+        "windows.residue.temp"
+    } else if cfg!(target_os = "macos") {
+        "browser.residue.safari-cache"
+    } else {
+        "linux.residue.thumbnails"
+    };
+
+    let mut explain_cmd = Command::cargo_bin("privr").expect("binary");
+    explain_cmd
+        .args(["explain", target_id])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(target_id))
+        .stdout(predicate::str::contains("cleanup target"))
+        .stdout(predicate::str::contains("What it cleans"))
+        .stdout(predicate::str::contains("What it costs"))
+        .stdout(predicate::str::contains("irreversible"))
+        .stdout(predicate::str::contains(format!(
+            "privr clean --preview --control {target_id}"
+        )));
+
+    let near_miss = &target_id[..target_id.len() - 2];
+    let mut miss_cmd = Command::cargo_bin("privr").expect("binary");
+    miss_cmd
+        .args(["explain", near_miss])
+        .assert()
+        .code(2)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains(target_id))
+        .stderr(predicate::str::contains("privr explain residue"));
+
+    // False-pass / boundary guard: posture commands must reject residue IDs
+    // with exit 2 and never suggest residue target IDs.
+    let mut check_cmd = Command::cargo_bin("privr").expect("binary");
+    let check_assert = check_cmd
+        .args(["check", "--control", target_id])
+        .assert()
+        .code(2)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("no control matching"));
+    let stderr = String::from_utf8_lossy(&check_assert.get_output().stderr);
+    let suggestion_block = stderr.split("Did you mean:").nth(1).unwrap_or("");
+    assert!(
+        !suggestion_block.contains(target_id),
+        "check must not suggest residue target {target_id}: {stderr}"
+    );
+    assert!(
+        !suggestion_block.contains(".residue."),
+        "check must not suggest any residue target: {stderr}"
+    );
 }
 
 #[test]
@@ -572,8 +640,22 @@ fn purge_preview_json_is_valid() {
     let output = String::from_utf8(assert.get_output().stdout.clone()).expect("utf-8");
     let parsed: serde_json::Value = serde_json::from_str(&output).expect("valid json report");
     assert_eq!(parsed["schema"], 1);
+    assert_eq!(parsed["mode"], "aggressive");
     assert_eq!(parsed["dry_run"], true);
     assert!(parsed["items"].is_array());
+
+    let mut polite_cmd = Command::cargo_bin("privr").expect("binary");
+    let polite_assert = polite_cmd
+        .args(["clean", "--preview", "--polite", "--format", "json"])
+        .assert()
+        .success();
+    let polite_output =
+        String::from_utf8(polite_assert.get_output().stdout.clone()).expect("utf-8");
+    let polite_parsed: serde_json::Value =
+        serde_json::from_str(&polite_output).expect("valid polite json report");
+    assert_eq!(polite_parsed["schema"], 1);
+    assert_eq!(polite_parsed["mode"], "polite");
+    assert_eq!(polite_parsed["dry_run"], true);
 }
 
 #[test]
@@ -948,8 +1030,50 @@ fn no_input_flag_is_accepted_globally() {
         .code(2)
         .stderr(predicate::str::contains("no terminal for approval"));
 
-    let mut clean_cmd = Command::cargo_bin("privr").expect("binary");
-    clean_cmd.args(["clean", "--no-input"]).assert().success();
+    let storage_clean = DoctorStorage::new();
+    storage_clean
+        .command()
+        .args(["clean", "--no-input"])
+        .assert()
+        .code(2)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains(
+            "privr: no terminal for approval; review with privr clean --preview, then run privr clean --yes",
+        ));
+
+    storage_clean
+        .command()
+        .args(["clean", "--no-input", "--format", "json"])
+        .assert()
+        .code(2)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains(
+            "privr: no terminal for approval; review with privr clean --preview, then run privr clean --yes",
+        ));
+
+    storage_clean
+        .command()
+        .args(["clean", "--no-input", "--preview"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("privr clean (preview"));
+
+    storage_clean
+        .command()
+        .args(["clean", "--no-input", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("privr clean (preview"));
+
+    let tx_dir = storage_clean.0.join("privr/state/transactions");
+    assert!(
+        !tx_dir.exists()
+            || std::fs::read_dir(&tx_dir)
+                .expect("read tx dir")
+                .next()
+                .is_none(),
+        "failed clean --no-input must not write a transaction journal"
+    );
 
     let storage_history = DoctorStorage::new();
     storage_history

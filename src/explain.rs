@@ -5,11 +5,14 @@
 //! showing its evidence is asking to be trusted rather than checked, which is
 //! the thing this project exists to avoid.
 
-use crate::catalog::{self, Control};
+use std::cmp::Reverse;
+
+use crate::catalog::{self, Control, residue};
 use crate::engine::evaluate::{Mode, Resolution, Uncertainty, evaluate};
 use crate::model::host::{HostFacts, ManagementSource};
 use crate::model::outcome::{ControlResult, Exception, Remediation, Support};
 use crate::model::posture::PostureDimension;
+use crate::model::residue::ResidueSpec;
 use crate::ui::{Ui, style};
 
 /// Why a control could not be found.
@@ -26,28 +29,81 @@ pub fn find(id: &str) -> Result<Control, NotFound> {
         .ok_or(NotFound::Unknown)
 }
 
-/// Suggest identifiers close to what was asked for.
-///
-/// A bare "not found" wastes the caller's next step. Candidates are matched by
-/// shared prefix rather than edit distance, which is enough for hierarchical
-/// identifiers and needs no dependency.
-pub fn suggestions(id: &str) -> Vec<String> {
-    let needle = id.to_ascii_lowercase();
-    let mut hits: Vec<String> = catalog::all()
+/// Look up one compiled cleanup target by exact identifier.
+pub fn find_residue(id: &str) -> Option<ResidueSpec> {
+    residue::compiled_residue_targets()
         .into_iter()
-        .map(|control| control.spec.id)
-        .filter(|candidate| {
-            let candidate = candidate.to_ascii_lowercase();
-            candidate.contains(&needle)
-                || needle
-                    .split('.')
-                    .next()
-                    .is_some_and(|head| !head.is_empty() && candidate.starts_with(head))
+        .find(|spec| spec.id == id)
+}
+
+fn shared_dotted_prefix_len(a: &str, b: &str) -> usize {
+    a.split('.')
+        .zip(b.split('.'))
+        .take_while(|(left, right)| left == right)
+        .count()
+}
+
+fn matching_suggestions<I>(id: &str, candidates: I) -> Vec<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let needle = id.to_ascii_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut ranked: Vec<(bool, Reverse<usize>, String)> = candidates
+        .into_iter()
+        .filter_map(|candidate| {
+            let lower = candidate.to_ascii_lowercase();
+            let contains = lower.contains(&needle);
+            let shared_segments = shared_dotted_prefix_len(&lower, &needle);
+            let head_match = needle
+                .split('.')
+                .next()
+                .is_some_and(|head| !head.is_empty() && lower.starts_with(head));
+            if contains || head_match {
+                Some((!contains, Reverse(shared_segments), candidate))
+            } else {
+                None
+            }
         })
         .collect();
-    hits.sort_unstable();
+    ranked.sort_unstable();
+    let mut hits: Vec<String> = ranked
+        .into_iter()
+        .map(|(_, _, candidate)| candidate)
+        .collect();
+    hits.dedup();
     hits.truncate(5);
     hits
+}
+
+/// Suggest posture control identifiers close to what was asked for.
+///
+/// A bare "not found" wastes the caller's next step. Candidates are matched by
+/// substring and shared prefix rather than edit distance, which is enough for
+/// hierarchical identifiers and needs no dependency. Kept posture-control-only
+/// so `check`, `plan`, `apply`, and `simulate` never suggest cleanup targets.
+pub fn suggestions(id: &str) -> Vec<String> {
+    matching_suggestions(
+        id,
+        catalog::all().into_iter().map(|control| control.spec.id),
+    )
+}
+
+/// Suggest posture control or cleanup target identifiers close to what was asked for.
+pub fn explain_suggestions(id: &str) -> Vec<String> {
+    matching_suggestions(
+        id,
+        catalog::all()
+            .into_iter()
+            .map(|control| control.spec.id)
+            .chain(
+                residue::compiled_residue_targets()
+                    .into_iter()
+                    .map(|spec| spec.id),
+            ),
+    )
 }
 
 /// The human-readable current state, phrased for the operator.
@@ -191,6 +247,97 @@ pub fn render(control: &Control, host: &HostFacts, ui: &Ui) -> String {
         ));
         out.push('\n');
     }
+
+    out
+}
+
+/// Render the full explanation for a compiled cleanup residue target.
+pub fn render_residue_target(spec: &ResidueSpec, ui: &Ui) -> String {
+    let mut out = String::new();
+    let field_width = Ui::label_width(&[
+        "Kind",
+        "Category",
+        "Scope",
+        "Default mode",
+        "Polite mode",
+        "Risk ack",
+        "Reversibility",
+    ]);
+    let field = |name: &str| ui.field(name, field_width);
+
+    out.push_str(&format!(
+        "{}\n{}\n\n",
+        ui.paint(style::HEADING, &spec.title),
+        ui.paint(style::MUTED, &spec.id)
+    ));
+
+    let scope = if spec.requires_elevation {
+        "machine (administrator / elevation required)"
+    } else {
+        "user (no elevation required)"
+    };
+    let polite_behavior = if spec.polite_retained {
+        "retained under --polite"
+    } else {
+        "cleaned in both thorough and --polite modes"
+    };
+    let risk_ack = if spec.requires_risk_ack {
+        format!("required (--accept-risk {})", spec.id)
+    } else {
+        "not required (covered by whole-plan confirmation)".to_owned()
+    };
+
+    out.push_str(&format!("{} cleanup target\n", field("Kind")));
+    out.push_str(&format!(
+        "{} {} ({})\n",
+        field("Category"),
+        spec.category.as_str(),
+        spec.category.group_title()
+    ));
+    out.push_str(&format!("{} {scope}\n", field("Scope")));
+    out.push_str(&format!(
+        "{} cleaned in thorough mode (default)\n",
+        field("Default mode")
+    ));
+    out.push_str(&format!("{} {polite_behavior}\n", field("Polite mode")));
+    out.push_str(&format!("{} {risk_ack}\n", field("Risk ack")));
+    out.push_str(&format!(
+        "{} irreversible (deleted files cannot be rolled back)\n\n",
+        field("Reversibility")
+    ));
+
+    out.push_str(&format!("{}\n", ui.paint(style::HEADING, "What it cleans")));
+    out.push_str(&ui.wrap(&spec.description, 0));
+    out.push_str("\n\n");
+
+    out.push_str(&format!("{}\n", ui.paint(style::HEADING, "What it costs")));
+    out.push_str(&ui.wrap(&spec.trade_off, 0));
+    out.push_str("\n\n");
+
+    out.push_str(&format!("{}\n", ui.paint(style::HEADING, "Caveats")));
+    out.push_str(&ui.paint_lines(
+        style::CAVEAT,
+        &ui.wrap(
+            "Deletion is permanent and cannot be rolled back. Close affected applications first; \
+             files held open are skipped and running applications can recreate records. Symbolic \
+             links and junctions are never followed.",
+            0,
+        ),
+    ));
+    out.push_str("\n\n");
+
+    out.push_str(&format!("{}\n", ui.paint(style::HEADING, "Next steps")));
+    out.push_str(&format!(
+        "  {}  Preview files and size for this target\n",
+        ui.paint(
+            style::IDENT,
+            &format!("privr clean --preview --control {}", spec.id)
+        )
+    ));
+    out.push_str(&format!(
+        "  {}  Explain cleanup architecture and thorough vs polite modes\n",
+        ui.paint(style::IDENT, "privr explain residue")
+    ));
 
     out
 }
@@ -344,7 +491,7 @@ fn render_overview_for(controls: &[Control], ui: &Ui) -> String {
         ui.paint(style::IDENT, "privr explain <id>"),
         ui.paint(
             style::MUTED,
-            "Inspect current evidence, tradeoffs, and citations for a compiled control"
+            "Inspect a posture control or cleanup target in detail"
         )
     ));
     out.push_str(&format!(
@@ -352,7 +499,7 @@ fn render_overview_for(controls: &[Control], ui: &Ui) -> String {
         ui.paint(style::IDENT, "privr explain residue"),
         ui.paint(
             style::MUTED,
-            "Forensic artifact analysis, polite vs aggressive modes, and cache hygiene"
+            "Forensic artifact analysis, thorough vs polite modes, and cache hygiene"
         )
     ));
     out.push_str(&format!(
@@ -422,12 +569,20 @@ pub fn render_residue_explanation(ui: &Ui) -> String {
         "{}\n",
         ui.paint(
             style::HEADING,
-            "2. Polite Mode vs Aggressive Mode: Intentional Distinction"
+            "2. Thorough Mode vs Polite Mode: Intentional Distinction"
         )
     ));
     out.push_str(&ui.wrap(
-        "privr clean distinguishes between pure waste and high-cost convenience caches:",
+        "privr clean distinguishes between thorough cleanup and retaining convenience caches:",
         2,
+    ));
+    out.push('\n');
+    out.push_str(&ui.wrap(
+        "- Thorough Mode (the default; serialized as \"aggressive\" in schema-1 JSON): Removes \
+         supported caches, recent activity, saved ConsoleHost command history, Jump Lists, and \
+         package archives. One preview and confirmation approves permanent cleanup. Coverage \
+         depends on the compiled platform targets; this is not a claim that all traces are gone.",
+        4,
     ));
     out.push('\n');
     out.push_str(&ui.wrap(
@@ -435,13 +590,6 @@ pub fn render_residue_explanation(ui: &Ui) -> String {
          DirectX/GPU shader caches, browser web caches, WER error reporting queues, and AI agent debug logs) \
          while retaining convenience caches whose recreation is computationally expensive or disrupts \
          daily workflow (Explorer thumbnail previews, Jump Lists, command line history, and developer package caches).",
-        4,
-    ));
-    out.push('\n');
-    out.push_str(&ui.wrap(
-        "- Aggressive Mode (the thorough default): Removes supported caches, recent activity, saved ConsoleHost \
-         command history, Jump Lists, and package archives. One preview and confirmation approves permanent \
-         cleanup. Coverage depends on the compiled platform targets; this is not a claim that all traces are gone.",
         4,
     ));
     out.push_str("\n\n");
@@ -913,13 +1061,89 @@ mod tests {
     fn residue_explanation_renders_forensics_and_hygiene_walkthrough() {
         let plain_ui = Ui::plain();
         let text = render_residue_explanation(&plain_ui);
+        let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(text.contains("privr Disposable Residue & Forensic Sanitization Architecture"));
         assert!(text.contains("1. Forensic Residue: How Operating Systems Log Activity"));
-        assert!(text.contains("2. Polite Mode vs Aggressive Mode: Intentional Distinction"));
+        assert!(text.contains("2. Thorough Mode vs Polite Mode: Intentional Distinction"));
         assert!(text.contains("3. Scientific Sanitization vs Legacy Cleaner Antipatterns"));
         assert!(text.contains("4. AI Agent & Developer Workspace Hygiene"));
         assert!(text.contains("ConnectedDevicesPlatform"));
+        assert!(flat.contains("serialized as \"aggressive\" in schema-1 JSON"));
         assert!(!text.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn residue_target_lookup_and_render_cover_scope_mode_and_caveats() {
+        let targets = residue::compiled_residue_targets();
+        assert!(!targets.is_empty(), "platform has compiled residue targets");
+        let first = &targets[0];
+        let found = find_residue(&first.id).expect("compiled residue target resolves");
+        assert_eq!(found, *first);
+        assert!(find_residue("residue.does.not.exist").is_none());
+
+        let text = render_residue_target(&found, &Ui::plain());
+        let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains(&found.title));
+        assert!(text.contains(&found.id));
+        assert!(text.contains(found.category.as_str()));
+        assert!(text.contains("What it cleans"));
+        assert!(text.contains("What it costs"));
+        assert!(text.contains("Caveats"));
+        assert!(flat.contains("irreversible"));
+        assert!(flat.contains("Close affected applications first"));
+        assert!(text.contains(&format!("privr clean --preview --control {}", found.id)));
+        assert!(text.contains("privr explain residue"));
+        assert!(!text.contains('\u{1b}'));
+
+        let elevated_spec = ResidueSpec {
+            id: "test.system.example".to_owned(),
+            title: "Example system target".to_owned(),
+            category: crate::model::residue::ResidueCategory::SystemMaintenance,
+            description: "Machine scope example.".to_owned(),
+            trade_off: "Example cost.".to_owned(),
+            polite_retained: true,
+            requires_risk_ack: true,
+            requires_elevation: true,
+        };
+        let rendered = render_residue_target(&elevated_spec, &Ui::plain());
+        assert!(rendered.contains("machine (administrator / elevation required)"));
+        assert!(rendered.contains("retained under --polite"));
+        assert!(rendered.contains("required (--accept-risk test.system.example)"));
+    }
+
+    #[test]
+    fn posture_suggestions_never_include_residue_targets_while_explain_suggestions_do() {
+        let targets = residue::compiled_residue_targets();
+        let residue_ids: std::collections::HashSet<&str> =
+            targets.iter().map(|spec| spec.id.as_str()).collect();
+        for spec in &targets {
+            let posture_hits = suggestions(&spec.id);
+            for hit in &posture_hits {
+                assert!(
+                    !residue_ids.contains(hit.as_str()),
+                    "posture suggestions for '{}' leaked residue target '{}'",
+                    spec.id,
+                    hit
+                );
+            }
+        }
+
+        let target_id = if cfg!(windows) {
+            "windows.residue.temp"
+        } else if cfg!(target_os = "macos") {
+            "browser.residue.safari-cache"
+        } else {
+            "linux.residue.thumbnails"
+        };
+        let near_miss = &target_id[..target_id.len() - 2];
+        let hits = explain_suggestions(near_miss);
+        assert!(
+            hits.iter().any(|hit| hit == target_id),
+            "explain_suggestions({near_miss:?}) missed {target_id}: {hits:?}"
+        );
+        assert!(hits.len() <= 5);
+        assert!(explain_suggestions("").is_empty());
+        assert!(suggestions("").is_empty());
     }
 
     #[test]

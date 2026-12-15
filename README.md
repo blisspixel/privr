@@ -40,7 +40,7 @@ privr clean           Preview, confirm, and clean (one UAC prompt for system cle
 privr plan            Show the exact privacy changes privr would make
 privr apply           Apply them, verified, with a journal
 privr undo            Roll the last apply back
-privr explain <id>    Evidence, tradeoffs, and sources for one setting
+privr explain <id>    Evidence, tradeoffs, and sources for one setting or cleanup target
 privr update          Update privr itself
 ```
 

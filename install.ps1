@@ -11,7 +11,7 @@
 # (and, through `gh`, the attestation service).
 #
 # Environment:
-#   PRIVR_VERSION         install this version (for example 0.1.26), not the latest
+#   PRIVR_VERSION         install this version (for example 0.2.0), not the latest
 #   PRIVR_INSTALL_DIR     install directory (default: %LOCALAPPDATA%\Programs\privr)
 #   PRIVR_NO_ATTESTATION  set to 1 to skip the optional `gh` attestation check
 #   PRIVR_NO_MODIFY_PATH  set to 1 to leave the user PATH unchanged

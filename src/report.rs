@@ -337,22 +337,23 @@ impl ManagementSummary {
                 } else {
                     format!("Warning: this device is managed by an organization ({kinds}).")
                 };
-                let body = "The organization can set policies, collect diagnostics, and may                             monitor this device. privr cannot make a managed device private,                             so do not assume privacy on it. Settings in policy stores are                             reported but never changed.";
+                let body = "The organization can set policies, collect diagnostics, and may \
+                            monitor this device. privr cannot make a managed device private, \
+                            so do not assume privacy on it. Settings in policy stores are \
+                            reported but never changed.";
                 Some(format!(
-                    "{}
-{}
-",
+                    "{}\n{}\n",
                     ui.paint(style::CAVEAT, &ui.wrap(&headline, 0)),
                     ui.paint_lines(style::CAVEAT, &ui.wrap(body, 0))
                 ))
             }
             ManagementState::Unknown => Some(format!(
-                "{}
-",
+                "{}\n",
                 ui.paint_lines(
                     style::MUTED,
                     &ui.wrap(
-                        "Note: whether an organization manages this device could not be                          established, so machine policy settings are left unchanged.",
+                        "Note: whether an organization manages this device could not be \
+                         established, so machine policy settings are left unchanged.",
                         0,
                     )
                 )

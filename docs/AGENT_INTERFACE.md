@@ -79,7 +79,7 @@ Tools available in both launch modes:
 | `privr_doctor` | Environment health, storage integrity, and schema versions |
 | `privr_catalog` | Bounded query over the catalogue, returning candidate controls |
 | `privr_check` | Evaluate the host against a profile |
-| `privr_explain` | Full detail for one control |
+| `privr_explain` | Full detail for one posture control or cleanup target |
 | `privr_plan` | Read-only proposed change set with evaluated and unresolved counts and unresolved control IDs |
 | `privr_recommend` | Prioritized remediation recommendations based on workload persona and friction ceiling |
 | `privr_simulate` | Best-case counterfactual projection of policy application without machine state mutation (assumes every eligible write succeeds and verifies) |
@@ -184,9 +184,13 @@ Check reports are schema 2. Each result carries policy mode, desired state,
 an observed semantic state or a typed inconclusive reason, an observation
 basis, a confidence flag, and indexes into the report's compiled source table.
 Raw observations are not included. `privr_explain` is a fresh read
-(`evidence` is `fresh`, `reconstructed_check` is false). It does not rebuild
-an earlier check. Plan, apply, recommend, simulate, and rollback tool payloads
-stay schema 1.
+(`evidence` is `fresh`, `reconstructed_check` is false) for posture controls
+and returns compiled metadata (`kind: "residue_target"`) for cleanup targets.
+It does not rebuild an earlier check. Plan, apply, recommend, simulate, clean,
+and rollback tool payloads stay schema 1. In schema-1 clean JSON, thorough mode
+serializes as `"mode": "aggressive"` (and cleanup journals record
+`"profile": "clean:aggressive"`) as the stable wire name; `polite: true`
+serializes as `"mode": "polite"`.
 
 The following token-budget mechanisms are design requirements, not a claim
 that verbosity tiers or pagination already exist.

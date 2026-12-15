@@ -39,7 +39,7 @@ results should not be trusted yet.
 | `update` | Release installs: tested (checksum-verified download, in-place replace, no downgrade); first live run with the next release. Source installs: tested and validated (`git` fast-forward plus rebuild). |
 | Linux `check` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests; never validated against a full desktop session. |
 | macOS `check` | Experimental. 6 controls. Compiled and tested in CI; never run on a real Mac. |
-| Agent server (`mcp`) | Tested. Read-only tools by default; mutation needs `--allow-apply` and an explicit `yes`. A non-preview `privr_clean` without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
+| Agent server (`mcp`) | Tested. Read-only tools by default; mutation needs `--allow-apply` and an explicit `yes`. A non-preview `privr_clean` with or without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
 | Policy files | Tested. TOML and JSON, profile inheritance, per-control overrides, dated exceptions. |
 | Fixtures | Synthetic observation fixtures for 10 Windows controls (96 states). Native captures and full coverage are still owed. |
 | Distribution | Tagged releases build unsigned binaries for 6 targets with `SHA256SUMS` and build attestations; `install.sh` and `install.ps1`. No code signing or notarization yet. |

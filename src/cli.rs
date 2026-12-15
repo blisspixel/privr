@@ -19,7 +19,7 @@ Privacy settings:
   plan          Show the exact changes apply would make         [diff]
   apply         Apply, verify, and journal those changes        [fix, harden]
   rollback      Undo an apply                                   [undo, restore]
-  explain       Explain one setting, the score, or a topic
+  explain       Explain one setting, cleanup target, or topic
   recommend     Suggest changes for a workload
   simulate      Preview the posture a profile would give
   list          List every setting this build can check
@@ -403,23 +403,29 @@ pub enum Command {
         #[arg(long)]
         query: Option<String>,
     },
-    /// Explain the posture scoring model and critical controls, or inspect one check in detail.
+    /// Explain posture scoring, a topic, a posture control, or a cleanup target.
     #[command(
-        about = "Explain the posture scoring model and critical controls, or inspect one check in detail",
-        long_about = "Explain posture scoring, dimensions, critical controls, or inspect a specific check.\n\n\
+        about = "Explain posture scoring, a topic, a posture control, or a cleanup target",
+        long_about = "Explain posture scoring, dimensions, critical controls, a topic, or inspect a\n\
+                      specific posture control or cleanup residue target.\n\n\
                       Topics:\n  \
                         overview   Default summary of scoring and posture dimensions\n  \
                         score      Detailed scoring mathematics and weighting model\n  \
                         posture    Posture dimensions and compliance standards\n  \
-                        critical   High-risk controls and priority remediations\n\n\
+                        critical   High-risk controls and priority remediations\n  \
+                        residue    Disposable residue, thorough vs polite modes, and cache hygiene\n  \
+                        storage    Flash storage, hardware TRIM, and media sanitization limits\n  \
+                        shell      Shell command history retention and session-only posture\n\n\
                       Examples:\n  \
-                        privr explain                    Show posture scoring overview\n  \
-                        privr explain score              Explain scoring calculations\n  \
-                        privr explain critical           List and explain critical controls\n  \
-                        privr explain windows.security.llmnr  Inspect a specific control's evidence"
+                        privr explain                         Show posture scoring overview\n  \
+                        privr explain residue                 Explain cleanup modes and residue\n  \
+                        privr explain storage                 Explain flash storage and TRIM\n  \
+                        privr explain shell                   Explain shell command history\n  \
+                        privr explain windows.security.llmnr  Inspect a posture control's evidence\n  \
+                        privr explain windows.residue.temp    Inspect a cleanup target's scope and tradeoffs"
     )]
     Explain {
-        /// Exact check ID, or topic (score, posture, critical, overview). Defaults to overview.
+        /// Exact control ID, cleanup target ID, or topic (overview, score, posture, critical, residue, storage, shell). Defaults to overview.
         #[arg(value_name = "CONTROL_ID_OR_TOPIC")]
         id: Option<String>,
     },
@@ -492,7 +498,8 @@ fn clean_help() -> String {
          The thorough default includes supported command history and recent activity.\n\
          Deletion is permanent. Close affected applications first; open applications\n\
          can recreate records. Browser cookie and browsing-history adapters are not\n\
-         implemented yet. Without a terminal, execution requires --yes.\n\n\
+         implemented yet. Without a terminal or with --no-input, pass --preview to\n\
+         inspect or --yes to delete; otherwise clean fails closed (exit 2).\n\n\
          Categories: available in this build (aliases share a row)\n",
     );
     let targets = crate::catalog::residue::compiled_residue_targets();

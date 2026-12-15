@@ -649,7 +649,6 @@ fn curl() -> io::Result<Command> {
             "--tlsv1.2",
             "--fail",
             "--silent",
-            "--show-error",
             "--location",
             "--retry",
             "2",
@@ -657,7 +656,7 @@ fn curl() -> io::Result<Command> {
             "30",
         ])
         .stdin(Stdio::null())
-        .stderr(Stdio::inherit());
+        .stderr(Stdio::null());
     Ok(command)
 }
 
@@ -709,7 +708,7 @@ impl ReleaseHost for SystemReleaseHost {
             .arg(member)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::null())
             .status()?;
         if status.success() {
             Ok(())
@@ -1458,5 +1457,40 @@ mod tests {
         assert!(!archive_matches(&path, &expected));
         fs::remove_file(&path).expect("remove");
         assert!(!archive_matches(&path, &expected));
+    }
+
+    #[test]
+    fn curl_silences_raw_tool_errors_and_enforces_https() {
+        let cmd = curl().expect("system curl");
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args.first().map(String::as_str), Some("--disable"));
+        assert!(args.iter().any(|arg| arg == "--silent"), "{args:?}");
+        assert!(
+            !args.iter().any(|arg| arg == "--show-error" || arg == "-S"),
+            "curl must not emit raw error lines before privr's diagnostic: {args:?}"
+        );
+        assert!(args.iter().any(|arg| arg == "=https"), "{args:?}");
+    }
+
+    #[test]
+    fn failed_update_check_emits_only_single_line_diagnostic_and_exits_three() {
+        for format in [OutputFormat::Text, OutputFormat::Json] {
+            let mut host = Recorded {
+                latest: None,
+                ..Recorded::default()
+            };
+            let (code, stdout, stderr) = drive(&mut host, &options(true, false, false, format), "");
+            assert_eq!(code, 3);
+            assert!(stdout.is_empty(), "expected empty stdout, got: {stdout}");
+            assert_eq!(
+                stderr,
+                "privr: could not read the latest release from GitHub (is curl available and the network reachable?). Nothing was changed.\n"
+            );
+            assert_eq!(stderr.lines().count(), 1);
+            assert!(!stderr.contains("curl:"));
+        }
     }
 }

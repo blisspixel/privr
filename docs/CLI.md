@@ -138,10 +138,10 @@ Running `privr explain shell` (or aliases `history`, `psreadline`, `bash`, `zsh`
 
 Running `privr explain residue` (or aliases `clean`, `purge`, `forensics`, `cache`) details:
 - local forensic artifact generation across Windows, Linux, and macOS;
-- polite retention mode versus aggressive forensic purge;
+- thorough default cleanup versus polite retention mode (`--polite`);
 - safe handling of locks, in-use files, and strict preservation of cookies, passwords, and sessions.
 
-Passing an exact control identifier (e.g. `privr explain windows.security.llmnr`) inspects deep technical evidence:
+Passing an exact posture control identifier (e.g. `privr explain windows.security.llmnr`) inspects deep technical evidence:
 - current and desired semantic values;
 - data involved and likely destination;
 - privacy benefit, and security or functionality tradeoffs;
@@ -152,6 +152,13 @@ Passing an exact control identifier (e.g. `privr explain windows.security.llmnr`
 - observation, apply, verification, and rollback support;
 - reversibility class, and why remediation is unavailable when it is;
 - primary source links, last review date, and last verified platforms.
+
+Passing an exact cleanup target identifier (e.g. `privr explain windows.residue.temp` or `privr explain browser.residue.firefox-cache`) inspects the compiled target metadata:
+- target title, ID, category, and scope/elevation requirement;
+- thorough default versus `--polite` retention behavior;
+- risk-acknowledgement requirement;
+- description of what is cleaned, tradeoffs, irreversibility, and open-application caveats;
+- actionable preview command (`privr clean --preview --control <id>`).
 
 Explanatory prose lives here rather than being inlined into every result, so a
 full report stays small enough for a constrained context window.
@@ -304,20 +311,27 @@ is declined, those targets are listed as not run and the exit code reflects only
 what ran. `--polite` keeps the Disk Cleanup sweep out of scope.
 
 In a terminal, `clean` displays the selected targets and tradeoffs, then asks for
-one confirmation. Without a terminal it previews unless `--yes` is supplied.
+one confirmation. Without a terminal (or with `--no-input`), `clean` fails closed
+with exit code `2` unless `--preview` (`--dry-run`) or `--yes` is supplied, writing
+nothing to standard output and modifying nothing.
 `clean --yes` confirms permanent cleanup of the selected scope, including
 supported history. Routine activity targets do not require separate
 `--accept-risk` flags. That flag remains available for targets explicitly marked
 as needing additional acknowledgement.
 
-`--preview` (or `--dry-run`) always prevents deletion, even with `--yes`.
+`--preview` (or `--dry-run`) always prevents deletion and exits `0`, even with
+`--no-input` or `--yes`.
 `--polite` reduces selection by retaining convenience-sensitive categories such
 as recent activity and thumbnails. `--control` and `--category` narrow scope.
 Run `privr clean --help` for categories and aliases available in the current
 build. The CLI and MCP report the same set when a category cannot be selected.
 The text preview shows IDs, metadata counts, and tradeoffs. JSON preview and
-execution items include an additive `trade_off` string; older items without it
-remain readable. Preview items expose `files_affected` and `bytes_affected`.
+execution reports use `"mode": "aggressive"` (and cleanup journals record
+`"profile": "clean:aggressive"`) as the stable schema-1 serialized name for
+thorough mode, and `"mode": "polite"` (`"profile": "clean:polite"`) for
+`--polite`. JSON preview and execution items include an additive `trade_off`
+string; older items without it remain readable. Preview items expose
+`files_affected` and `bytes_affected`.
 Schema 1 retains `files_removed` and `bytes_reclaimed` as compatibility
 aliases in previews. Consumers should use the affected fields when
 `dry_run` is true and the removal fields for executed cleanup. Text summaries

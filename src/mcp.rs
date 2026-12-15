@@ -352,13 +352,13 @@ fn handle_tools_list(allow_apply: bool) -> Value {
         }),
         json!({
             "name": "privr_explain",
-            "description": "Retrieve detailed privacy rationale, evidence, risk, tradeoff, mitigation, and primary vendor documentation for a control.",
+            "description": "Retrieve detailed privacy rationale, evidence, risk, tradeoff, mitigation, and primary vendor documentation for a posture control, or scope, mode behavior, and tradeoffs for a cleanup residue target.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": {
                         "type": "string",
-                        "description": "Exact control ID (e.g. windows.browser.edge.telemetry, windows.storage.thumbnail-cache)"
+                        "description": "Exact posture control ID (e.g. windows.browser.edge.telemetry) or cleanup target ID (e.g. windows.residue.temp, browser.residue.firefox-cache)"
                     }
                 },
                 "required": ["id"]
@@ -473,7 +473,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
         }),
         json!({
             "name": "privr_clean",
-            "description": "Preview or clean disposable caches, temporary files, activity residue, and issue hardware SSD TRIM. Before a non-preview clean, show the person the preview and ask them. When the client declares form elicitation, a non-preview clean without TRIM asks the person to confirm in the client and removes nothing until they accept.",
+            "description": "Preview or clean disposable caches, temporary files, activity residue, and issue hardware SSD TRIM. Before a non-preview clean, show the person the preview and ask them. When the client declares form elicitation, a non-preview clean with or without TRIM asks the person to confirm in the client and removes nothing until they accept.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -771,43 +771,54 @@ fn dispatch_tool(
                 .and_then(Value::as_str)
                 .ok_or((-32602, "Missing required argument 'id'".to_owned()))?;
 
-            match crate::explain::find(id) {
-                Ok(control) => {
-                    let host = crate::platform::discover();
-                    let resolution = control.observe(&crate::catalog::Context::live(&host));
-                    let explanation = json!({
-                        "id": control.spec.id,
-                        "title": control.title,
-                        "section": control.spec.section,
-                        "profile": control.spec.min_profile.as_str(),
-                        "summary": control.summary,
-                        "rationale": control.rationale,
-                        "tradeoff": control.tradeoff,
-                        "mitigation": control.mitigation,
-                        "state": resolution.state.map(|s| s.0),
-                        "evidence": "fresh",
-                        "reconstructed_check": false,
-                        "note": "This is a fresh reading of the machine. It does not reconstruct an earlier check.",
-                        "sources": control.sources.iter().map(|s| json!({
-                            "url": s.url,
-                            "claim": s.claim,
-                            "reviewed": s.reviewed
-                        })).collect::<Vec<_>>()
-                    });
-                    tool_success(serde_json::to_string_pretty(&explanation).unwrap_or_default())
-                }
-                Err(_) => {
-                    let suggestions = crate::explain::suggestions(id);
-                    let err_msg = if suggestions.is_empty() {
-                        format!("Control '{id}' not found.")
-                    } else {
-                        format!(
-                            "Control '{id}' not found. Did you mean: {}?",
-                            suggestions.join(", ")
-                        )
-                    };
-                    tool_error(err_msg)
-                }
+            if let Ok(control) = crate::explain::find(id) {
+                let host = crate::platform::discover();
+                let resolution = control.observe(&crate::catalog::Context::live(&host));
+                let explanation = json!({
+                    "id": control.spec.id,
+                    "title": control.title,
+                    "section": control.spec.section,
+                    "profile": control.spec.min_profile.as_str(),
+                    "summary": control.summary,
+                    "rationale": control.rationale,
+                    "tradeoff": control.tradeoff,
+                    "mitigation": control.mitigation,
+                    "state": resolution.state.map(|s| s.0),
+                    "evidence": "fresh",
+                    "reconstructed_check": false,
+                    "note": "This is a fresh reading of the machine. It does not reconstruct an earlier check.",
+                    "sources": control.sources.iter().map(|s| json!({
+                        "url": s.url,
+                        "claim": s.claim,
+                        "reviewed": s.reviewed
+                    })).collect::<Vec<_>>()
+                });
+                tool_success(serde_json::to_string_pretty(&explanation).unwrap_or_default())
+            } else if let Some(spec) = crate::explain::find_residue(id) {
+                let explanation = json!({
+                    "kind": "residue_target",
+                    "id": spec.id,
+                    "title": spec.title,
+                    "category": spec.category,
+                    "description": spec.description,
+                    "tradeoff": spec.trade_off,
+                    "polite_retained": spec.polite_retained,
+                    "requires_elevation": spec.requires_elevation,
+                    "requires_risk_ack": spec.requires_risk_ack,
+                    "reversibility": "irreversible"
+                });
+                tool_success(serde_json::to_string_pretty(&explanation).unwrap_or_default())
+            } else {
+                let suggestions = crate::explain::explain_suggestions(id);
+                let err_msg = if suggestions.is_empty() {
+                    format!("Control or cleanup target '{id}' not found.")
+                } else {
+                    format!(
+                        "Control or cleanup target '{id}' not found. Did you mean: {}?",
+                        suggestions.join(", ")
+                    )
+                };
+                tool_error(err_msg)
             }
         }
         "privr_plan" => {
@@ -2535,6 +2546,56 @@ mod tests {
         let resp = handle_message(&req, false, &mut err).expect("response");
         assert_eq!(resp["id"], 4);
         assert_eq!(resp["result"]["isError"], true);
+    }
+
+    #[test]
+    fn privr_explain_returns_structured_residue_target_and_suggests_near_misses() {
+        let target_id = if cfg!(windows) {
+            "windows.residue.temp"
+        } else if cfg!(target_os = "macos") {
+            "browser.residue.safari-cache"
+        } else {
+            "linux.residue.thumbnails"
+        };
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 41,
+            "method": "tools/call",
+            "params": {
+                "name": "privr_explain",
+                "arguments": { "id": target_id }
+            }
+        });
+        let mut err = Vec::new();
+        let resp = handle_message(&req, false, &mut err).expect("response");
+        assert_eq!(resp["result"]["isError"], false);
+        let text = resp["result"]["content"][0]["text"].as_str().expect("text");
+        let value: Value = serde_json::from_str(text).expect("residue explain json");
+        assert_eq!(value["kind"], "residue_target");
+        assert_eq!(value["id"], target_id);
+        assert!(value["title"].is_string());
+        assert!(value["category"].is_string());
+        assert!(value["description"].is_string());
+        assert!(value["tradeoff"].is_string());
+        assert!(value["polite_retained"].is_boolean());
+        assert!(value["requires_elevation"].is_boolean());
+        assert!(value["requires_risk_ack"].is_boolean());
+        assert_eq!(value["reversibility"], "irreversible");
+
+        let near_miss = &target_id[..target_id.len() - 2];
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {
+                "name": "privr_explain",
+                "arguments": { "id": near_miss }
+            }
+        });
+        let resp = handle_message(&req, false, &mut err).expect("response");
+        assert_eq!(resp["result"]["isError"], true);
+        let msg = resp["result"]["content"][0]["text"].as_str().expect("text");
+        assert!(msg.contains(target_id), "missing suggestion in: {msg}");
     }
 
     #[test]

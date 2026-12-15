@@ -1,8 +1,9 @@
 //! `privr` is a local-first privacy posture CLI.
 //!
-//! Read-only observation is implemented for Windows, and experimentally for
-//! Linux and macOS. Mutation is experimental and Windows user-scope only. See
-//! the Current state section of `ROADMAP.md`.
+//! Windows supports read-only observation (31 controls), verified apply and
+//! rollback (25 controls, including elevated machine-scope), and residue
+//! cleanup (including elevated system cleanup). Linux and macOS observation and
+//! cleanup are experimental. See the Current state section of `ROADMAP.md`.
 
 #![forbid(unsafe_code)]
 

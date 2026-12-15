@@ -2926,34 +2926,32 @@ fn dispatch(
                 );
                 return 0;
             }
-            match crate::explain::find(topic_or_id) {
-                Ok(control) => {
-                    let host = crate::platform::discover();
-                    let _ = write!(out, "{}", crate::explain::render(&control, &host, &ui));
-                    0
-                }
-                Err(_) => {
-                    // A bare failure wastes the caller's next step. Naming close
-                    // matches costs nothing and helps a person and an agent alike.
-                    let _ = writeln!(err, "privr: no control with the identifier '{topic_or_id}'");
-                    let hits = crate::explain::suggestions(topic_or_id);
-                    if !hits.is_empty() {
-                        let _ = writeln!(
-                            err,
-                            "
-Did you mean:"
-                        );
-                        for hit in hits {
-                            let _ = writeln!(err, "  {hit}");
-                        }
+            if let Ok(control) = crate::explain::find(topic_or_id) {
+                let host = crate::platform::discover();
+                let _ = write!(out, "{}", crate::explain::render(&control, &host, &ui));
+                0
+            } else if let Some(spec) = crate::explain::find_residue(topic_or_id) {
+                let _ = write!(out, "{}", crate::explain::render_residue_target(&spec, &ui));
+                0
+            } else {
+                // A bare failure wastes the caller's next step. Naming close
+                // matches costs nothing and helps a person and an agent alike.
+                let _ = writeln!(
+                    err,
+                    "privr: no control or cleanup target with the identifier '{topic_or_id}'"
+                );
+                let hits = crate::explain::explain_suggestions(topic_or_id);
+                if !hits.is_empty() {
+                    let _ = writeln!(err, "\nDid you mean:");
+                    for hit in hits {
+                        let _ = writeln!(err, "  {hit}");
                     }
-                    let _ = writeln!(
-                        err,
-                        "
-Run privr explain without arguments for the posture overview, or privr list to see every control in this build."
-                    );
-                    2
                 }
+                let _ = writeln!(
+                    err,
+                    "\nRun privr explain without arguments for the posture overview, privr list to see every posture control, or privr clean --preview / privr explain residue for cleanup targets."
+                );
+                2
             }
         }
         Command::Recommend {
@@ -3329,12 +3327,6 @@ Run privr explain without arguments for the posture overview, or privr list to s
                 crate::model::residue::PurgeMode::Aggressive
             };
 
-            let trim_status = if trim {
-                Some(crate::platform::check_volume_trim_support())
-            } else {
-                None
-            };
-
             if let Err(msg) =
                 crate::catalog::residue::validate_residue_selectors(&controls, &categories)
             {
@@ -3366,52 +3358,61 @@ Run privr explain without arguments for the posture overview, or privr list to s
                 }
             }
 
-            let preview_elevated =
-                crate::platform::discover().elevated == crate::model::host::Fact::Known(true);
-            // Inspect all targets
-            let mut preview_items = Vec::new();
-            for (spec, selected, reason) in &target_specs {
-                let preview_item =
-                    crate::platform::inspect_residue_target(spec, *selected, reason.clone());
-                preview_items.push(preview_item);
+            let is_interactive =
+                !cli.no_input && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+
+            if !is_preview_mode && !yes && !is_interactive {
+                let _ = writeln!(
+                    err,
+                    "privr: no terminal for approval; review with privr clean --preview, then run privr clean --yes"
+                );
+                return 2;
             }
 
             let ui = crate::ui::Ui::for_stdout(cli.color.into());
 
-            // If preview requested or noninteractive without --yes
-            let is_terminal = !cli.no_input && std::io::stdin().is_terminal();
-            let is_dry_run = is_preview_mode || (!yes && !is_terminal);
+            if is_preview_mode || !yes {
+                let trim_status = if trim {
+                    Some(crate::platform::check_volume_trim_support())
+                } else {
+                    None
+                };
+                let preview_elevated =
+                    crate::platform::discover().elevated == crate::model::host::Fact::Known(true);
+                // Inspect all targets
+                let mut preview_items = Vec::new();
+                for (spec, selected, reason) in &target_specs {
+                    let preview_item =
+                        crate::platform::inspect_residue_target(spec, *selected, reason.clone());
+                    preview_items.push(preview_item);
+                }
 
-            if is_dry_run {
-                match cli.format {
-                    OutputFormat::Json => {
-                        let report =
-                            crate::report::purge_preview_report(mode, &preview_items, trim_status);
-                        let json = serde_json::to_string_pretty(&report).unwrap_or_default();
-                        let _ = writeln!(out, "{}", json);
-                    }
-                    OutputFormat::Text => {
-                        let rendered = crate::report::render_purge_preview(
-                            &ui,
-                            mode,
-                            &preview_items,
-                            trim_status.as_ref(),
-                            preview_elevated,
-                        );
-                        let _ = write!(out, "{}", rendered);
-                        if !is_preview_mode {
-                            let _ = writeln!(
-                                out,
-                                "\nRun with --yes to execute clean, or confirm interactively."
+                if is_preview_mode {
+                    match cli.format {
+                        OutputFormat::Json => {
+                            let report = crate::report::purge_preview_report(
+                                mode,
+                                &preview_items,
+                                trim_status,
                             );
+                            let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+                            let _ = writeln!(out, "{}", json);
+                        }
+                        OutputFormat::Text => {
+                            let rendered = crate::report::render_purge_preview(
+                                &ui,
+                                mode,
+                                &preview_items,
+                                trim_status.as_ref(),
+                                preview_elevated,
+                            );
+                            let _ = write!(out, "{}", rendered);
                         }
                     }
+                    return 0;
                 }
-                return 0;
-            }
 
-            // Interactive confirmation if not --yes
-            if !yes && is_terminal {
+                // Interactive confirmation when !yes && is_interactive
                 let rendered = crate::report::render_purge_preview(
                     &ui,
                     mode,
@@ -3499,7 +3500,7 @@ Run privr explain without arguments for the posture overview, or privr list to s
             let mut elevation_failed = false;
             if !machine.is_empty() {
                 let ids: Vec<String> = machine.iter().map(|spec| spec.id.clone()).collect();
-                if elevate || is_terminal {
+                if elevate || is_interactive {
                     let mut progress = ui.spinner_for(
                         "Running system cleanup as administrator (approve the UAC prompt)...",
                         cli.format,
@@ -4197,6 +4198,111 @@ mod tests {
         assert_eq!(code, 0, "stderr: {stderr}");
         assert!(stdout.contains("Why it matters"));
         assert!(stdout.contains("Evidence"));
+    }
+
+    #[test]
+    fn explain_known_residue_target_succeeds_and_near_miss_suggests_it() {
+        let target_id = if cfg!(windows) {
+            "windows.residue.temp"
+        } else if cfg!(target_os = "macos") {
+            "browser.residue.safari-cache"
+        } else {
+            "linux.residue.thumbnails"
+        };
+        let (code, stdout, stderr) = run_for_test(Some(Command::Explain {
+            id: Some(target_id.to_owned()),
+        }));
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stderr.is_empty());
+        assert!(stdout.contains(target_id));
+        assert!(stdout.contains("cleanup target"));
+        assert!(stdout.contains("What it cleans"));
+        assert!(stdout.contains("What it costs"));
+        assert!(stdout.contains(&format!("privr clean --preview --control {target_id}")));
+
+        let near_miss = &target_id[..target_id.len() - 2];
+        let (code, stdout, stderr) = run_for_test(Some(Command::Explain {
+            id: Some(near_miss.to_owned()),
+        }));
+        assert_eq!(code, 2);
+        assert!(stdout.is_empty());
+        assert!(stderr.contains(target_id), "stderr: {stderr}");
+        assert!(stderr.contains("privr explain residue"), "stderr: {stderr}");
+        assert!(stderr.contains("privr clean --preview"), "stderr: {stderr}");
+    }
+
+    #[test]
+    fn check_rejects_residue_target_id_without_suggesting_residue_targets() {
+        let target_id = if cfg!(windows) {
+            "windows.residue.temp"
+        } else if cfg!(target_os = "macos") {
+            "browser.residue.safari-cache"
+        } else {
+            "linux.residue.thumbnails"
+        };
+        let (code, stdout, stderr) = run_for_test(Some(Command::Check {
+            profile: Some(Profile::Baseline),
+            policy: None,
+            workload: None,
+            controls: vec![target_id.to_owned()],
+            sections: Vec::new(),
+            all: false,
+            compare: None,
+        }));
+        assert_eq!(code, 2);
+        assert!(stdout.is_empty());
+        assert!(stderr.contains("no control matching"), "stderr: {stderr}");
+        // Must never suggest cleanup targets in posture control validation.
+        let suggestion_block = stderr.split("Did you mean:").nth(1).unwrap_or("");
+        for spec in crate::catalog::residue::compiled_residue_targets() {
+            assert!(
+                !suggestion_block.contains(&spec.id),
+                "check suggested cleanup target '{}' in: {stderr}",
+                spec.id
+            );
+        }
+    }
+
+    #[test]
+    fn clean_no_input_without_yes_fails_closed_with_exit_two_and_writes_no_journal() {
+        let directory = crate::journal::TestDirectory::new();
+        for format in [OutputFormat::Text, OutputFormat::Json] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = run_with_journal_dir(
+                Cli {
+                    color: crate::cli::ColorWhen::Never,
+                    format,
+                    no_input: true,
+                    strict_journal: false,
+                    command: Some(Command::Clean {
+                        polite: false,
+                        preview: false,
+                        dry_run: false,
+                        yes: false,
+                        categories: Vec::new(),
+                        controls: Vec::new(),
+                        accept_risks: Vec::new(),
+                        trim: false,
+                        elevate: false,
+                        elevated_output: None,
+                    }),
+                },
+                &mut out,
+                &mut err,
+                &directory.0,
+            );
+            assert_eq!(code, 2);
+            assert!(out.is_empty(), "expected empty stdout for {format:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&err),
+                "privr: no terminal for approval; review with privr clean --preview, then run privr clean --yes\n"
+            );
+        }
+        assert!(
+            crate::journal::list_transactions_in(&directory.0).is_empty(),
+            "failed approval must not write any transaction journal"
+        );
     }
 
     #[test]

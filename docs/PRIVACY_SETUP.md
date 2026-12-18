@@ -37,7 +37,8 @@ network sharing. Leave package archives in place when you need offline builds.
   cover separate switches.
 - On supported devices, open **Privacy & security > Recall & snapshots** and
   turn off Save snapshots. [Existing snapshots have separate controls](https://support.microsoft.com/en-us/windows/ai/ai-features/manage-your-recall-snapshots-and-disk-space).
-- In **System > Clipboard**, disable sync across devices. Turn off local
+- Run `privr check clipboard`. If history and sync are off, no clipboard step
+  remains. In **System > Clipboard**, disable sync across devices if on. Turn off local
   history too if you can do without Win+V. Ordinary copy and paste still work.
   [Microsoft's clipboard guide](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard)
   explains manual and automatic sharing. A policy allowing history leaves a

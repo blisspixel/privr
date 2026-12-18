@@ -6,6 +6,13 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.3.2 - 2026-12-18
+
+- Start with a short privacy summary. Use `privr check --details` for evidence or `privr check --all` for every result.
+- Run `privr check clipboard` on Windows. It reads the history and sync flags without accessing clipboard items. When sync is off, automatic upload is inactive and needs no manual review.
+- `privr clean --quick` groups routine caches and eligible temp files. Press `d` for details before confirming or add `--details`. The scope and JSON contracts are unchanged.
+- Terminal cleanup shows the active target, skipped work and interruptions. A failed or interrupted user phase stops before system cleanup. Declined elevation leaves the user result visible.
+
 ## 0.3.1 - 2026-12-17
 
 - Windows user Temp cleanup leaves every folder in place, including empty installer staging folders. Previously an empty subfolder could disappear even when the preview showed zero files.

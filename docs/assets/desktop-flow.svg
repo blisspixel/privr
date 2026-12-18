@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1072" height="764" viewBox="0 0 1072 764" role="img" aria-labelledby="title desc" font-family="Segoe UI, system-ui, sans-serif">
+<title id="title">Quick cleanup, first run and partial result</title>
+<desc id="desc">Synthetic light and dark design studies. The home offers Scan for files and Check privacy. The result shows a file in use, removed bytes and a way to recheck.</desc>
+<rect width="1072" height="764" fill="#E6E8EB"/>
+<g transform="translate(16 16)">
+  <rect width="512" height="358" rx="13" fill="#FFFFFF" stroke="#DFE1E5"/>
+  <text x="32" y="35" font-size="17" font-weight="650" fill="#17181A">privr</text>  <text x="438" y="35" font-size="13" font-weight="400" fill="#50545A">Light</text>
+  <path d="M0 52H512" stroke="#DFE1E5"/>
+  <text x="32" y="104" font-size="28" font-weight="600" fill="#17181A">Quick cleanup</text>
+  <text x="32" y="138" font-size="16" font-weight="400" fill="#17181A">Find caches and old temporary files on this device.</text>
+  <text x="32" y="169" font-size="15" font-weight="400" fill="#50545A">See what would go before you decide.</text>
+  <text x="32" y="193" font-size="15" font-weight="400" fill="#50545A">Your files stay in place during the scan.</text>
+  <rect x="28" y="225" width="224" height="52" rx="10" fill="none" stroke="#1B5BBB" stroke-width="2"/>
+  <rect x="32" y="229" width="216" height="44" rx="7" fill="#17181A"/>
+  <text x="90" y="257" font-size="16" font-weight="600" fill="#FFFFFF">Scan for files</text>
+  <text x="292" y="257" font-size="16" font-weight="550" fill="#17181A">Check privacy</text>
+  <path d="M32 302H480" stroke="#DFE1E5"/>
+  <text x="32" y="334" font-size="14" font-weight="400" fill="#50545A">Privacy check reads settings without changing them.</text>
+</g>
+<g transform="translate(16 390)">
+  <rect width="512" height="358" rx="13" fill="#FFFFFF" stroke="#DFE1E5"/>
+  <text x="32" y="35" font-size="17" font-weight="650" fill="#17181A">privr</text>  <text x="438" y="35" font-size="13" font-weight="400" fill="#50545A">Light</text>
+  <path d="M0 52H512" stroke="#DFE1E5"/>
+  <text x="32" y="104" font-size="28" font-weight="600" fill="#17181A">Completed with skips</text>
+  <text x="32" y="138" font-size="16" font-weight="400" fill="#17181A">Removed 4 files (14 MiB). One file was in use.</text>
+  <text x="32" y="169" font-size="15" font-weight="400" fill="#50545A">Skipped 2 MiB in the shader cache.</text>
+  <text x="32" y="193" font-size="15" font-weight="400" fill="#50545A">Close affected apps and scan again when ready.</text>
+  <rect x="28" y="225" width="224" height="52" rx="10" fill="none" stroke="#1B5BBB" stroke-width="2"/>
+  <rect x="32" y="229" width="216" height="44" rx="7" fill="#17181A"/>
+  <text x="90" y="257" font-size="16" font-weight="600" fill="#FFFFFF">Check again</text>
+  <text x="292" y="257" font-size="16" font-weight="550" fill="#17181A">Show details</text>
+  <path d="M32 302H480" stroke="#DFE1E5"/>
+  <text x="32" y="334" font-size="14" font-weight="400" fill="#50545A">No system cleanup was requested.</text>
+</g>
+<g transform="translate(544 16)">
+  <rect width="512" height="358" rx="13" fill="#17181A" stroke="#404348"/>
+  <text x="32" y="35" font-size="17" font-weight="650" fill="#F4F5F6">privr</text>  <text x="438" y="35" font-size="13" font-weight="400" fill="#B8BCC3">Dark</text>
+  <path d="M0 52H512" stroke="#404348"/>
+  <text x="32" y="104" font-size="28" font-weight="600" fill="#F4F5F6">Quick cleanup</text>
+  <text x="32" y="138" font-size="16" font-weight="400" fill="#F4F5F6">Find caches and old temporary files on this device.</text>
+  <text x="32" y="169" font-size="15" font-weight="400" fill="#B8BCC3">See what would go before you decide.</text>
+  <text x="32" y="193" font-size="15" font-weight="400" fill="#B8BCC3">Your files stay in place during the scan.</text>
+  <rect x="28" y="225" width="224" height="52" rx="10" fill="none" stroke="#90BAFF" stroke-width="2"/>
+  <rect x="32" y="229" width="216" height="44" rx="7" fill="#F4F5F6"/>
+  <text x="90" y="257" font-size="16" font-weight="600" fill="#17181A">Scan for files</text>
+  <text x="292" y="257" font-size="16" font-weight="550" fill="#F4F5F6">Check privacy</text>
+  <path d="M32 302H480" stroke="#404348"/>
+  <text x="32" y="334" font-size="14" font-weight="400" fill="#B8BCC3">Privacy check reads settings without changing them.</text>
+</g>
+<g transform="translate(544 390)">
+  <rect width="512" height="358" rx="13" fill="#17181A" stroke="#404348"/>
+  <text x="32" y="35" font-size="17" font-weight="650" fill="#F4F5F6">privr</text>  <text x="438" y="35" font-size="13" font-weight="400" fill="#B8BCC3">Dark</text>
+  <path d="M0 52H512" stroke="#404348"/>
+  <text x="32" y="104" font-size="28" font-weight="600" fill="#F4F5F6">Completed with skips</text>
+  <text x="32" y="138" font-size="16" font-weight="400" fill="#F4F5F6">Removed 4 files (14 MiB). One file was in use.</text>
+  <text x="32" y="169" font-size="15" font-weight="400" fill="#B8BCC3">Skipped 2 MiB in the shader cache.</text>
+  <text x="32" y="193" font-size="15" font-weight="400" fill="#B8BCC3">Close affected apps and scan again when ready.</text>
+  <rect x="28" y="225" width="224" height="52" rx="10" fill="none" stroke="#90BAFF" stroke-width="2"/>
+  <rect x="32" y="229" width="216" height="44" rx="7" fill="#F4F5F6"/>
+  <text x="90" y="257" font-size="16" font-weight="600" fill="#17181A">Check again</text>
+  <text x="292" y="257" font-size="16" font-weight="550" fill="#F4F5F6">Show details</text>
+  <path d="M32 302H480" stroke="#404348"/>
+  <text x="32" y="334" font-size="14" font-weight="400" fill="#B8BCC3">No system cleanup was requested.</text>
+</g>
+</svg>

@@ -21,7 +21,7 @@ second call.
 
 ```text
 privr
-privr check [--profile <name> | --policy <path>] [--control <id-or-prefix>]
+privr check [<section>] [--details] [--profile <name> | --policy <path>] [--control <id-or-prefix>]
             [--section <name>] [--all]
 privr explain [<control-id-or-topic>]
 privr list [--platform <name>] [--profile <name>] [--section <name>]
@@ -32,7 +32,7 @@ privr recommend [--workload <general|developer|creative|mobile|high-assurance>]
 privr simulate [--profile <name>] [--control <id-or-prefix>] [--section <name>]
 privr apply [--profile <name> | --policy <path>] [--control <id-or-prefix>]
             [--section <name>] [--yes] [--force] [--accept-risk <control-id>]
-privr clean [--quick | --category <name>] [--target <id>] [--polite] [--preview] [--yes]
+privr clean [--details] [--quick | --category <name>] [--target <id>] [--polite] [--preview] [--yes]
 privr history
 privr rollback [<transaction-id>] [--section <name>] [--yes] [--elevate]
 privr profiles list
@@ -77,43 +77,20 @@ rejected by `apply`, `purge`, and `rollback` without exception.
 the selected policy. It does not mutate, and it does not request elevation
 merely to turn an unreadable result green.
 
-Options:
-- `--profile <baseline|strict|restrictive>`: Built-in target profile (default: `strict`).
-- `--policy <path>`: Custom policy file in TOML or JSON format extending a profile with per-control overrides and expiring exceptions.
-- `--all`: Include every passing control in text output.
-- `--compare <saved-check.json>`: Compare live evaluation against a historical JSON report to detect regression drift and OS platform updates.
-- `-s, --section <name>`: Evaluate only the specified posture section(s).
-- `-c, --control <id>`: Evaluate only the specified control(s).
+Start with `privr` for a summary. It lists drift and unknown results, groups
+manual reviews and keeps exclusions separate from passing checks. Press `e`
+to see the evidence on that screen. Use `privr check --details` for IDs and
+guidance or `privr check --all` to include every result. JSON is unchanged.
 
-Default text output shows drift, review, unknown, and error results grouped by
-section, then counts passing controls. `--all` includes every passing control.
+Use `privr check <section>` to focus on one section, including passing and
+inactive settings. For example, `privr check clipboard` reads Windows history
+and sync independently. With sync off it skips the automatic upload mode.
+It never reads clipboard contents or assumes which mode was saved.
 
-```text
-Profile: strict
-Platform: Windows 11 Pro 24H2
-Result: incomplete
-
-14 pass, 3 drift, 2 review, 1 unknown, 2 not evaluated
-
-Diagnostics
-  DRIFT   windows.error-reporting.transmission
-          Current: send automatically
-          Desired: automatic transmission disabled
-          Source:  local machine policy
-          Fix:     automatic, administrator required
-
-Security tradeoffs
-  REVIEW  windows.defender.sample-submission
-          Current:  send safe samples automatically
-          Tradeoff: prompting can delay cloud analysis
-
-Activity
-  UNKNOWN windows.activity-upload
-          Reason: effective policy could not be determined
-          This control is reported as unknown, not as passing.
-```
-
-This output is illustrative, not a current implementation claim.
+- `--section <name>` and `--control <id-or-prefix>` are repeatable filters.
+  Use them without a positional section.
+- `--profile` selects a built-in policy. `--policy` loads a local policy.
+- `--compare <saved-check.json>` compares observations against a saved report.
 
 ## `explain`
 
@@ -300,7 +277,14 @@ thumbnail, shader and package caches plus supported user temporary files.
 crash dumps, command history, recent lists or elevated system maintenance.
 `--quick` conflicts with `--category`, `--trim` and `--elevate`. Narrow it with
 `--target` (alias for `--control`) or `--polite`. The default entry menu
-offers `c` for quick cleanup and `t` for thorough cleanup. Both still ask.
+offers `c` for quick cleanup and `t` for thorough cleanup. Both still ask before deletion. If no eligible files are found, interactive
+quick cleanup exits without deleting anything.
+
+The short preview groups routine targets and shows an estimate. Press `d`
+before approval to expand the same scan. This does not approve anything.
+`--details` also shows target IDs and per-target results. The terminal tracks
+the active step and completed targets. Locked, denied and unstarted work stays
+visible in the short result. Use `--format json` for structured reports.
 
 ```text
 privr explain residue

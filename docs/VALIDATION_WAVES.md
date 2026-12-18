@@ -1,0 +1,131 @@
+# Cleanup and desktop validation plan
+
+Reviewed 2026-12-18. [Current support](../ROADMAP.md#current-state) stays separate
+from these acceptance tests. Each wave ends with an observable result. Use a
+disposable profile and synthetic data. Keep only the version, build, package
+type, counts, aggregate bytes, elapsed time and outcome in test records.
+
+## 1. Trust the everyday path
+
+### [#146](https://github.com/blisspixel/privr/issues/146) Windows without elevation
+
+The README illustrates a local quick preview. Test the **installed release**
+after checking the archive checksum and attestation. Repeat on a standard
+account outside the Administrators group. A filtered administrator token
+is useful additional evidence. Record these runs separately from hosted CI.
+
+1. Check the account and token. Launch from a regular terminal. Observe child
+   process starts throughout. No UAC request or Disk Cleanup process is expected.
+2. Seed 1 MiB in a ten-day-old Temp file, 2 MiB in shaders, 8 MiB in a browser
+   cache, 4 MiB in Cargo package downloads and 1 MiB in an app cache. Include
+   fresh Temp, history, credentials, cookies, offline storage and Downloads
+   sentinels outside the selection. Keep an empty installer folder.
+3. Run `privr clean --quick --preview`. Expect 16 MiB across five files.
+   Compare the bytes before and after. Request details and decline on a second
+   run. The fixture must still match.
+4. Confirm the same scope interactively. Reconcile the report with disk and
+   the local journal. The next preview must find zero eligible files. Verify
+   every sentinel and empty folder. Repeat with one disposable cache file
+   open without delete sharing. Expect a skip and zero bytes removed for it.
+5. A wrong count, missing sentinel, surprise prompt or unexpected child blocks
+   qualification. Fix the adapter and repeat without increasing privileges.
+
+### [#147](https://github.com/blisspixel/privr/issues/147) Progress and outcomes
+
+The terminal uses saved cleanup transitions. A running target is not counted
+as complete. A failed checkpoint stops further cleanup. A stopped user phase
+must never initiate the protected phase. Verify these cases separately.
+
+| Fixture | Required evidence |
+|---|---|
+| Empty selection | No files removed. Empty interactive quick preview needs no approval. |
+| One locked or denied file | Completed with skips, survivor present, bytes excluded from removal. |
+| Declined UAC | Local result remains visible, protected targets listed as not run. |
+| Backend error | Failed, error named, partial counts reconcile. |
+| Interrupt during deletion | Interrupted, subsequent targets pending, journal matches remaining files. |
+| Disk Cleanup | Distinguish approval from waiting on Windows. No percentage or per-file claim from free-space gain. |
+| Pipe, JSON, dumb terminal | No animated frames in output. Compare schema and exit code with the existing contract. |
+
+Exit codes continue to describe what ran. A decline can leave exit 0 with
+`not_run_requires_elevation`. Consumers must check the skipped targets too.
+Test real approval and decline separately in a disposable Windows VM.
+
+## 2. Verify exactly one browser and one installation at a time
+
+### [#149](https://github.com/blisspixel/privr/issues/149) Separate cache, history and storage
+
+Start with one local Firefox profile, sync disabled, one browser build and one
+packaging format. Use the [Firefox cache-only controls](https://support.mozilla.org/en-US/kb/how-clear-firefox-cache)
+as the comparison. [Mozilla's cache removal API](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/browsingData/removeCache)
+is an extension API. A separate privileged extension would expand the trust
+boundary. Keep the native interface for operations the CLI cannot scope.
+
+| Selection | Decision and test |
+|---|---|
+| Cached files | Seed cache from the app. Close it, preview, confirm, reopen. Expect only cached resources to reload. |
+| Browsing or download history | Native review only. Explain account propagation. Preserve downloaded files. [Safari history](https://support.apple.com/guide/safari/sfri47acf5d6/mac) may sync through iCloud. |
+| Cookies and site storage | Native review only. Warn about sign-out and unsynced work. No direct database or encrypted-store edits. |
+
+Plant a bookmark, a test login, a local cookie, a history entry, a download,
+a profile preference, an extension and offline site data. Check all from the
+reopened app, including a second untouched profile. Repeat the preview.
+If the browser or sync scope is ambiguous, do not claim local-only removal.
+A synthetic directory test by itself cannot qualify a real profile.
+
+### [#148](https://github.com/blisspixel/privr/issues/148) Linux desktop
+
+Use a signed-in GNOME desktop with native Firefox and a separately installed
+Firefox Flatpak. Establish packaging and profile ownership before resolving
+the target. [Flatpak separates cache, configuration, state and data](https://docs.flatpak.org/en/latest/conventions.html).
+The host XDG root alone cannot identify the sandbox's cache. Never scan all
+application roots. Replay the browser fixture in both directions, including a
+missing root, permission denial, linked ancestor and a second app's sentinel.
+Reopen both apps and verify login, preferences and offline work. SSH verifies
+CLI behavior only. Leave Snap and distribution package cleanup out of scope
+until independently tested.
+
+### [#150](https://github.com/blisspixel/privr/issues/150) macOS
+
+On a stock non-admin account, verify the installed archive, preview, decline,
+confirm and repeat. Distinguish missing, restricted and in-use targets. Keep
+Full Disk Access off. Check Quick Look regeneration and protected app data.
+Only then compare one optional opportunity against [Homebrew's dry run](https://docs.brew.sh/Manpage#cleanup-options-formulacask-)
+with `brew cleanup -n` on a trusted disposable installation. Prefer the native
+handoff. Verify installed tools still work. Exclude Xcode archives, simulators,
+user data, snapshots and system logs.
+
+## 3. Prevent scratch buildup before adding a cleaner
+
+### [#151](https://github.com/blisspixel/privr/issues/151) Owned scratch and build output
+
+Start with a private, per-job directory created by one opted-in harness. The
+owner records its identity, completion and whether the job is resumable. Move
+approved deliverables out before closure. On a normal finish the harness can
+retire its own scratch. After a crash, report candidates only. No process
+arguments, contents or identifying paths belong in a report.
+
+| Evidence | Inventory decision |
+|---|---|
+| Completed, non-resumable job, owner and identity verified, scratch only | Count disposable bytes for review. No deletion in this slice. |
+| Killed or resumable task, stale timestamp, missing PID, kept artifact | Unknown until the owner proves closure. Preserve. |
+| Active job, dirty worktree, source, credentials, receipts, conversation | Exclude regardless of age. |
+| Missing, inaccessible, linked or replaced root | Distinguish the reason, skip and stop traversal. |
+| Shared or external build output | Report only with explicit ownership evidence. Keep package downloads. |
+
+Limit opt-in to one workspace or harness root. A folder called `target` is
+insufficient. [Cargo separates final and intermediate paths](https://doc.rust-lang.org/cargo/reference/build-cache.html).
+Compare inventory against [`cargo clean --dry-run`](https://doc.rust-lang.org/cargo/commands/cargo-clean.html)
+only in a trusted synthetic workspace. Test default, relocated, split and
+shared roots against a second project. Record estimated bytes separately
+from a measured offline rebuild time. Never invoke Cargo on unknown workspaces.
+Do not extend quick cleanup or accept arbitrary paths as deletion targets.
+
+## 4. Desktop design and qualification
+
+[#154](https://github.com/blisspixel/privr/issues/154) defines the first run,
+[#152](https://github.com/blisspixel/privr/issues/152) covers appearance and
+accessibility and [#153](https://github.com/blisspixel/privr/issues/153)
+requires an independently measured shell. See the [design and trial plan](DESKTOP.md).
+Design can proceed now. A desktop implementation remains behind
+[decision 14](DECISIONS.md#14-no-webview-and-no-promise-of-three-native-applications)
+and the CLI 1.0 milestone.

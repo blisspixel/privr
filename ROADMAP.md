@@ -41,6 +41,7 @@ results should not be trusted yet.
 | `update` | Release installs: tested (checksum-verified download, in-place replace, no downgrade). Validated Windows x64 upgrades from v0.2.1 to v0.3.0 and v0.3.1 to v0.3.2 against the published binaries. Source installs: tested and validated (`git` fast-forward plus rebuild). |
 | Linux `check` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests and an Ubuntu 26.04 SSH smoke run. No full desktop session validation yet. |
 | macOS `check` | Experimental. 6 controls. Compiled and tested in CI; never run on a real Mac. |
+| Desktop | [Design and Windows experiment](docs/DESKTOP.md). The source-only window reads parallel CLI previews on open. Consent and changes still run in the terminal. No packaged desktop app. |
 | Agent server (`mcp`) | Tested. Read-only tools by default; mutation needs `--allow-apply` and an explicit `yes`. A non-preview `privr_clean` with or without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
 | Policy files | Tested. TOML and JSON, profile inheritance, per-control overrides, dated exceptions. |
 | Fixtures | Synthetic observation fixtures for 10 Windows controls (96 states). Native captures and full coverage are still owed. |
@@ -75,7 +76,7 @@ Measure large Windows Temp trees separately from cache-only previews. Preserve
 fresh files, directories and link checks. Then qualify a local browser profile,
 native and sandboxed Linux installs and the Mac package. Keep scratch and
 build output inventory read-only.
-The [desktop design](docs/DESKTOP.md) can be reviewed before toolkit work.
+Use the [desktop experiment](docs/DESKTOP.md) to measure the first scan before choosing a toolkit.
 
 1. **Shipped in 0.3.0.** Discover every target, run a quick cleanup, and
    [review optional sharing and retention](docs/PRIVACY_SETUP.md) offline.
@@ -125,8 +126,8 @@ The [desktop design](docs/DESKTOP.md) can be reviewed before toolkit work.
 
 - **A native desktop app.** Rust, native widgets, no webview, no browser engine,
   no JavaScript runtime ([decision 14](docs/DECISIONS.md)). A thin shell over
-  the same engine the CLI uses, adding no capability the CLI lacks. Starts only
-  after the CLI reaches 1.0, beginning with Windows.
+  the same engine the CLI uses, adding no capability the CLI lacks. Product work remains gated
+  on CLI 1.0. The Windows experiment is for qualification only.
 - A signed, non-executable catalogue update format that can narrow but never
   widen what the binary may do.
 

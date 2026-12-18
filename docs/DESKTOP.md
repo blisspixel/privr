@@ -5,38 +5,70 @@ Design proposal for [#152](https://github.com/blisspixel/privr/issues/152),
 [#154](https://github.com/blisspixel/privr/issues/154). No desktop product or
 toolkit has shipped. The CLI remains standalone. Keep the [release gates](../ROADMAP.md#later).
 
-![Light and dark first run and partial results using synthetic values](assets/desktop-flow.svg)
-
-Open [the interactive review file](desktop-preview.html) locally. The nine
-screens use synthetic values in memory. They never run privr. This standalone
-design artifact is excluded from the application and release binaries.
+Open [the interactive review file](desktop-preview.html) locally. Its six
+screens use sample data, kept in memory. No files are inspected. The
+[Windows experiment](../desktop/windows) below uses real read-only CLI
+previews. Neither is bundled in a release.
 
 ## First run
 
-1. **Home.** Quick cleanup is primary. Privacy check starts an independent
-   read-only audit. Wait for the user's choice before scanning. No login,
-   startup task, notification permission, elevation or network request.
-2. **Preview.** Show an estimate, purpose, exclusions and what stays. Let
-   the person deselect groups. Recompute the plan on selection changes. Use
-   familiar categories from [Windows storage recommendations](https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/free-up-drive-space-in-windows)
-   and keep [preview separate from deletion](https://docs.bleachbit.org/doc/general-usage/).
-   Show the matched, copyable preview command in Details, such as
-   `privr clean --quick --preview`. Never include approval flags.
-3. **Confirm.** Label the action **Permanently delete selected files**.
-   Default to Cancel. Keep the affected scope, estimate and irreversible
-   effects visible. A changed plan invalidates approval. A separate
-   protected cleanup explicitly names Recycle Bin and rollback loss and
-   uses one scoped OS approval. Never retry a decline automatically.
-4. **Run.** Show the actual category and completed target count. Cancel
-   requests a safe stop and shows Stopping until the engine acknowledges it.
-   Do not claim a stopped stage has undone previous work.
-5. **Receipt.** Reconcile file totals, skipped, denied and unstarted targets.
-   Separate file bytes removed from measured disk change, as in
-   [DaisyDisk's explanation of reclaimed space](https://web.daisydiskapp.com/guide/deleting-files).
-   Offer to recheck. Keep identifiers and technical diagnostics in Details.
-6. **Privacy.** Show the settings that can be changed, then group remaining
-   reviews and unknowns. Preview, approve and verify changes separately from
-   cleanup. Offer undo only for reversible journaled settings. No privacy score.
+1. On open, show Home immediately. Start one local quick estimate and
+   privacy check in parallel. Show whichever finishes first. Never start a
+   scheduler or ask for an account, notification access or elevation.
+2. **Clean & protect** opens a combined review. **Cleanup** and **Privacy**
+   also work separately. Keep the file estimate, exclusions, tradeoffs and
+   settings visible. Deselect any category or setting. The primary button
+   states the permanent file deletion and number of setting changes. This
+   button is the confirmation. Never bind Enter on open to deletion.
+3. Invalidate approval if selected estimates or settings change. Protected
+   cleanup, history and destructive tradeoffs stay outside this action.
+   Use the existing CLI for those advanced tasks.
+4. Show completed categories and the current stage. Stop keeps completed
+   work. Reconcile files removed, skips, denials and unstarted work. File
+   sizes can differ from the disk-space change.
+5. Offer settings undo for up to five minutes in this session. Closing
+   ends undo. Successful runs leave no activity list. Failed or interrupted
+   work may retain local recovery records. The demo timer is illustrative.
+
+The design can be compared with [Windows storage recommendations](https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/free-up-drive-space-in-windows),
+[preview before deletion](https://docs.bleachbit.org/doc/general-usage/)
+and [how reclaimed space differs from file size](https://web.daisydiskapp.com/guide/deleting-files).
+
+## Windows experiment
+
+The source-only WPF window uses [Windows desktop controls and the system theme](https://learn.microsoft.com/en-us/dotnet/framework/wpf/controls/control-styles-and-templates).
+It requires the .NET 10 Windows Desktop runtime. There is no webview, server,
+startup entry, installer or new Rust dependency. Build from a trusted checkout
+with the .NET 10 SDK on Windows. Place the matching CLI in the same trusted
+directory. The window never searches PATH for it.
+
+```powershell
+cargo build --release --locked
+$target = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).target_directory
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+Push-Location desktop/windows
+dotnet build -c Release
+Copy-Item -LiteralPath "$target/release/privr.exe" -Destination bin/Release/net10.0-windows
+./bin/Release/net10.0-windows/Privr.Preview.exe
+Pop-Location
+```
+
+The window refuses elevated launches. Two owned child processes run
+`tidy --preview --format json --no-input` with `--settings-only` and
+`--files-only` respectively. Stop, Escape and window close cancel the
+read-only children. Partial or incompatible responses never enable review.
+**Review in terminal** launches a fresh `privr tidy` in a terminal and closes
+the window. No approval flag, selected path or command supplied by a user
+is forwarded. The terminal owns all changes and undo. This adds a second
+scan. Moving consent into the window requires a tested plan binding first.
+
+`--self-test` loads the window without displaying it, checks malformed and
+incompatible responses, tests pre-cancellation, and compares a disposable
+three-byte Cargo cache with the CLI output. The local x64 Release experiment
+used 189,440 bytes for the app host and assembly together, excluding symbols,
+configuration, the separate CLI and the shared runtime. This is a build
+measurement only. Startup, shutdown, idle load, signing, assistive technology
+and a clean standard-user installation remain qualification work.
 
 ## Appearance and accessibility
 
@@ -67,7 +99,7 @@ Inspect actual roles, names, state, focus and live announcements with
 and Narrator, then VoiceOver and Orca on their respective platforms.
 Screenshots alone cannot close this gate.
 
-## Spike after the CLI gate
+## Qualification after the CLI gate
 
 Compare Windows platform controls with one compiled Rust candidate,
 [Slint](https://docs.slint.dev/latest/docs/slint/reference/common/), using the

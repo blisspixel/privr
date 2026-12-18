@@ -58,6 +58,24 @@ jobs:
           XDG_DATA_HOME: ${{ runner.temp }}/privr-test-state
           LOCALAPPDATA: ${{ runner.temp }}/privr-test-state
 
+      - name: Build and exercise the Windows desktop preview
+        if: runner.os == 'Windows'
+        working-directory: desktop/windows
+        shell: pwsh
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+          DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
+        run: |
+          cargo build --locked --bin privr
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build --configuration Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $output = Join-Path $PWD 'bin/Release/net10.0-windows'
+          Copy-Item -LiteralPath '../../target/debug/privr.exe' -Destination $output
+          $test = Start-Process -FilePath "$output/Privr.Preview.exe" -ArgumentList '--self-test' -WindowStyle Hidden -PassThru
+          if (!$test.WaitForExit(60000)) { throw 'Desktop preview self-test timed out' }
+          exit $test.ExitCode
+
   coverage:
     name: Coverage
     runs-on: ubuntu-26.04

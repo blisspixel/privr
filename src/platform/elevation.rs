@@ -603,6 +603,7 @@ mod windows_impl {
             }
         };
         let status = std::process::Command::new(powershell)
+            .env("PSModuleAnalysisCachePath", "nul")
             .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
             .status();
 

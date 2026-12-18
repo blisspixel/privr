@@ -3137,7 +3137,17 @@ expires = "2029-01-01"
                 }
             }
         });
-        let res = super::handle_message(&req, false, &mut Vec::new()).expect("response");
+        let host = clean_confirm::tests::DisposableHost::new("preview", &["test.residue.cache"]);
+        let mut version = PROTOCOL_VERSION;
+        let res = super::handle_message_with_host(
+            &req,
+            false,
+            &mut Vec::new(),
+            None,
+            &mut version,
+            &host,
+        )
+        .expect("response");
         if let Some(err) = res.get("error") {
             panic!("Got error: {err:?}");
         }
@@ -3145,6 +3155,9 @@ expires = "2029-01-01"
         let text = res["result"]["content"][0]["text"].as_str().expect("text");
         let parsed: Value = serde_json::from_str(text).expect("valid json report");
         assert_eq!(parsed["dry_run"], true);
+        assert_eq!(parsed["total_files_affected"], 2);
+        assert_eq!(host.files_left(), 2);
+        assert_eq!(host.executions.get(), 0);
     }
 
     fn form_capabilities() -> Value {
@@ -3801,6 +3814,7 @@ expires = "2029-01-01"
         let context = crate::catalog::Context {
             host: &host,
             registry: &registry,
+            clipboard: crate::platform::windows::clipboard::Reader::UNOBSERVED,
         };
 
         let req = json!({
@@ -3857,6 +3871,7 @@ expires = "2029-01-01"
             let context = crate::catalog::Context {
                 host: &host,
                 registry: &registry,
+                clipboard: crate::platform::windows::clipboard::Reader::UNOBSERVED,
             };
             let req = json!({
                 "name": "privr_plan",

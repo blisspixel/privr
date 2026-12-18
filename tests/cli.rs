@@ -19,6 +19,20 @@ impl DoctorStorage {
         command
     }
 
+    fn cleanup_command(&self) -> Command {
+        let mut command = self.command();
+        for var in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "XDG_CACHE_HOME",
+            "XDG_CONFIG_HOME",
+        ] {
+            command.env(var, &self.0);
+        }
+        command
+    }
+
     fn isolate(&self, command: &mut Command) {
         command
             .env("XDG_DATA_HOME", &self.0)
@@ -471,6 +485,201 @@ fn explain_residue_topic_shows_forensics_and_hygiene() {
 }
 
 #[test]
+fn privacy_guide_is_local_read_only_and_consistent_in_json() {
+    let storage = DoctorStorage::new();
+    let guide = storage
+        .command()
+        .args(["explain", "privacy", "--format", "json"])
+        .assert()
+        .success();
+    let json: serde_json::Value = serde_json::from_slice(&guide.get_output().stdout).unwrap();
+    assert_eq!(
+        json["platform"],
+        privr::model::host::Platform::current().as_str()
+    );
+    let text = storage
+        .command()
+        .args(["explain", "privacy"])
+        .assert()
+        .success();
+    let flat = std::str::from_utf8(&text.get_output().stdout)
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for step in json["steps"].as_array().unwrap() {
+        assert!(flat.contains(step.as_str().unwrap()));
+    }
+    assert!(flat.contains("privr clean --quick --preview"));
+    assert!(flat.contains(if cfg!(windows) {
+        "Diagnostics & feedback"
+    } else if cfg!(target_os = "macos") {
+        "Share Mac Analytics"
+    } else {
+        "Ubuntu Insights"
+    }));
+    assert_eq!(std::fs::read_dir(&storage.0).unwrap().count(), 0);
+}
+
+#[test]
+fn residue_index_lists_all_compiled_targets_even_on_an_empty_machine() {
+    let storage = DoctorStorage::new();
+    let mut command = storage.command();
+    let text = command.args(["explain", "residue"]).assert().success();
+    let text = std::str::from_utf8(&text.get_output().stdout).unwrap();
+    let json = storage
+        .command()
+        .args(["explain", "residue", "--format", "json"])
+        .assert()
+        .success();
+    let index: serde_json::Value = serde_json::from_slice(&json.get_output().stdout).unwrap();
+    let targets = privr::catalog::residue::compiled_residue_targets();
+    assert_eq!(index["schema"], 1);
+    assert_eq!(
+        index["platform"],
+        privr::model::host::Platform::current().as_str()
+    );
+    assert_eq!(index["targets"], serde_json::json!(targets));
+    for spec in targets {
+        let mut rows = text
+            .lines()
+            .filter(|line| line.split_whitespace().next() == Some(&spec.id));
+        assert!(rows.next().unwrap().contains(&spec.title));
+        assert!(rows.next().is_none());
+    }
+    assert_eq!(std::fs::read_dir(&storage.0).unwrap().count(), 0);
+}
+
+#[test]
+fn quick_cleanup_preserves_history_credentials_and_unrelated_data() {
+    let storage = DoctorStorage::new();
+    let root = &storage.0;
+    let mut removed = vec![".cargo/registry/cache/probe.crate"];
+    let mut protected = vec![".cargo/credentials.toml", "Downloads/keep", "unrelated"];
+    if cfg!(windows) {
+        removed.extend([
+            "Temp/nested/stale.tmp",
+            "npm-cache/_cacache/package",
+            "Code/Cache/resource",
+        ]);
+        protected.extend([
+            "Temp/fresh.tmp",
+            "Temp/future.tmp",
+            "npm-cache/_logs/log",
+            "Code/Service Worker/CacheStorage/offline",
+            "Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt",
+        ]);
+    } else {
+        removed.push(".npm/_cacache/package");
+        protected.extend([
+            ".npm/_logs/log",
+            "powershell/PSReadLine/ConsoleHost_history.txt",
+            "recently-used.xbel",
+        ]);
+    }
+    for relative in removed.iter().chain(&protected) {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"private-canary").unwrap();
+    }
+    if cfg!(windows) {
+        let now = std::time::SystemTime::now();
+        let week = std::time::Duration::from_hours(7 * 24);
+        for (path, time) in [
+            ("Temp/nested/stale.tmp", now - week),
+            ("Temp/future.tmp", now + week),
+        ] {
+            std::fs::File::options()
+                .write(true)
+                .open(root.join(path))
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+    }
+    for phase in ["preview", "clean", "repeat"] {
+        let mut cmd = storage.command();
+        for var in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "XDG_CACHE_HOME",
+            "XDG_CONFIG_HOME",
+        ] {
+            cmd.env(var, root);
+        }
+        cmd.env("TEMP", root.join("Downloads"))
+            .env("TMP", root.join("Downloads"))
+            .args(["clean", "--quick", "--yes", "--format", "json"]);
+        if phase == "preview" {
+            cmd.arg("--preview");
+        }
+        let output = cmd
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("private-canary").not());
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        assert_eq!(
+            report["total_files_affected"],
+            if phase == "repeat" { 0 } else { removed.len() },
+            "{report}"
+        );
+        for item in report["items"].as_array().unwrap() {
+            assert!(matches!(
+                item["category"].as_str().unwrap(),
+                "browser_cache"
+                    | "app_cache"
+                    | "shader_cache"
+                    | "thumbnail_cache"
+                    | "package_cache"
+                    | "temporary_files"
+            ));
+        }
+        for file in &protected {
+            assert_eq!(
+                std::fs::read(root.join(file)).unwrap(),
+                b"private-canary",
+                "{file}"
+            );
+        }
+        for file in &removed {
+            assert_eq!(root.join(file).exists(), phase == "preview", "{file}");
+        }
+    }
+}
+
+#[test]
+fn quick_scope_cannot_be_broadened_and_target_alias_is_exact() {
+    for option in ["--category=all", "--trim", "--elevate"] {
+        Command::cargo_bin("privr")
+            .unwrap()
+            .args(["clean", "--quick", "--preview", option])
+            .assert()
+            .code(2);
+    }
+    let storage = DoctorStorage::new();
+    let output = storage
+        .command()
+        .env("HOME", &storage.0)
+        .env("USERPROFILE", &storage.0)
+        .args([
+            "clean",
+            "--quick",
+            "--target",
+            "dev.residue.cargo-cache",
+            "--preview",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["items"].as_array().unwrap().len(), 1);
+    assert_eq!(report["items"][0]["id"], "dev.residue.cargo-cache");
+}
+
+#[test]
 fn explain_help_lists_topics_and_cleanup_targets() {
     let mut command = Command::cargo_bin("privr").expect("binary");
     command
@@ -576,7 +785,8 @@ fn explain_shell_topic_shows_history_architecture() {
 
 #[test]
 fn clean_preview_defaults_to_dry_run_and_shows_plan() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--preview"])
         .assert()
@@ -587,7 +797,8 @@ fn clean_preview_defaults_to_dry_run_and_shows_plan() {
 
 #[test]
 fn clean_dry_run_alias_works() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--dry-run"])
         .assert()
@@ -598,7 +809,8 @@ fn clean_dry_run_alias_works() {
 
 #[test]
 fn clean_category_filter_scopes_selection() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--preview", "--category", "ai"])
         .assert()
@@ -609,7 +821,8 @@ fn clean_category_filter_scopes_selection() {
 
 #[test]
 fn clean_help_shows_examples_and_categories() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--help"])
         .assert()
@@ -621,7 +834,8 @@ fn clean_help_shows_examples_and_categories() {
 
 #[test]
 fn purge_alias_still_works() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["purge", "--preview"])
         .assert()
@@ -631,7 +845,8 @@ fn purge_alias_still_works() {
 
 #[test]
 fn purge_preview_json_is_valid() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     let assert = command
         .args(["clean", "--preview", "--format", "json"])
         .assert()
@@ -644,7 +859,7 @@ fn purge_preview_json_is_valid() {
     assert_eq!(parsed["dry_run"], true);
     assert!(parsed["items"].is_array());
 
-    let mut polite_cmd = Command::cargo_bin("privr").expect("binary");
+    let mut polite_cmd = storage.cleanup_command();
     let polite_assert = polite_cmd
         .args(["clean", "--preview", "--polite", "--format", "json"])
         .assert()
@@ -660,7 +875,8 @@ fn purge_preview_json_is_valid() {
 
 #[test]
 fn purge_polite_retains_thumbnail_cache() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--preview", "--polite"])
         .assert()
@@ -677,7 +893,8 @@ fn purge_with_control_filter_scopes_selection() {
     } else {
         "browser.residue.safari-cache"
     };
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--preview", "--control", ctrl_id])
         .assert()
@@ -687,7 +904,8 @@ fn purge_with_control_filter_scopes_selection() {
 
 #[test]
 fn clean_preview_with_trim_shows_hardware_maintenance() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--preview", "--trim"])
         .assert()
@@ -697,7 +915,8 @@ fn clean_preview_with_trim_shows_hardware_maintenance() {
 
 #[test]
 fn clean_preview_with_trim_json_contains_trim_status() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     let assert = command
         .args(["clean", "--preview", "--trim", "--format", "json"])
         .assert()
@@ -1032,7 +1251,7 @@ fn no_input_flag_is_accepted_globally() {
 
     let storage_clean = DoctorStorage::new();
     storage_clean
-        .command()
+        .cleanup_command()
         .args(["clean", "--no-input"])
         .assert()
         .code(2)
@@ -1042,7 +1261,7 @@ fn no_input_flag_is_accepted_globally() {
         ));
 
     storage_clean
-        .command()
+        .cleanup_command()
         .args(["clean", "--no-input", "--format", "json"])
         .assert()
         .code(2)
@@ -1052,14 +1271,14 @@ fn no_input_flag_is_accepted_globally() {
         ));
 
     storage_clean
-        .command()
+        .cleanup_command()
         .args(["clean", "--no-input", "--preview"])
         .assert()
         .success()
         .stdout(predicate::str::contains("privr clean (preview"));
 
     storage_clean
-        .command()
+        .cleanup_command()
         .args(["clean", "--no-input", "--dry-run"])
         .assert()
         .success()

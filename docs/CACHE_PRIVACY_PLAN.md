@@ -66,7 +66,7 @@ management handling, an authoritative observation, and recorded fixtures.
 | Disposable temporary files | Temporary copies can retain document or application content | Guided vendor cleanup categories first, then isolated typed operations where verified | Respect vendor eligibility and in-use rules; preserve autosave, recovery data, active work, and durable files |
 | Browser cookies and site storage | Session state, identifiers, preferences, and locally stored web-app data | Separate guided review with site exceptions where the browser supports them | Can sign users out and remove offline application data or unsynced work; a site exception retains exposure |
 | Browser and download history | Visited addresses and download records | Separate guided review after resolving sync scope | Address suggestions are lost; download history is distinct from downloaded files; exclude cloud deletion |
-| Windows thumbnail cache | Visual previews of documents and media | Guided selection of Thumbnails in Disk Cleanup; research a narrowly scoped adapter for 0.5.0 | Previews regenerate; retain creative-workload exceptions; verify the existing prevention control independently |
+| Windows thumbnail cache | Visual previews of documents and media | Validate the compiled thumbnail filter against Explorer and locked databases | Previews regenerate; retain creative-workload exceptions; verify the existing prevention control independently |
 | Ordinary recent-file lists | Records of opened documents and locations | Research documented application or desktop clear interfaces and retention choices | May lose useful recent items or pinned entries; exclude ShellBags and private databases |
 | PowerShell command recall | Commands can retain sensitive arguments | Validate existing ConsoleHost cleanup independently of future-retention settings | Cross-session recall is lost; current cleanup covers the default ConsoleHost file only, and open shells can recreate it |
 | Application and local model caches | May contain document extracts or retained prompts, depending on the application | Later research of a small named application set using vendor retention and reset interfaces | Separate rebuildable indexes from conversations, model weights, downloaded assets, projects, and unsynced documents |
@@ -174,11 +174,10 @@ privr clean --control <id> --yes
 ```
 
 `purge` is an alias. Interactive execution previews and asks once. Noninteractive
-execution previews without `--yes`. `--preview` always forbids mutation,
+execution requires `--preview` or `--yes` and otherwise exits 2. `--preview` always forbids mutation,
 including with `--yes`. The `--accept-risk` interface remains for targets marked
 as requiring extra acknowledgement; ordinary history targets do not require it.
-Unknown selectors must fail without broadening scope; issue 53 tracks existing
-validation gaps. Preserve stable target IDs.
+Unknown selectors must fail without broadening scope. Preserve stable target IDs.
 
 A preview should show aggressive or polite mode, selected and retained categories,
 the target category, bounded scope, supported versions,
@@ -239,8 +238,10 @@ Source: [NIST media sanitization guidance](https://nvlpubs.nist.gov/nistpubs/Spe
 
 ## Implementation sequence
 
-Milestone order remains unchanged. Research and guidance can proceed while
-release prerequisites are completed; automated clearing stays in 0.5.0.
+Preview and cleanup have shipped. [Decision 13a](DECISIONS.md#13a-cleanup-covers-at-least-what-windows-disk-cleanup-covers)
+amends the earlier exclusions for Windows system cleanup. The `quick` filter
+excludes that entire operation. The [setup guide](PRIVACY_SETUP.md) covers
+retention and prevention separately from permanent deletion.
 
 ### Target admission criteria
 
@@ -270,17 +271,22 @@ polite selection eligibility, and fixture provenance. Keep targets guided,
 audit-only, or excluded until their own evidence satisfies admission; a
 successful adapter for another application or build is not transferable proof.
 
-### Milestone deliverables
+### Delivery waves
 
-| Stage | Work | Completion evidence |
+| Wave | Scope | Evidence to advance |
 |---|---|---|
-| Documentation and research | Reconcile residue candidates with decision 13, the CLI contract, and roadmap exclusions; review existing thumbnail prevention evidence; prepare browser guidance | Sources support each precise claim; unsupported operations are marked audit-only or excluded |
-| 0.1.0 evidence foundations | Finish existing fixtures, version staleness, and false-pass guards; design metadata observations through Context | Recorded evidence covers empty, denied, locked, unfamiliar, partial, and multiple-profile cases; preview causes no mutation or network traffic |
-| 0.2.0 transaction foundations | Finish section approval, fixed restricted journals, helper isolation, and crash recovery; continue guided PowerShell prevention | Required release checks and disposable VM proofs pass; configuration rollback and irreversible effects are represented honestly |
-| 0.3.0 and 0.4.0 platform foundations | Validate macOS and named Linux environments before extending residue adapters | Native fixtures and effective-state proofs on each supported platform; no universal cache-directory deletion |
-| 0.5.0 residue preview | Add the planned purge verb with aggressive default selection, a polite option, read-only preview first, and guided targets where automation is unavailable | Stable text and JSON, selected and retained categories, scope checks, redaction, named consent, and honest verification limits |
-| 0.5.0 first automated target | Research Windows thumbnails first; ship only if an isolated documented mechanism and authoritative post-check are proven | VM evidence of target isolation, interruption handling, locked/regenerated state, and preservation of unrelated data; otherwise remain guided |
-| Later target expansion | Add browser automation only after a stable local interface, profile boundaries, and sync safeguards are proven | Cache-only operation demonstrably preserves unrelated categories; named consent, false-pass guards, and offline execution pass |
+| 1. Everyday cleanup | `--quick`, `-c caches`, a complete ID index and bounded user Temp | Empty index, preview and execution agree. Repeat removes nothing on unchanged fixtures. Preserve credentials, offline site data and history. |
+| 2. Prevent recurrence | Offline settings guide, clipboard status, separate Explorer visibility reviews, Linux session detection | Verify each preference independently on the named platforms. Never infer deletion from visibility or sharing from cache presence. |
+| 3. Native proofs | Disposable Windows Home and Pro trials, GNOME and Plasma graphical sessions, Mac preference APIs, interruption and recovery | Meet the failure matrix below. Capture redacted readings and verify preserved files before promoting any target. |
+| 4. Broader coverage | Local-only browser data with sign-out disclosure, isolated package and simulator caches | Prove sync boundaries, active-writer handling, user exceptions, preservation of unsynced work, verification and repeat execution for each adapter. |
+
+[Microsoft's temporary file guidance](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cleanmgr)
+supports the seven-day rule for user Temp. A custom environment path can point
+at durable data. The Windows adapter only selects the standard local folder.
+[npm documents the package cache](https://docs.npmjs.com/cli/commands/npm-cache/)
+under `_cacache`. Other npm data and editor service worker storage are excluded.
+Windows PowerShell helpers suppress their own [module analysis cache](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_windows_powershell_5.1)
+for these child processes only.
 
 ### Required failure evidence
 
@@ -359,7 +365,7 @@ and all platform CI jobs.
 ## Exclusions and unresolved scope
 
 Keep registry cleaning, disk optimization, free-space wiping, generic file
-shredding, update-cache removal, Downloads deletion, security-log clearing,
+shredding, Downloads deletion, security-log clearing,
 ShellBags, SRUM, quarantine/provenance databases, and cloud deletion outside this
 plan. Existing crash-report targets remain experimental and need per-target
 validation of scope and diagnostic/recovery consequences. DNS-cache flushing is a low-priority transient-state
@@ -372,10 +378,7 @@ further validation. Conversation/session archives that contain actual work need
 separate content-scope research. Do not infer disposability from age. Pagefile configuration and TRIM configuration are separate
 posture/storage behaviors, not cache-purge operations or secure-erasure proofs.
 
-The useful first increment is accurate browser cache guidance, reviewed
-thumbnail-cache handling, and retention recommendations, followed by an honest
-read-only residue preview. Broader automation depends on proving the mechanism,
-scope, and result for each target.
+Broader automation depends on proving the mechanism, scope and result for each target.
 
 ## Existing history target evidence and limits
 

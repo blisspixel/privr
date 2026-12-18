@@ -45,8 +45,8 @@ fn windows_targets() -> Vec<ResidueSpec> {
             id: "windows.residue.temp".to_owned(),
             title: "User temporary files".to_owned(),
             category: ResidueCategory::TemporaryFiles,
-            description: "Temporary extraction and scratch files created in the user profile (%TEMP%).".to_owned(),
-            trade_off: "Applications or installers running in the background may re-create scratch files.".to_owned(),
+            description: "Files last modified at least seven days ago in the standard user Temp folder. Custom TEMP and TMP locations are excluded.".to_owned(),
+            trade_off: "Close applications and finish installations first. Files modified within the last week stay in place.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
             requires_elevation: false,
@@ -136,7 +136,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             title: "Windows recent items and Jump Lists".to_owned(),
             category: ResidueCategory::RecentActivity,
             description: "Recent document shortcut links (.lnk) and taskbar Jump List tracking databases (AutomaticDestinations).".to_owned(),
-            trade_off: "Clears taskbar Jump Lists and recent file menus; underlying files are untouched.".to_owned(),
+            trade_off: "Clears recent menus and Jump Lists, which can also lose pinned entries. Underlying documents stay in place.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
             requires_elevation: false,
@@ -155,7 +155,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             id: "editor.residue.vscode".to_owned(),
             title: "Visual Studio Code editor cache".to_owned(),
             category: ResidueCategory::AppCache,
-            description: "Compiled V8 bytecode, web view caches, and service worker storage in Code.".to_owned(),
+            description: "Web cache and compiled bytecode in Code. Service worker storage stays in place.".to_owned(),
             trade_off: "Extension web views and bytecode recompile on next use; user settings and projects are preserved.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,
@@ -175,7 +175,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             id: "dev.residue.npm-cache".to_owned(),
             title: "Node.js npm package cache".to_owned(),
             category: ResidueCategory::PackageCache,
-            description: "Downloaded tarballs and index cache in npm-cache.".to_owned(),
+            description: "Downloaded tarballs and index entries under npm-cache/_cacache.".to_owned(),
             trade_off: "Packages re-download from npm registry on next install; node_modules directories are untouched.".to_owned(),
             polite_retained: true,
             requires_risk_ack: false,
@@ -713,6 +713,27 @@ const CATEGORY_FILTERS: &[CategoryFilter] = {
     use ResidueCategory::*;
     &[
         CategoryFilter {
+            names: &["quick"],
+            categories: Some(&[
+                TemporaryFiles,
+                ThumbnailCache,
+                ShaderCache,
+                BrowserCache,
+                AppCache,
+                PackageCache,
+            ]),
+        },
+        CategoryFilter {
+            names: &["cache", "caches"],
+            categories: Some(&[
+                ThumbnailCache,
+                ShaderCache,
+                BrowserCache,
+                AppCache,
+                PackageCache,
+            ]),
+        },
+        CategoryFilter {
             names: &["system"],
             categories: Some(&[
                 TemporaryFiles,
@@ -828,7 +849,7 @@ pub fn validate_residue_selectors(
             .any(|spec| crate::model::id_selector_matches(&spec.id, sel))
         {
             return Err(format!(
-                "no residue target matching '{sel}'. Run privr clean --preview to see available residue targets."
+                "no residue target matching '{sel}'. Run privr explain residue to list every cleanup target ID."
             ));
         }
     }
@@ -971,6 +992,25 @@ mod tests {
                 "routine history cleanup uses whole-plan confirmation"
             );
             assert!(!spec.trade_off.is_empty());
+        }
+    }
+
+    #[test]
+    fn cache_and_quick_filters_are_limited_to_disposable_user_categories() {
+        use ResidueCategory::*;
+        for name in ["cache", "caches", "quick"] {
+            let targets = select_residue_targets(PurgeMode::Aggressive, &[], &[name.to_owned()]);
+            for (spec, selected, _) in targets {
+                let cache = matches!(
+                    spec.category,
+                    ThumbnailCache | ShaderCache | BrowserCache | AppCache | PackageCache
+                );
+                assert_eq!(
+                    selected,
+                    cache || (name == "quick" && spec.category == TemporaryFiles)
+                );
+                assert!(!selected || !spec.requires_elevation);
+            }
         }
     }
 

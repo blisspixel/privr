@@ -1,15 +1,14 @@
 # privr
 
-**Clean your machine and switch off the telemetry. Then prove it.**
+**Clean up caches. Say no to optional telemetry. Check what actually changed.**
 
-privr is a small command-line tool for Windows, macOS, and Linux. It cleans the
-caches, temp files, crash dumps, and activity traces that pile up, at least as
-thoroughly as the built-in cleaners, without the bloat. It also checks and turns
-off optional telemetry and data sharing, reads back the setting that is actually
-in effect, and can undo every change it made.
+privr is an offline command-line tool for Windows, macOS, and Linux.
+It previews local cleanup, checks privacy settings, and explains the evidence.
+On Windows it can apply supported changes and undo them from a local journal.
+Cleanup permanently deletes files.
 
-No telemetry, no ads, no account, no background service, no web UI. It works
-offline.
+No telemetry, ads, account, or background service. Installation and updates
+use the network.
 
 ![privr check on Windows 11 (synthetic example output)](docs/assets/check.svg)
 
@@ -32,54 +31,55 @@ for your user only, with no admin rights. Keep it current with `privr update`.
 To build from source, verify a download, or uninstall, see
 [docs/INSTALL.md](docs/INSTALL.md).
 
-## Use
+## Start here
 
 ```text
-privr                 See what your machine shares and what to do next
-privr clean           Preview, confirm, and clean (one UAC prompt for system cleanup)
-privr plan            Show the exact privacy changes privr would make
-privr apply           Apply them, verified, with a journal
-privr undo            Roll the last apply back
-privr explain <id>    Evidence, tradeoffs, and sources for one setting or cleanup target
-privr update          Update privr itself
+privr                         Check privacy using the strict profile
+privr clean --quick           Review caches and eligible user temp files, then confirm
+privr explain privacy         Get the setup checklist for this platform
+privr plan                    Review supported privacy changes
+privr apply                   Confirm changes, journal them, and check the result
+privr undo                    Reverse the last settings change if it still matches
 ```
 
-Every command takes `--format json` for scripts and agents, `--help` for
-details, and `--no-input` to never prompt. Full reference:
-[docs/CLI.md](docs/CLI.md).
+### Choose what to clean
+
+Close affected apps first. Add `--preview` to any cleanup command to see
+the scope without deleting anything. Run `privr explain residue` to list every
+target ID, including empty ones, without scanning files.
+
+| Command | Scope |
+|---|---|
+| `privr clean --quick` | Browser, app, thumbnail, shader and developer caches, plus eligible user temp files where supported. Skips command history, recent lists and system cleanup. |
+| `privr clean -c browser` | Browser caches only. Keeps cookies, sessions and browsing history. |
+| `privr clean -c dev` | Developer caches. You may need to download packages again. |
+| `privr clean` | Thorough cleanup includes supported history, crash dumps, agent traces and, on Windows, system cleanup with one elevation prompt. |
+
+**Windows thorough cleanup can empty the Recycle Bin and remove Windows.old
+and update backups.** Use `--quick` for everyday cleanup. On Windows it limits
+user Temp to files last modified at least a week ago. Caches can return as
+soon as applications reopen.
 
 ![privr clean preview (synthetic example output)](docs/assets/clean.svg)
 
-## What it does
+### Keep optional sharing off
 
-- **Cleans** browser, app, developer, and AI-agent caches, temp files, crash
-  dumps, thumbnails, recent-file lists, and saved shell history. On Windows it
-  also runs every Disk Cleanup handler (Windows Update cleanup, `Windows.old`,
-  Recycle Bin, old drivers) and clears system temp and dumps. Locked files are
-  skipped and counted. Downloads, documents, passwords, backups, and audit logs
-  are never touched.
-- **Hardens** with an opinionated default: the `strict` profile says no to
-  optional telemetry, advertising IDs, tailored experiences, and activity
-  upload, while keeping updates, encryption, and malware protection on.
-  `baseline` and `restrictive` are one flag away, and policy files let you
-  tune it.
-- **Proves it.** privr reports the value in effect, not just the value written.
-  Some widely copied tweaks do nothing on Home and Pro editions; privr says so
-  instead of reporting a pass. Unknown is never reported as compliant.
-- **Undoes it.** Every apply is journaled before it writes, verified after,
-  and reversible with `privr undo`, which refuses if something else changed the
-  setting since.
-- **Works with agents.** `privr mcp` is a Model Context Protocol server:
-  read-only by default, mutation only when you enable it, and a clean
-  confirmed by you in your own app when it supports elicitation
-  ([docs/AGENT_INTERFACE.md](docs/AGENT_INTERFACE.md)).
+`strict` is the default. It targets optional diagnostic sharing, advertising
+IDs and other tracking while keeping updates, encryption and malware protection.
+Run `privr check --all` after changes. A setting Windows ignores can read back
+exactly as written. Review and Unknown still need your attention.
+
+See the [privacy setup guide](docs/PRIVACY_SETUP.md) for current settings,
+[policy files](docs/POLICY.md) for exceptions, and [CLI reference](docs/CLI.md)
+for selectors, JSON reports and noninteractive use. The optional
+[MCP server](docs/AGENT_INTERFACE.md) is read-only by default.
 
 ## Status
 
-Windows is the most complete: check, plan, apply, rollback, and clean are
-validated on Windows 11. Linux and macOS checks and cleanup are experimental.
-Counts, maturity, and known issues are in [ROADMAP.md](ROADMAP.md#current-state);
-release history is in [CHANGELOG.md](CHANGELOG.md).
+Windows is the most complete. Clipboard history and sync checks are read-only.
+Explorer visibility is a guided review. Linux and macOS checks and cleanup are
+experimental. See [current coverage and limits](ROADMAP.md#current-state)
+and [release history](CHANGELOG.md).
 
 ## Use at your own risk
 

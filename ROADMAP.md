@@ -33,11 +33,11 @@ results should not be trusted yet.
 
 | Area | State |
 |---|---|
-| Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 31 controls across 5 posture dimensions. Default profile `strict`. Detects MDM enrollment and directory Group Policy, warns on a managed device, and never writes a policy store there. |
-| Windows `plan`, `apply`, `rollback` | Tested. 25 controls carry verified apply and rollback with pre/postimage checks, UAC elevation, section approval, and section rollback. |
-| `clean` | Windows: tested and validated, including a Disk Cleanup sweep with every handler and machine-wide system targets (one UAC prompt). Linux and macOS: implemented, experimental. Locked files are skipped and counted. |
+| Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 34 controls across 5 posture dimensions. Clipboard history and cross-device sync use separate status APIs. Explorer visibility and automatic clipboard upload require manual review. Default profile `strict`. Detects MDM enrollment and directory Group Policy, warns on a managed device, and never writes a policy store there. |
+| Windows `plan`, `apply`, `rollback` | Tested. 23 controls carry apply and rollback with pre/postimage checks, UAC elevation, section approval, and section rollback. |
+| `clean` | `--quick` selects caches and eligible user temp files. `explain residue` lists every target offline. Thorough Windows cleanup includes Disk Cleanup except Downloads and File History, plus machine-wide targets. Linux and macOS remain experimental. Synthetic quick cleanup validated on Windows and Ubuntu 26.04. |
 | `update` | Release installs: tested (checksum-verified download, in-place replace, no downgrade); first live run with the next release. Source installs: tested and validated (`git` fast-forward plus rebuild). |
-| Linux `check` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests; never validated against a full desktop session. |
+| Linux `check` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests and an Ubuntu 26.04 SSH smoke run. No full desktop session validation yet. |
 | macOS `check` | Experimental. 6 controls. Compiled and tested in CI; never run on a real Mac. |
 | Agent server (`mcp`) | Tested. Read-only tools by default; mutation needs `--allow-apply` and an explicit `yes`. A non-preview `privr_clean` with or without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
 | Policy files | Tested. TOML and JSON, profile inheritance, per-control overrides, dated exceptions. |
@@ -52,14 +52,34 @@ Open defects in code already on `main`. Each blocks the milestone named.
   are incomplete: native captures and mutation fixtures (blocks 1.0).
 - macOS analytics sharing stays Unknown until it is read through the supported
   preference APIs on a real Mac (blocks macOS release).
-- Linux controls run without the ordered environment detection, dconf lock, and
-  live-session checks (blocks Linux release).
+- Linux recognizes colon-separated desktop names and rejects SSH and sudo
+  as proof of a desktop session. Ordered environment detection, verified session
+  authority and dconf lock checks remain open (blocks Linux release).
+- Windows Explorer visibility [#142](https://github.com/blisspixel/privr/issues/142)
+  and clipboard [#143](https://github.com/blisspixel/privr/issues/143) still need
+  independent toggle, pin, restart and policy trials on disposable Home and Pro
+  systems. This release does not change either setting.
 - Cleanup cancellation is validated on Linux only; Windows and macOS need native
   validation (blocks 1.0).
 
 ## Next
 
-Ordered by what makes privr most useful to a person on their own machine.
+### Cleanup and privacy waves
+
+1. **Shipped in 0.3.0.** Discover every target, run a quick cleanup, and
+   [review optional sharing and retention](docs/PRIVACY_SETUP.md) offline.
+2. **Shipped in 0.3.0.** Separate clipboard status, Explorer display and
+   actual erasure. Recognize GNOME desktop aliases and keep missing evidence
+   visible. Accept an effective diagnostic level below Required.
+3. **Next.** Complete the Home and Pro trials above, native cancellation,
+   full GNOME, Plasma and Mac checks, and a real MCP host confirmation
+   [#88](https://github.com/blisspixel/privr/issues/88). Keep the scripted
+   and host results distinct.
+4. **After validation.** Expand cleanup one target at a time using the
+   [admission criteria and failure matrix](docs/CACHE_PRIVACY_PLAN.md#target-admission-criteria).
+   Never automate browser history or site storage with unknown sync scope.
+
+### Distribution and longer-term milestones
 
 1. **Install and update in one command.** Binaries, installers, and release
    `update` are in place; next are WinGet, Homebrew, and Scoop entries, and
@@ -72,8 +92,8 @@ Ordered by what makes privr most useful to a person on their own machine.
    and wording, shell completions, and JSON for everything are in place; next
    is a man page generated at release time.
 3. **Clean more, everywhere.** Browser cookies, history, and site data as
-   explicit targets with sign-out disclosure; Linux parity (package manager
-   caches, thumbnails, Flatpak and Snap caches); macOS parity (user and system
+   explicit targets with sign-out disclosure; Linux parity (distribution package
+   caches and selected Flatpak and Snap caches); macOS parity (user and system
    caches, Xcode and simulator caches). Every target keeps the rules: no user
    documents, no audit logs, no cloud data, locked files skipped.
 4. **Harden more, everywhere.** More Windows telemetry surfaces (Edge, Office,

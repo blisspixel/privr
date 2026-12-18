@@ -252,8 +252,8 @@ fn diagnostics_level() -> Control {
                 "windows",
                 vec![Predicate::Platform(Platform::Windows)],
             )]),
-            // The lowest level ordinary editions actually honor. Asking for
-            // less would mean reporting drift no operator could ever clear.
+            // This is the maximum acceptable level. An honored Security
+            // setting must never prompt an increase in diagnostic sharing.
             desired: SemanticState::new("required"),
             reversibility: Reversibility::Exact,
             maturity: Maturity::Automated,
@@ -266,7 +266,7 @@ fn diagnostics_level() -> Control {
 
         title: "Diagnostic data level",
         summary: "Windows sends diagnostic data about how the machine and its apps behave. The optional level adds browsing and typing activity, inventory, and memory captured when something crashes.",
-        rationale: "Microsoft's own field lists for the optional level include text typed in the address bar and search box, available network names, the device serial number, files identified as a possible cause of a crash, and memory dumps that can contain everything in use at the time. The required level is the floor on ordinary editions.",
+        rationale: "Microsoft's own field lists for the optional level include text typed in the address bar and search box, available network names, the device serial number, files identified as a possible cause of a crash, and memory dumps that can contain everything in use at the time. Required is the floor on ordinary editions. Where Windows honors Security (diagnostic data off), keep that stricter choice.",
         tradeoff: Some(
             "Microsoft receives less information about faults you encounter, which can mean a problem specific to your setup takes longer to be noticed.",
         ),
@@ -278,6 +278,11 @@ fn diagnostics_level() -> Control {
                 url: "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-system",
                 claim: "States that value 0 applies only to Enterprise, Education, and Server, and is equivalent to 1 on other editions.",
                 reviewed: "2026-09-07",
+            },
+            Source {
+                url: "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization",
+                claim: "Security means diagnostic data off on Enterprise, Education and Server, below Required.",
+                reviewed: "2026-12-17",
             },
             Source {
                 url: "https://learn.microsoft.com/windows/privacy/windows-diagnostic-data",
@@ -857,6 +862,72 @@ const TAILORED_EXPERIENCES: Toggle = Toggle {
     desired_state: "disabled",
 };
 
+const HISTORY_POLICY: Target = Target::new(
+    Hive::LocalMachine,
+    r"SOFTWARE\Policies\Microsoft\Windows\System",
+    "AllowClipboardHistory",
+    View::Native,
+);
+
+const CLIPBOARD_SETTINGS: &str = "Open Settings > System > Clipboard. Check Clipboard history and Sync across devices separately. Leave managed settings to your administrator.";
+const CLIPBOARD_GUIDE: Source = Source {
+    url: "https://support.microsoft.com/en-us/windows/apps/using-the-clipboard",
+    claim: "Local history, cross-device sync and automatic upload are distinct choices.",
+    reviewed: "2026-12-17",
+};
+
+fn probe_clipboard_history(ctx: &Context) -> Resolution {
+    let source = read_source(ctx.host, &HISTORY_POLICY);
+    let policy = ctx.registry.read(&HISTORY_POLICY, source);
+    let unknown = |reason| Resolution::uncertain(reason, source).with_note(CLIPBOARD_SETTINGS);
+    if let Some(read) = unreadable(&policy, source) {
+        return read.with_note(CLIPBOARD_SETTINGS);
+    }
+    let blocked = match policy {
+        Evidence::Present { value, .. } => match value.as_u32() {
+            Some(0) => true,
+            Some(1) => false,
+            _ => return unknown(Uncertainty::Malformed),
+        },
+        Evidence::Absent { .. } => false,
+        _ => return unknown(Uncertainty::Undetermined),
+    };
+    let policy_supported = ctx.host.edition.known().is_some_and(|edition| {
+        PRO_OR_HIGHER_EDITIONS
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(edition))
+    });
+    let observed = ctx.clipboard.history();
+    if blocked && !policy_supported {
+        return unknown(Uncertainty::Undetermined)
+            .with_note(format!("A history restriction is configured, but its enforcement on this edition is unverified. {CLIPBOARD_SETTINGS}"));
+    }
+    match (blocked, observed) {
+        (true, Ok(true)) => unknown(Uncertainty::Undetermined)
+            .with_note(format!("Policy blocks history but Windows reports it enabled. {CLIPBOARD_SETTINGS}")),
+        (true, Ok(false)) => Resolution::determined(disabled(), source)
+            .with_note("Device policy blocks history and Windows reports it off. This does not verify that old items were cleared."),
+        (false, Ok(on)) => Resolution::determined(if on { enabled() } else { disabled() }, ManagementSource::User)
+            .with_note(format!("No blocking history policy observed in Group Policy. {CLIPBOARD_SETTINGS}")),
+        (_, Err(reason)) => Resolution::uncertain(reason, ManagementSource::Unknown)
+            .with_note(format!("{} The current user's history status could not be read. {CLIPBOARD_SETTINGS}",
+                if blocked { "Device policy blocks history." } else { "Permission to keep history does not establish use." })),
+    }
+}
+
+fn probe_clipboard_sync(ctx: &Context) -> Resolution {
+    match ctx.clipboard.roaming() {
+        Ok(on) => Resolution::determined(
+            if on { enabled() } else { disabled() },
+            ManagementSource::User,
+        ),
+        Err(reason) => Resolution::uncertain(reason, ManagementSource::Unknown),
+    }
+    .with_note(CLIPBOARD_SETTINGS)
+}
+
+// Keep the old value bindings solely for conflict-checked rollback of old journals.
+// Neither value is an authoritative status API or a documented way to change it.
 const CLOUD_CLIPBOARD: Toggle = Toggle {
     target: Target::new(
         Hive::CurrentUser,
@@ -1245,7 +1316,7 @@ fn profile_for_control(id: &str, section: &str) -> Profile {
     match section {
         "telemetry" | "diagnostics" | "advertising" | "browser" | "shell" => Profile::Baseline,
         "delivery-optimization" => Profile::Baseline,
-        "ai" | "clipboard" | "experience" | "input" | "search" => Profile::Strict,
+        "ai" | "clipboard" | "explorer" | "experience" | "input" | "search" => Profile::Strict,
         "capability" => match id {
             "windows.capability.activity" => Profile::Strict,
             _ => Profile::Restrictive,
@@ -1325,6 +1396,10 @@ fn dimension_and_friction_for_control(id: &str, section: &str) -> (PostureDimens
             PostureDimension::AmbientSensor,
             FrictionTier::Tier0Transparent,
         ),
+        "explorer" => (
+            PostureDimension::ForensicResidue,
+            FrictionTier::Tier1Cosmetic,
+        ),
         "clipboard" => (
             PostureDimension::ForensicResidue,
             FrictionTier::Tier2WorkflowAltering,
@@ -1374,6 +1449,24 @@ fn version(components: &[u32], display: &str) -> OsVersion {
 fn applicability_for_control(id: &str) -> Applicability {
     let windows = Predicate::Platform(Platform::Windows);
     match id {
+        "windows.clipboard.history"
+        | "windows.clipboard.cloud-sync"
+        | "windows.clipboard.cross-device" => Applicability::new(vec![Variant::new(
+            "windows-10-1809-or-later",
+            vec![
+                windows,
+                Predicate::VersionAtLeast(version(&[10, 0, 17763], "10.0.17763")),
+            ],
+        )]),
+        "windows.explorer.recent-files" | "windows.explorer.frequent-folders" => {
+            Applicability::new(vec![Variant::new(
+                "windows-11",
+                vec![
+                    windows,
+                    Predicate::VersionAtLeast(version(&[10, 0, 22000], "10.0.22000")),
+                ],
+            )])
+        }
         "windows.ai.recall-snapshot" => Applicability::new(vec![Variant::new(
             "windows",
             vec![
@@ -1900,13 +1993,24 @@ fn probe_trim_notify(ctx: &Context) -> Resolution {
     TRIM_NOTIFY.probe(ctx)
 }
 
+const EXPLORER_OPTIONS: Source = Source {
+    url: "https://support.microsoft.com/en-us/windows/experience/fileexplorer/file-explorer-in-windows",
+    claim: "Explorer Options lets users hide recent files and frequent folders independently. Pinned folders remain visible.",
+    reviewed: "2026-12-17",
+};
+
+fn explorer_review(option: &str) -> Resolution {
+    Resolution::uncertain(Uncertainty::Unsupported, ManagementSource::Unknown)
+        .with_note(format!("File Explorer > See more > Options > General > Privacy. Review '{option}' and clear it if enabled. Reopen Explorer to verify. Leave managed options unchanged. This only changes visibility."))
+}
+
 const PSREADLINE_ABOUT_DOCS: &str =
     "https://learn.microsoft.com/powershell/module/psreadline/about/about_psreadline";
 const PSREADLINE_SET_DOCS: &str =
     "https://learn.microsoft.com/powershell/module/psreadline/set-psreadlineoption";
 
 fn probe_shell_history_persistence(_ctx: &Context) -> Resolution {
-    Resolution::determined(SemanticState::new("persistent"), ManagementSource::User)
+    Resolution::uncertain(Uncertainty::Unsupported, ManagementSource::Unknown)
         .with_note(
             "Interactive PSReadLine session state requires guided verification: in your PowerShell console, run '(Get-PSReadLineOption).HistorySaveStyle'. To configure session-only recall, add 'Set-PSReadLineOption -HistorySaveStyle SaveNothing' to your $PROFILE."
         )
@@ -2172,45 +2276,98 @@ pub fn controls() -> Vec<Control> {
             Some(|ctx, op| INVENTORY_COLLECTOR.rollback(ctx, op)),
         ),
         toggle_control(
-            "windows.clipboard.cloud-sync",
+            "windows.clipboard.history",
             "clipboard",
-            "Cloud clipboard synchronisation",
-            "What you copy to the clipboard can be synchronised across other devices.",
-            "Synchronising the clipboard transmits copied passwords, tokens, and \
-             documents to cloud services to make them available on other devices.",
-            Some("You cannot paste on another device content copied on this machine."),
-            Some("Local clipboard history on this machine continues to work normally."),
-            &[Source {
-                url: PRIVACY_CSP,
-                claim: "Documents the cross-device clipboard setting.",
-                reviewed: "2026-09-21",
-            }],
-            |ctx| CLOUD_CLIPBOARD_SYNC.probe(ctx),
-            Some(|ctx, prepare| CLOUD_CLIPBOARD_SYNC.apply(ctx, prepare)),
-            Some(|ctx, op| CLOUD_CLIPBOARD_SYNC.rollback(ctx, op)),
+            "Local clipboard history",
+            "Windows can retain several copied items for later use with Win+V.",
+            "Copied passwords and private text can remain available on this computer even with sync off. This check reads status only.",
+            Some("Turning history off removes multi-item recall."),
+            Some(
+                "Ordinary copy and paste still works. Check Settings > System > Clipboard > Clipboard history.",
+            ),
+            &[
+                CLIPBOARD_GUIDE,
+                Source {
+                    url: "https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.datatransfer.clipboard.ishistoryenabled",
+                    claim: "IsHistoryEnabled reports the current user's history setting from build 17763.",
+                    reviewed: "2026-12-17",
+                },
+                Source {
+                    url: "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience#allowclipboardhistory",
+                    claim: "Device policy can block history on supported editions. Allowing history leaves the user a choice.",
+                    reviewed: "2026-12-17",
+                },
+            ],
+            probe_clipboard_history,
+            None,
+            None,
         ),
         toggle_control(
+            "windows.clipboard.cloud-sync",
+            "clipboard",
+            "Cross-device clipboard sync",
+            "Windows can synchronise copied items across devices.",
+            "Sync can transmit passwords and private text. The status check never reads clipboard items.",
+            Some("You lose the ability to paste on another device."),
+            Some(
+                "Local clipboard history is separate. Review Sync across devices in Settings > System > Clipboard.",
+            ),
+            &[
+                CLIPBOARD_GUIDE,
+                Source {
+                    url: "https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.datatransfer.clipboard.isroamingenabled",
+                    claim: "IsRoamingEnabled reports the current user's cross-device sync setting.",
+                    reviewed: "2026-12-17",
+                },
+            ],
+            probe_clipboard_sync,
+            None,
+            Some(|ctx, op| CLOUD_CLIPBOARD_SYNC.rollback(ctx, op)),
+        ),
+        manual(toggle_control(
             "windows.clipboard.cross-device",
             "clipboard",
-            "Cross-device clipboard",
-            "What you copy can be uploaded so it can be pasted on your other devices.",
-            "Copied text routinely includes passwords, tokens, addresses, and \
-             fragments of private documents. Syncing it moves that material off \
-             the machine to make it available elsewhere.",
-            Some("You can no longer paste on another device something you copied here."),
+            "Automatic clipboard upload",
+            "When cross-device sync is on, Windows can upload copied text automatically.",
+            "The sync status alone cannot identify which upload mode is selected.",
+            Some("With automatic upload off you must choose each item to share."),
             Some(
-                "Local clipboard history is a separate setting and is unaffected. \
-                 Paste on this machine works exactly as before.",
+                "For local-only use, turn off Sync across devices. If you need sync, choose manual sharing.",
             ),
-            &[Source {
-                url: PRIVACY_CSP,
-                claim: "Documents the cross-device clipboard setting.",
-                reviewed: "2026-09-07",
-            }],
-            |ctx| CLOUD_CLIPBOARD.probe(ctx),
-            Some(|ctx, prepare| CLOUD_CLIPBOARD.apply(ctx, prepare)),
+            &[CLIPBOARD_GUIDE],
+            |_| {
+                Resolution::uncertain(Uncertainty::Unsupported, ManagementSource::Unknown)
+                .with_note("In Settings > System > Clipboard, leave Sync across devices off. If enabled, check automatic versus manual sharing. Respect managed settings.")
+            },
+            None,
             Some(|ctx, op| CLOUD_CLIPBOARD.rollback(ctx, op)),
-        ),
+        )),
+        manual(toggle_control(
+            "windows.explorer.recent-files",
+            "explorer",
+            "Show recent files in Explorer Home",
+            "File Explorer can display recently opened documents on Home.",
+            "Hiding this list does not prove recording stopped or clear old entries or taskbar Jump Lists.",
+            Some("Recent documents are less convenient to reopen."),
+            Some("Pin a folder you use often instead."),
+            &[EXPLORER_OPTIONS],
+            |_| explorer_review("Show recently used files"),
+            None,
+            None,
+        )),
+        manual(toggle_control(
+            "windows.explorer.frequent-folders",
+            "explorer",
+            "Show frequent folders in Explorer Home",
+            "File Explorer can show frequently used folders alongside pinned folders.",
+            "Hiding frequent folders can reduce exposure on screen. Old entries may reappear if you enable the option again.",
+            Some("Frequently visited locations are no longer suggested."),
+            Some("Pin specific folders to Quick access for shortcuts you want to keep."),
+            &[EXPLORER_OPTIONS],
+            |_| explorer_review("Show frequently used folders"),
+            None,
+            None,
+        )),
         diagnostics_level(),
         toggle_control(
             "windows.experience.start-suggestions",
@@ -2613,7 +2770,11 @@ mod tests {
 
     /// A context reading recorded evidence rather than the live machine.
     fn recorded<'a>(host: &'a HostFacts, registry: &'a Registry) -> Context<'a> {
-        Context { host, registry }
+        Context {
+            host,
+            registry,
+            clipboard: crate::platform::windows::clipboard::Reader::UNOBSERVED,
+        }
     }
 
     /// Build a recording from target and evidence pairs.
@@ -2845,6 +3006,27 @@ mod tests {
 
         let resolution = probe_diagnostics_level(&recorded(&host, &registry));
         assert_eq!(resolution.state, Some(SemanticState::new("security")));
+        let result = evaluate(
+            &diagnostics_level().spec,
+            Mode::Enforce,
+            &resolution,
+            &host,
+            Exception::None,
+        );
+        assert_eq!(result.observed.as_deref(), Some("security"));
+        assert_eq!(result.outcome, Outcome::Pass);
+        let recommendations = crate::engine::recommend::generate_recommendations(
+            &[diagnostics_level()],
+            &recorded(&host, &registry),
+            &host,
+            crate::model::posture::WorkloadPersona::General,
+            None,
+            None,
+        );
+        assert!(
+            recommendations.is_empty(),
+            "never suggest increasing diagnostic data"
+        );
         assert_eq!(resolution.ineffective, None);
         assert!(resolution.note.is_none());
     }
@@ -3444,6 +3626,162 @@ mod tests {
         let mut host = windows_host();
         host.managed = Fact::Unknown;
         host
+    }
+
+    fn clipboard_result(
+        id: &str,
+        host: &HostFacts,
+        policy: (Target, Evidence),
+        history: Result<bool, Uncertainty>,
+        roaming: Result<bool, Uncertainty>,
+    ) -> ControlResult {
+        let registry = recording(vec![policy]);
+        let context = Context {
+            host,
+            registry: &registry,
+            clipboard: crate::platform::windows::clipboard::Reader::Recorded { history, roaming },
+        };
+        let check = control(id);
+        assert!(check.apply.is_none());
+        let result = evaluate(
+            &check.spec,
+            Mode::Enforce,
+            &check.observe(&context),
+            host,
+            Exception::None,
+        );
+        assert!(result.is_coherent(), "{result:?}");
+        result
+    }
+
+    #[test]
+    fn clipboard_history_and_sync_are_independent_and_policy_permission_is_not_consent() {
+        let history = "windows.clipboard.history";
+        let sync = "windows.clipboard.cloud-sync";
+        for edition in ["Professional", "Core"] {
+            let mut host = windows_host();
+            host.edition = Fact::Known(edition.to_owned());
+            for (local, remote) in [(true, false), (false, true), (false, false), (true, true)] {
+                for policy in [absent_at(HISTORY_POLICY), u32_at(HISTORY_POLICY, 1)] {
+                    for (id, on) in [(history, local), (sync, remote)] {
+                        let result =
+                            clipboard_result(id, &host, policy.clone(), Ok(local), Ok(remote));
+                        assert_eq!(
+                            result.outcome,
+                            if on { Outcome::Drift } else { Outcome::Pass }
+                        );
+                        assert_eq!(result.remediation, Remediation::AuditOnly);
+                    }
+                }
+            }
+            let blocked = clipboard_result(
+                history,
+                &host,
+                u32_at(HISTORY_POLICY, 0),
+                Ok(false),
+                Ok(false),
+            );
+            if edition == "Core" {
+                assert_eq!(blocked.outcome, Outcome::Unknown);
+            } else {
+                assert_eq!(blocked.outcome, Outcome::Pass);
+                assert_eq!(blocked.management_source, ManagementSource::LocalPolicy);
+                assert!(blocked.note.unwrap().contains("policy blocks"));
+            }
+            let conflict = clipboard_result(
+                history,
+                &host,
+                u32_at(HISTORY_POLICY, 0),
+                Ok(true),
+                Ok(false),
+            );
+            assert_eq!(conflict.outcome, Outcome::Unknown);
+        }
+        assert!(control(history).rollback.is_none());
+        for id in [sync, "windows.clipboard.cross-device"] {
+            assert!(
+                control(id).rollback.is_some(),
+                "legacy journals still need rollback"
+            );
+        }
+    }
+
+    #[test]
+    fn clipboard_status_cannot_pass_on_unreadable_conflicting_or_unsupported_evidence() {
+        let id = "windows.clipboard.history";
+        for host in [windows_host(), managed_host(), unknown_management_host()] {
+            for policy in [
+                denied_at(HISTORY_POLICY),
+                string_at(HISTORY_POLICY, "0"),
+                u32_at(HISTORY_POLICY, 2),
+                undetermined_at(HISTORY_POLICY),
+            ] {
+                let result = clipboard_result(id, &host, policy, Ok(false), Ok(false));
+                assert_eq!(result.outcome, Outcome::Unknown);
+                assert!(!result.confident);
+            }
+            for error in [
+                Uncertainty::Denied,
+                Uncertainty::Unsupported,
+                Uncertainty::Undetermined,
+            ] {
+                for control in [id, "windows.clipboard.cloud-sync"] {
+                    let result = clipboard_result(
+                        control,
+                        &host,
+                        u32_at(HISTORY_POLICY, 0),
+                        Err(error),
+                        Err(error),
+                    );
+                    assert_eq!(result.outcome, Outcome::Unknown);
+                    assert_eq!(result.observation_reason, Some(error));
+                    assert!(
+                        result
+                            .note
+                            .unwrap()
+                            .contains("Settings > System > Clipboard")
+                    );
+                }
+            }
+        }
+        let mut host = windows_host();
+        for (build, expected) in [(17762, Outcome::NotApplicable), (28000, Outcome::Unknown)] {
+            host.version = Fact::Known(version(&[10, 0, build], "synthetic"));
+            assert_eq!(
+                clipboard_result(id, &host, absent_at(HISTORY_POLICY), Ok(false), Ok(false))
+                    .outcome,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn display_options_and_manual_preferences_have_no_invented_reading_or_write() {
+        for (id, hint) in [
+            ("windows.explorer.recent-files", "Show recently used files"),
+            (
+                "windows.explorer.frequent-folders",
+                "Show frequently used folders",
+            ),
+            ("windows.clipboard.cross-device", "manual sharing"),
+            ("windows.shell.history-persistence", "HistorySaveStyle"),
+        ] {
+            for host in [windows_host(), managed_host()] {
+                let result = run(id, &host, vec![]);
+                assert_eq!(result.outcome, Outcome::Review);
+                assert_eq!(result.observed, None);
+                assert!(!result.confident);
+                assert_eq!(result.remediation, Remediation::Guided);
+                assert!(result.note.unwrap().contains(hint));
+                assert!(control(id).apply.is_none());
+            }
+            if id.starts_with("windows.explorer.") {
+                let mut host = windows_host();
+                host.version = Fact::Known(version(&[10, 0, 19045], "10.0.19045"));
+                assert_eq!(run(id, &host, vec![]).outcome, Outcome::NotApplicable);
+                assert!(control(id).rollback.is_none());
+            }
+        }
     }
 
     #[test]

@@ -39,6 +39,16 @@ and features:
 A control is never held back from `baseline` because it sounds aggressive, only
 because the operator might be using the thing.
 
+For Windows diagnostic data, `required` is the maximum acceptable level.
+If an edition actually honors `security` (diagnostic data off), that stricter
+reading meets the target. privr never recommends turning collection up.
+A zero on Home or Pro still resolves to Required, with an edition warning.
+
+The strict profile checks local clipboard history independently of roaming.
+Both are read-only. Review automatic upload and the two Explorer Home
+visibility options manually. These checks never inspect clipboard contents
+or file names. See [privacy setup](PRIVACY_SETUP.md).
+
 Every profile in the ladder preserves:
 
 - security and operating-system updates;

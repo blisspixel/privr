@@ -1,6 +1,6 @@
 [package]
 name = "privr"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 description = "Privacy-first settings audit, drift detection, remediation, and rollback"
 license = "Apache-2.0"
@@ -31,8 +31,10 @@ lto = "thin"
 strip = true
 
 [target."cfg(windows)".dependencies]
-windows-registry = "0.100"
-windows-result = "0.100"
+# Safe, content-free WinRT clipboard status APIs are absent from windows-registry.
+windows = { version = "0.101", default-features = false, features = ["ApplicationModel_DataTransfer"] }
+windows-registry = "0.101"
+windows-result = "0.101"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "0.31", features = ["user"] }
+nix = { version = "0.32", features = ["user"] }

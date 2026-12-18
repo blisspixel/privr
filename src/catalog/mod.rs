@@ -31,6 +31,8 @@ use crate::model::host::HostFacts;
 pub struct Context<'a> {
     pub host: &'a HostFacts,
     #[cfg(windows)]
+    pub clipboard: crate::platform::windows::clipboard::Reader,
+    #[cfg(windows)]
     pub registry: &'a crate::platform::windows::registry::Registry,
     #[cfg(target_os = "linux")]
     pub linux: &'a crate::platform::linux::evidence::Reader,
@@ -47,6 +49,7 @@ impl<'a> Context<'a> {
         Self {
             host,
             registry: &LIVE,
+            clipboard: crate::platform::windows::clipboard::Reader::Live,
         }
     }
 
@@ -171,6 +174,9 @@ pub fn is_known_control_id(id: &str) -> bool {
         "windows.diagnostics.inventory-collector",
         "windows.clipboard.cloud-sync",
         "windows.clipboard.cross-device",
+        "windows.clipboard.history",
+        "windows.explorer.recent-files",
+        "windows.explorer.frequent-folders",
         "windows.diagnostics.level",
         "windows.experience.start-suggestions",
         "windows.experience.suggested-apps",

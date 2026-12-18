@@ -76,6 +76,23 @@ pub fn inspect_residue_target(
     selected: bool,
     retained_reason: Option<String>,
 ) -> ResiduePreviewItem {
+    // A filter also limits inspection. The text summary still counts excluded
+    // targets, but no metadata outside the requested categories is needed.
+    if !selected {
+        return ResiduePreviewItem {
+            id: spec.id.clone(),
+            title: spec.title.clone(),
+            category: spec.category,
+            trade_off: spec.trade_off.clone(),
+            path_display: "(not inspected)".to_owned(),
+            file_count: 0,
+            size_bytes: 0,
+            selected,
+            retained_reason,
+            requires_risk_ack: spec.requires_risk_ack,
+            requires_elevation: spec.requires_elevation,
+        };
+    }
     #[cfg(windows)]
     {
         windows::residue::inspect_target(spec, selected, retained_reason)

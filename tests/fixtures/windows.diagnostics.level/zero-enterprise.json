@@ -96,7 +96,7 @@
     "source": "local_policy",
     "uncertainty": null,
     "ineffective": null,
-    "outcome": "drift",
+    "outcome": "pass",
     "support": "verified",
     "remediation": "audit_only",
     "remediation_reason": null,

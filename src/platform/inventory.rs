@@ -61,6 +61,8 @@ fn directory(p: &Path) -> Check<()> {
 
 #[derive(Debug, Default)]
 struct Count {
+    #[cfg(unix)]
+    linked: std::collections::HashSet<(u64, u64)>,
     visited: u64,
     files: u64,
     bytes: u64,
@@ -85,6 +87,13 @@ impl Count {
             let m = metadata(&path)?;
             if m.is_file() {
                 self.files += 1;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if m.nlink() > 1 && !self.linked.insert((m.dev(), m.ino())) {
+                        continue;
+                    }
+                }
                 self.bytes = self.bytes.checked_add(m.len()).ok_or(State::Limit)?;
             } else if m.is_dir() {
                 self.walk(&path, depth + 1)?;
@@ -250,6 +259,11 @@ pub(crate) fn inspect(scope: Inspection) -> Inventory {
     };
     Inventory {
         schema: 1,
+        measurement: if cfg!(windows) {
+            "Logical file sizes. Hard links can count twice."
+        } else {
+            "Logical file sizes. Hard links within each location count once."
+        },
         locations,
         guidance,
     }

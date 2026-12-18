@@ -624,6 +624,13 @@ fn inspect_never_counts_history_or_unmarked_workspaces() {
     let tag = b"Signature: 8a477f597d28d172789f06886806bc55";
     std::fs::write(target.join("CACHEDIR.TAG"), tag).unwrap();
     assert_eq!(inspect("workspace", false)[0]["bytes"], tag.len() + 5);
+    #[cfg(unix)]
+    {
+        std::fs::hard_link(target.join("hidden-canary"), target.join("second-name")).unwrap();
+        let linked = inspect("workspace", false);
+        assert_eq!(linked[0]["files"], 3);
+        assert_eq!(linked[0]["bytes"], tag.len() + 5);
+    }
     assert_eq!(inspect("workspace", true)[0]["state"], "configured");
     std::fs::create_dir_all(root.join(".cargo")).unwrap();
     std::fs::write(root.join(".cargo/config.toml"), b"never read").unwrap();

@@ -2372,6 +2372,7 @@ pub(crate) fn render_inventory(
             _ => writeln!(out, "  {}   {}", item.title, item.state.description())?,
         }
     }
+    writeln!(out, "{}", report.measurement)?;
     writeln!(out, "{}", report.guidance)
 }
 

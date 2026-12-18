@@ -42,6 +42,7 @@ pub(crate) struct Location {
 #[derive(Debug, Serialize)]
 pub(crate) struct Inventory {
     pub schema: u8,
+    pub measurement: &'static str,
     pub locations: Vec<Location>,
     pub guidance: &'static str,
 }

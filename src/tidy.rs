@@ -13,7 +13,7 @@ use crate::model::{
     posture::{FrictionTier, WorkloadPersona},
     residue::{CleanupStatus, PurgeMode, ResidueSpec},
 };
-use crate::report::{Report, format_byte_size};
+use crate::report::{Report, count_label, format_byte_size};
 use crate::{OutputFormat, platform, ui::Ui};
 
 const WRITE_ERROR: &str = "Cannot display review or result.";
@@ -172,8 +172,9 @@ impl Review {
             let count: usize = self.selected().map(|r| r.files).sum();
             writeln!(
                 out,
-                "Quick cleanup   {} estimated  |  {count} files",
-                format_byte_size(bytes)
+                "Quick cleanup   {} estimated  |  {count} {}",
+                format_byte_size(bytes),
+                count_label(count, "file", "files")
             )?;
             for row in rows {
                 let size = if row.skipped {
@@ -329,9 +330,9 @@ pub(crate) fn run(
             .count();
         writeln!(
             out,
-            "Removed {} in {} files. Locked or retained {kept}, denied {denied}, skipped targets {skipped}.",
+            "Removed {} in {} {}. Locked or retained {kept}, denied {denied}, skipped targets {skipped}.",
             format_byte_size(report.total_bytes_affected),
-            report.total_files_affected
+            report.total_files_affected, count_label(report.total_files_affected,"file","files")
         )
         .map_err(|_| WRITE_ERROR)?;
         if report.status != Some(CleanupStatus::Completed) || report.journal_error.is_some() {

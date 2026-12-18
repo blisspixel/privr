@@ -52,6 +52,10 @@ Only settings can be undone, for five minutes in that window or until exit.
 Interrupted or failed changes can leave recovery records. Regular `apply`
 and `clean` still keep their local journals.
 
+For read-only storage estimates, use `privr inspect firefox`, `privr inspect
+workspace` from a Cargo project, or `privr inspect homebrew` on a Mac.
+These commands never invoke a browser or package manager.
+
 ### Choose what to clean
 
 For everyday cleanup, press `c` or run `privr clean --quick`. Review the

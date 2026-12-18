@@ -2350,6 +2350,31 @@ pub fn render_comparison(ui: &Ui, comparison: &ReportComparison) -> String {
     out
 }
 
+pub(crate) fn render_inventory(
+    report: &crate::model::inventory::Inventory,
+    format: crate::OutputFormat,
+    out: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    if format == crate::OutputFormat::Json {
+        serde_json::to_writer_pretty(&mut *out, report)?;
+        return writeln!(out);
+    }
+    writeln!(out, "Storage estimate  |  read only")?;
+    for item in &report.locations {
+        match (item.files, item.bytes) {
+            (Some(files), Some(bytes)) => writeln!(
+                out,
+                "  {}   {}  |  {files} {}",
+                item.title,
+                format_byte_size(bytes),
+                if files == 1 { "file" } else { "files" }
+            )?,
+            _ => writeln!(out, "  {}   {}", item.title, item.state.description())?,
+        }
+    }
+    writeln!(out, "{}", report.guidance)
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(target_os = "linux")]

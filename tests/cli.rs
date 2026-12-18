@@ -551,6 +551,122 @@ fn residue_index_lists_all_compiled_targets_even_on_an_empty_machine() {
 }
 
 #[test]
+fn inspect_never_counts_history_or_unmarked_workspaces() {
+    let fixture = DoctorStorage::new();
+    let root = &fixture.0;
+    let inspect = |scope: &str, custom: bool| {
+        let mut cmd = fixture.cleanup_command();
+        cmd.current_dir(root)
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_BUILD_BUILD_DIR")
+            .env_remove("CARGO_BUILD_TARGET_DIR")
+            .env_remove("HOMEBREW_CACHE");
+        if custom {
+            cmd.env("CARGO_TARGET_DIR", root.join("other"));
+        }
+        let output = cmd
+            .args(["inspect", scope, "--format", "json"])
+            .assert()
+            .success();
+        let text = std::str::from_utf8(&output.get_output().stdout).unwrap();
+        assert!(!text.contains("hidden-canary"));
+        assert!(!text.contains("privr-cli-doctor"));
+        serde_json::from_str::<serde_json::Value>(text).unwrap()["locations"].clone()
+    };
+    let profiles = if cfg!(windows) {
+        "Mozilla/Firefox/Profiles"
+    } else if cfg!(target_os = "macos") {
+        "Library/Caches/Firefox/Profiles"
+    } else {
+        "mozilla/firefox"
+    };
+    assert_eq!(inspect("firefox", false)[0]["state"], "missing");
+    let profile = root.join(profiles).join("hidden-canary");
+    std::fs::create_dir_all(profile.join("cache2/entries")).unwrap();
+    std::fs::write(profile.join("cache2/entries/a"), b"abc").unwrap();
+    for file in [
+        "places.sqlite",
+        "cookies.sqlite",
+        "logins.json",
+        "prefs.js",
+        "key4.db",
+    ] {
+        std::fs::write(profile.join(file), b"preserve").unwrap();
+    }
+    let locations = inspect("firefox", false);
+    assert_eq!(locations[0]["bytes"], 3);
+    assert_eq!(locations[0]["files"], 1);
+    if cfg!(target_os = "linux") {
+        assert_eq!(locations[1]["state"], "missing");
+        let other =
+            root.join(".var/app/org.mozilla.firefox/cache/mozilla/firefox/hidden-canary/cache2");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("different"), b"flatpak").unwrap();
+        let results = inspect("firefox", false);
+        assert_eq!(results[0]["bytes"], 3);
+        assert_eq!(results[1]["bytes"], 7);
+        assert_eq!(std::fs::read(other.join("different")).unwrap(), b"flatpak");
+    }
+    let homebrew = root.join("Library/Caches/Homebrew/downloads");
+    std::fs::create_dir_all(&homebrew).unwrap();
+    std::fs::write(homebrew.join("cached"), b"download").unwrap();
+    let brew = inspect("homebrew", false);
+    if cfg!(target_os = "macos") {
+        assert_eq!(brew[0]["bytes"], 8);
+    } else {
+        assert_eq!(brew[0]["state"], "unsupported");
+    }
+    let target = root.join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(root.join("Cargo.toml"), b"never execute").unwrap();
+    std::fs::write(target.join("hidden-canary"), b"build").unwrap();
+    assert_eq!(inspect("workspace", false)[0]["state"], "unknown");
+    let tag = b"Signature: 8a477f597d28d172789f06886806bc55";
+    std::fs::write(target.join("CACHEDIR.TAG"), tag).unwrap();
+    assert_eq!(inspect("workspace", false)[0]["bytes"], tag.len() + 5);
+    assert_eq!(inspect("workspace", true)[0]["state"], "configured");
+    std::fs::create_dir_all(root.join(".cargo")).unwrap();
+    std::fs::write(root.join(".cargo/config.toml"), b"never read").unwrap();
+    assert_eq!(inspect("workspace", false)[0]["state"], "configured");
+    assert_eq!(
+        std::fs::read(target.join("hidden-canary")).unwrap(),
+        b"build"
+    );
+    assert_eq!(
+        std::fs::read(profile.join("places.sqlite")).unwrap(),
+        b"preserve"
+    );
+    fixture
+        .cleanup_command()
+        .args(["inspect", "firefox"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("sign you out"));
+}
+
+#[cfg(unix)]
+#[test]
+fn inspect_refuses_linked_profiles_and_partial_estimates() {
+    let fixture = DoctorStorage::new();
+    let profiles = fixture.0.join(if cfg!(target_os = "macos") {
+        "Library/Caches/Firefox/Profiles"
+    } else {
+        "mozilla/firefox"
+    });
+    std::fs::create_dir_all(profiles.join("one/cache2")).unwrap();
+    std::fs::write(profiles.join("one/cache2/cached"), b"ok").unwrap();
+    std::os::unix::fs::symlink(&fixture.0, profiles.join("two")).unwrap();
+    let output = fixture
+        .cleanup_command()
+        .args(["inspect", "firefox", "--format", "json"])
+        .assert()
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["locations"][0]["state"], "linked");
+    assert!(report["locations"][0]["bytes"].is_null());
+}
+
+#[test]
 fn tidy_is_read_only_in_pipes_and_excludes_before_review() {
     let fixture = DoctorStorage::new();
     let dir = fixture.0.join(".cargo/registry/cache");

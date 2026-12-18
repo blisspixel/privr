@@ -112,6 +112,7 @@ pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
             Command::Version
                 | Command::Completions { .. }
                 | Command::Update { .. }
+                | Command::Inspect { .. }
                 | Command::List { .. }
                 | Command::Explain { .. }
                 | Command::Mcp { .. }
@@ -3415,6 +3416,13 @@ fn dispatch(
                     let _ = writeln!(err, "privr: {message}");
                     5
                 }
+            }
+        }
+        Command::Inspect { scope } => {
+            let inventory = crate::platform::inventory::inspect(scope);
+            match crate::report::render_inventory(&inventory, format, out) {
+                Ok(()) => 0,
+                Err(_) => 2,
             }
         }
         Command::Doctor => {

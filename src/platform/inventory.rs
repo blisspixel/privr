@@ -1,0 +1,283 @@
+//! Bounded metadata-only inventory outside the cleanup catalog. The one content
+//! read checks the standard cache tag prefix. No tools or manifests are executed.
+use std::fs::{self, Metadata};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+
+use crate::Inspection;
+use crate::model::inventory::{Inventory, Location, State};
+
+type Check<T> = Result<T, State>;
+const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+const MAX_ENTRIES: u64 = 250_000;
+const MAX_DEPTH: usize = 48;
+
+fn reason(err: io::Error) -> State {
+    match err.kind() {
+        io::ErrorKind::NotFound => State::Missing,
+        io::ErrorKind::PermissionDenied => State::Denied,
+        _ => State::Unknown,
+    }
+}
+
+fn metadata(p: &Path) -> Check<Metadata> {
+    let m = fs::symlink_metadata(p).map_err(reason)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return Err(State::Linked);
+        }
+    }
+    if m.is_symlink() {
+        return Err(State::Linked);
+    }
+    Ok(m)
+}
+
+fn directory(p: &Path) -> Check<()> {
+    if !p.is_absolute() {
+        return Err(State::Unknown);
+    }
+    let mut at = PathBuf::new();
+    for part in p.components() {
+        if matches!(part, Component::ParentDir) {
+            return Err(State::Unknown);
+        }
+        #[cfg(windows)]
+        if let Component::Prefix(prefix) = part {
+            use std::path::Prefix;
+            if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+                return Err(State::Unknown);
+            }
+        }
+        at.push(part);
+        if matches!(part, Component::Normal(_)) && !metadata(&at)?.is_dir() {
+            return Err(State::Unknown);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct Count {
+    visited: u64,
+    files: u64,
+    bytes: u64,
+}
+
+impl Count {
+    fn visit(&mut self) -> Check<()> {
+        self.visited += 1;
+        if self.visited > MAX_ENTRIES {
+            return Err(State::Limit);
+        }
+        Ok(())
+    }
+    fn walk(&mut self, p: &Path, depth: usize) -> Check<()> {
+        if depth > MAX_DEPTH {
+            return Err(State::Limit);
+        }
+        directory(p)?;
+        for entry in fs::read_dir(p).map_err(reason)? {
+            self.visit()?;
+            let path = entry.map_err(reason)?.path();
+            let m = metadata(&path)?;
+            if m.is_file() {
+                self.files += 1;
+                self.bytes = self.bytes.checked_add(m.len()).ok_or(State::Limit)?;
+            } else if m.is_dir() {
+                self.walk(&path, depth + 1)?;
+            } else {
+                return Err(State::Unknown);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn location(title: &'static str, result: Check<Count>) -> Location {
+    match result {
+        Ok(c) => Location {
+            title,
+            state: State::Measured,
+            files: Some(c.files),
+            bytes: Some(c.bytes),
+        },
+        Err(state) => Location {
+            title,
+            state,
+            files: None,
+            bytes: None,
+        },
+    }
+}
+
+fn firefox(root: Option<PathBuf>) -> Check<Count> {
+    let root = root.ok_or(State::Unknown)?;
+    directory(&root)?;
+    let mut total = Count::default();
+    let mut found = false;
+    for entry in fs::read_dir(root).map_err(reason)? {
+        total.visit()?;
+        let profile = entry.map_err(reason)?.path();
+        if !metadata(&profile)?.is_dir() {
+            continue;
+        }
+        let cache = profile.join("cache2");
+        match directory(&cache) {
+            Err(State::Missing) => continue,
+            result => result?,
+        }
+        total.walk(&cache, 0)?;
+        found = true;
+    }
+    if !found {
+        return Err(State::Missing);
+    }
+    Ok(total)
+}
+
+fn browser_locations() -> Vec<Location> {
+    #[cfg(windows)]
+    let root =
+        std::env::var_os("LOCALAPPDATA").map(|v| PathBuf::from(v).join("Mozilla/Firefox/Profiles"));
+    #[cfg(target_os = "macos")]
+    let root = super::xdg::home_dir().map(|p| p.join("Library/Caches/Firefox/Profiles"));
+    #[cfg(target_os = "linux")]
+    let root = super::xdg::user_root("XDG_CACHE_HOME", ".cache").map(|p| p.join("mozilla/firefox"));
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let root = None;
+    let local = location("Firefox host cache", firefox(root.clone()));
+    #[cfg(target_os = "linux")]
+    {
+        let sandbox = super::xdg::home_dir()
+            .map(|p| p.join(".var/app/org.mozilla.firefox/cache/mozilla/firefox"));
+        if root == sandbox && root.is_some() {
+            return vec![location(
+                "Firefox overlapping locations",
+                Err(State::Unknown),
+            )];
+        }
+        vec![local, location("Firefox Flatpak cache", firefox(sandbox))]
+    }
+    #[cfg(not(target_os = "linux"))]
+    vec![local]
+}
+
+fn workspace(root: &Path, custom: bool) -> Check<Count> {
+    directory(root)?;
+    if !metadata(&root.join("Cargo.toml"))?.is_file() {
+        return Err(State::Unknown);
+    }
+    if custom {
+        return Err(State::Configured);
+    }
+    for config in [".cargo/config", ".cargo/config.toml"] {
+        match directory(&root.join(".cargo")) {
+            Err(State::Missing) => break,
+            result => result?,
+        }
+        match metadata(&root.join(config)) {
+            Err(State::Missing) => (),
+            Err(e) => return Err(e),
+            Ok(_) => return Err(State::Configured),
+        }
+    }
+    let target = root.join("target");
+    directory(&target)?;
+    let tag = target.join("CACHEDIR.TAG");
+    match metadata(&tag) {
+        Err(State::Missing) => return Err(State::Unknown),
+        Ok(m) if m.is_file() => (),
+        Ok(_) => return Err(State::Unknown),
+        Err(e) => return Err(e),
+    }
+    let mut prefix = [0; TAG.len()];
+    fs::File::open(tag)
+        .map_err(reason)?
+        .read_exact(&mut prefix)
+        .map_err(reason)?;
+    if prefix != TAG {
+        return Err(State::Unknown);
+    }
+    let mut count = Count::default();
+    count.walk(&target, 0)?;
+    Ok(count)
+}
+
+fn brew() -> Check<Count> {
+    #[cfg(target_os = "macos")]
+    {
+        if std::env::var_os("HOMEBREW_CACHE").is_some() {
+            return Err(State::Configured);
+        }
+        let home = super::xdg::home_dir().ok_or(State::Unknown)?;
+        let mut count = Count::default();
+        count.walk(&home.join("Library/Caches/Homebrew/downloads"), 0)?;
+        Ok(count)
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err(State::Unsupported)
+}
+
+pub(crate) fn inspect(scope: Inspection) -> Inventory {
+    let (locations, guidance) = match scope {
+        Inspection::Firefox => (
+            browser_locations(),
+            "Cache only. Locations cannot prove active profiles or sync. Use Firefox to review history separately. Synced changes may propagate. Clearing cookies or site data can sign you out and erase offline work.",
+        ),
+        Inspection::Workspace => {
+            let custom = [
+                "CARGO_TARGET_DIR",
+                "CARGO_BUILD_TARGET_DIR",
+                "CARGO_BUILD_BUILD_DIR",
+            ]
+            .iter()
+            .any(|s| std::env::var_os(s).is_some());
+            let output = std::env::current_dir()
+                .map_err(reason)
+                .and_then(|p| workspace(&p, custom));
+            (
+                vec![location("Local Cargo target", output)],
+                "Only the local tagged directory is measured. Ownership, active jobs and rebuild time are unverified. Keep scratch and shared output. In a trusted project compare with cargo clean --dry-run.",
+            )
+        }
+        Inspection::Homebrew => (
+            vec![location("Homebrew downloads", brew())],
+            "Total cached downloads can exceed removable bytes. On a trusted Mac compare with brew cleanup -n. No package manager was run.",
+        ),
+    };
+    Inventory {
+        schema: 1,
+        locations,
+        guidance,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn partial_results_are_never_reported_as_empty() {
+        assert_eq!(
+            reason(io::ErrorKind::PermissionDenied.into()),
+            State::Denied
+        );
+        assert_eq!(reason(io::ErrorKind::Other.into()), State::Unknown);
+        assert_eq!(directory(Path::new("relative")), Err(State::Unknown));
+        assert_eq!(firefox(None).unwrap_err(), State::Unknown);
+        let mut count = Count {
+            visited: MAX_ENTRIES,
+            ..Count::default()
+        };
+        assert_eq!(count.visit(), Err(State::Limit));
+        assert_eq!(
+            count.walk(Path::new("never-read"), MAX_DEPTH + 1),
+            Err(State::Limit)
+        );
+        let unknown = location("Example", Err(State::Limit));
+        assert_eq!(unknown.bytes, None);
+        assert_eq!(unknown.files, None);
+    }
+}

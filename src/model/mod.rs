@@ -14,6 +14,7 @@
 pub mod applicability;
 pub mod evidence;
 pub mod host;
+pub(crate) mod inventory;
 pub mod outcome;
 pub mod posture;
 pub mod profile;

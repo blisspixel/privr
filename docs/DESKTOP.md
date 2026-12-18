@@ -10,6 +10,16 @@ screens use sample data, kept in memory. No files are inspected. The
 [Windows experiment](../desktop/windows) below uses real read-only CLI
 previews. Neither is bundled in a release.
 
+The preview sets the outer window size from the viewport. Navigation stays
+in place while the middle pane scrolls. The action bar stays visible as
+details expand. Temporary files start unchecked. A delayed estimate never
+selects them. After a simulated run, the next review retains skipped and
+unstarted files. Each settings change has its own five-minute deadline.
+Use **Reset samples** to restart the demonstration.
+
+Run `node --test tests/desktop-preview.test.mjs` for the sample state tests.
+Node is only used for these development checks.
+
 ## First run
 
 1. On open, show Home immediately. Start one local quick estimate and

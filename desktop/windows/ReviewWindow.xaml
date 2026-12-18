@@ -34,11 +34,15 @@
       <TextBlock Style="{StaticResource Heading}" Text="Privacy" AutomationProperties.HeadingLevel="Level2"/>
       <TextBlock x:Name="PrivacyStatus" AutomationProperties.LiveSetting="Polite" Text="Checking settings..."/>
       <ItemsControl x:Name="Fixes" AutomationProperties.Name="Available privacy fixes"/>
-      <TextBlock Style="{StaticResource Heading}" Text="Quick cleanup" AutomationProperties.HeadingLevel="Level2"/>
-      <TextBlock x:Name="FileStatus" AutomationProperties.LiveSetting="Polite" Text="Measuring caches and old temporary files..."/>
+      <TextBlock Style="{StaticResource Heading}" Text="Caches" AutomationProperties.HeadingLevel="Level2"/>
+      <TextBlock x:Name="FileStatus" AutomationProperties.LiveSetting="Polite" Text="Measuring caches..."/>
       <Expander Header="View cache estimates" Margin="0,10,0,0">
         <ItemsControl x:Name="Files" AutomationProperties.Name="Quick cleanup targets"/>
       </Expander>
+      <CheckBox x:Name="IncludeTemp" Content="Include eligible _temporary files" Margin="0,14,0,4"
+                IsEnabled="False" Checked="SelectionChanged" Unchecked="SelectionChanged"/>
+      <TextBlock x:Name="TempStatus" AutomationProperties.LiveSetting="Polite" Text="Checking older temporary files separately..."/>
+      <ItemsControl x:Name="TempFiles" AutomationProperties.Name="Temporary file estimates"/>
       <TextBlock Text="Logins, downloads and browsing history stay. Some caches will download again." Margin="0,12,0,24"/>
       <Separator/>
       <TextBlock Margin="0,16,0,12" Text="The terminal checks again and asks once. Deletion is permanent. You can undo settings there for up to five minutes."/>
@@ -47,7 +51,7 @@
         <Button x:Name="Refresh" Content="_Stop scan" Click="Toggle" Padding="18,9" Margin="0,0,12,8"/>
         <Button Content="_Close" Click="Dismiss" Padding="18,9" Margin="0,0,0,8"/>
       </WrapPanel>
-      <TextBlock FontFamily="Consolas" Margin="0,6,0,0" Text="privr tidy --preview"/>
+      <TextBlock x:Name="Command" FontFamily="Consolas" Margin="0,6,0,0" Text="privr tidy --preview --exclude temp"/>
     </StackPanel>
   </ScrollViewer>
 </Window>

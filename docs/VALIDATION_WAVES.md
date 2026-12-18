@@ -7,7 +7,7 @@ type, counts, aggregate bytes, elapsed time and outcome in test records.
 
 ## Current evidence
 
-The [Windows experiment](DESKTOP.md) starts two CLI previews when opened.
+The [Windows experiment](DESKTOP.md) starts three CLI previews when opened. The caches and privacy results can be reviewed while Temp is still running.
 Only the CLI can change settings or remove files. Windows and Linux
 disposable fixtures check preview, exclusion and redaction. A Linux
 pseudo-terminal run checked decline, confirmation, a repeat estimate of

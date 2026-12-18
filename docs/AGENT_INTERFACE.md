@@ -131,8 +131,11 @@ are skipped. With `trim`, it also shows the TRIM check and states that TRIM
 makes deleted data unrecoverable. The form has one boolean field, `confirm`.
 The `requestState` is opaque, expires after ten minutes, is protected by an
 HMAC keyed per server process, and binds a digest of the target set that would
-run and of the `control`, `category`, `accept_risk`, `polite`, and `trim`
-arguments.
+run, the selected counts, bytes and skip reasons per target, the TRIM
+status and the `control`, `category`, `accept_risk`, `polite` and `trim`
+arguments. The server rescans before accepting. A changed estimate asks
+again. Equal totals cannot identify individual files or rule out a concurrent
+writer. The form explicitly states whether TRIM was requested.
 
 The client retries the same call with `inputResponses` and the echoed
 `requestState`. The clean runs only when the answer is `accept` with

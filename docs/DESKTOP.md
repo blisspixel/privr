@@ -7,6 +7,10 @@ toolkit has shipped. The CLI remains standalone. Keep the [release gates](../ROA
 
 ![Light and dark first run and partial results using synthetic values](assets/desktop-flow.svg)
 
+Open [the interactive review file](desktop-preview.html) locally. The nine
+screens use synthetic values in memory. They never run privr. This standalone
+design artifact is excluded from the application and release binaries.
+
 ## First run
 
 1. **Home.** Quick cleanup is primary. Privacy check starts an independent

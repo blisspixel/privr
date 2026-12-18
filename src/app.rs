@@ -791,6 +791,7 @@ fn dispatch(
                                                 no_input: cli.no_input,
                                                 strict_journal: cli.strict_journal,
                                                 command: Some(Command::Clean {
+                                                    quick: false,
                                                     polite: false,
                                                     preview: false,
                                                     dry_run: false,
@@ -912,6 +913,7 @@ fn dispatch(
                                                 no_input: cli.no_input,
                                                 strict_journal: cli.strict_journal,
                                                 command: Some(Command::Clean {
+                                                    quick: false,
                                                     polite: false,
                                                     preview: false,
                                                     dry_run: false,
@@ -949,6 +951,7 @@ fn dispatch(
                                                 no_input: cli.no_input,
                                                 strict_journal: cli.strict_journal,
                                                 command: Some(Command::Clean {
+                                                    quick: false,
                                                     polite: false,
                                                     preview: false,
                                                     dry_run: false,
@@ -2912,7 +2915,19 @@ fn dispatch(
                 topic_or_id.to_ascii_lowercase().as_str(),
                 "residue" | "clean" | "purge" | "forensics" | "cache" | "caches"
             ) {
-                let _ = write!(out, "{}", crate::explain::render_residue_explanation(&ui));
+                match format {
+                    OutputFormat::Text => {
+                        let _ = write!(out, "{}", crate::explain::render_residue_explanation(&ui));
+                    }
+                    OutputFormat::Json => {
+                        let catalogue = serde_json::json!({
+                            "schema": 1,
+                            "platform": crate::model::host::Platform::current().as_str(),
+                            "targets": crate::catalog::residue::compiled_residue_targets(),
+                        });
+                        let _ = writeln!(out, "{catalogue:#}");
+                    }
+                }
                 return 0;
             }
             if matches!(
@@ -2949,7 +2964,7 @@ fn dispatch(
                 }
                 let _ = writeln!(
                     err,
-                    "\nRun privr explain without arguments for the posture overview, privr list to see every posture control, or privr clean --preview / privr explain residue for cleanup targets."
+                    "\nRun privr explain without arguments for the posture overview, privr list to see every posture control, privr explain residue for all cleanup target IDs, or privr clean --preview to inspect files."
                 );
                 2
             }
@@ -3306,11 +3321,12 @@ fn dispatch(
             crate::mcp::run_stdio(allow_apply, reader, out, err)
         }
         Command::Clean {
+            quick,
             polite,
             preview,
             dry_run,
             yes,
-            categories,
+            mut categories,
             controls,
             accept_risks,
             trim,
@@ -3320,6 +3336,9 @@ fn dispatch(
             let Some(journal_dir) = journal.require(err) else {
                 return 5;
             };
+            if quick {
+                categories.push("quick".to_owned());
+            }
             let is_preview_mode = preview || dry_run;
             let mode = if polite {
                 crate::model::residue::PurgeMode::Polite
@@ -3362,10 +3381,17 @@ fn dispatch(
                 !cli.no_input && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
 
             if !is_preview_mode && !yes && !is_interactive {
-                let _ = writeln!(
-                    err,
-                    "privr: no terminal for approval; review with privr clean --preview, then run privr clean --yes"
-                );
+                if polite || !categories.is_empty() || !controls.is_empty() || trim || elevate {
+                    let _ = writeln!(
+                        err,
+                        "privr: no terminal for approval. Keep the same options, add --preview to review, then replace --preview with --yes to clean."
+                    );
+                } else {
+                    let _ = writeln!(
+                        err,
+                        "privr: no terminal for approval; review with privr clean --preview, then run privr clean --yes"
+                    );
+                }
                 return 2;
             }
 
@@ -3379,7 +3405,7 @@ fn dispatch(
                 };
                 let preview_elevated =
                     crate::platform::discover().elevated == crate::model::host::Fact::Known(true);
-                // Inspect all targets
+                // Filtered targets need a label only, never a filesystem walk.
                 let mut preview_items = Vec::new();
                 for (spec, selected, reason) in &target_specs {
                     let preview_item =
@@ -4276,6 +4302,7 @@ mod tests {
                     no_input: true,
                     strict_journal: false,
                     command: Some(Command::Clean {
+                        quick: false,
                         polite: false,
                         preview: false,
                         dry_run: false,
@@ -5160,6 +5187,7 @@ desired = "disabled"
         for output in [&planted, &arbitrary] {
             for cmd in [
                 Command::Clean {
+                    quick: false,
                     polite: false,
                     preview: true,
                     dry_run: true,
@@ -5290,6 +5318,7 @@ desired = "disabled"
                 sections: Vec::new(),
             },
             Command::Clean {
+                quick: false,
                 polite: false,
                 preview: true,
                 dry_run: false,
@@ -5302,6 +5331,7 @@ desired = "disabled"
                 elevated_output: None,
             },
             Command::Clean {
+                quick: false,
                 polite: false,
                 preview: false,
                 dry_run: false,
@@ -5314,6 +5344,7 @@ desired = "disabled"
                 elevated_output: None,
             },
             Command::Clean {
+                quick: false,
                 polite: false,
                 preview: false,
                 dry_run: false,

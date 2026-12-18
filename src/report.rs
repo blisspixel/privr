@@ -1281,7 +1281,6 @@ pub fn render_purge_preview(
     let mut selected_bytes = 0;
     let mut selected_count = 0;
     let mut retained_count = 0;
-    let mut retained_bytes = 0;
 
     let mut group_map: std::collections::BTreeMap<
         (u8, &'static str),
@@ -1324,7 +1323,6 @@ pub fn render_purge_preview(
                 already_empty.push(&item.title);
             } else if !item.selected {
                 retained_count += 1;
-                retained_bytes += item.size_bytes;
                 if item
                     .retained_reason
                     .as_deref()
@@ -1483,9 +1481,8 @@ pub fn render_purge_preview(
     );
     let retained = if retained_count > 0 {
         format!(
-            ", keep {retained_count} {} ({})",
-            count_label(retained_count, "target", "targets"),
-            format_byte_size(retained_bytes)
+            ", skip {retained_count} {} without inspection",
+            count_label(retained_count, "target", "targets")
         )
     } else {
         String::new()

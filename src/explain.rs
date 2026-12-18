@@ -517,6 +517,31 @@ fn render_overview_for(controls: &[Control], ui: &Ui) -> String {
 /// Render the forensic residue architecture, cache hygiene, and sanitization model.
 pub fn render_residue_explanation(ui: &Ui) -> String {
     let mut out = String::new();
+    out.push_str(&ui.paint(style::HEADING, "Cleanup targets on this platform"));
+    out.push_str("\n  privr clean --quick --preview    Caches and eligible user temp files\n");
+    out.push_str("  privr explain <id>               Scope and tradeoffs\n");
+    out.push_str("  privr clean --target <id>        Preview and confirm one target\n");
+    out.push_str("\nAll supported targets, including empty ones. No files inspected.\n");
+    let mut targets = residue::compiled_residue_targets();
+    targets.sort_by_key(|t| (t.category.group_rank(), t.category));
+    let width = targets.iter().map(|t| t.id.len()).max().unwrap_or(0);
+    let mut previous = None;
+    for target in targets {
+        if previous != Some(target.category) {
+            out.push_str(&format!(
+                "\n  {}\n",
+                ui.paint(style::HEADING, target.category.as_str())
+            ));
+            previous = Some(target.category);
+        }
+        let id = format!("{:<width$}", target.id);
+        out.push_str(&format!(
+            "    {}  {}\n",
+            ui.paint(style::IDENT, &id),
+            target.title
+        ));
+    }
+    out.push('\n');
     out.push_str(&format!(
         "{}\n\n",
         ui.paint(

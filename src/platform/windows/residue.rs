@@ -16,7 +16,7 @@ struct TargetPathRule {
     target_id: &'static str,
     path_display: &'static str,
     resolve_paths: fn() -> Vec<PathBuf>,
-    file_filter: Option<fn(&Path, &str) -> bool>,
+    file_filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
 }
 
@@ -38,12 +38,26 @@ fn user_profile() -> Option<PathBuf> {
     env_path("USERPROFILE")
 }
 
+// An arbitrary TEMP override can point at the user's documents or a drive
+// root. Only the standard per-user location is in scope.
 fn temp_paths() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    if let Some(t) = env_path("TEMP").or_else(|| env_path("TMP")) {
-        v.push(t);
-    }
-    v
+    local_app_data()
+        .map(|root| root.join("Temp"))
+        .into_iter()
+        .collect()
+}
+
+type FileFilter = fn(&Path, &str, &fs::Metadata) -> bool;
+
+// Microsoft's cleanmgr guidance excludes files modified within the last
+// week. Both preview and deletion recheck metadata and fail closed on error.
+fn old_user_temp(_: &Path, _: &str, metadata: &fs::Metadata) -> bool {
+    metadata.is_file()
+        && metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age >= std::time::Duration::from_hours(7 * 24))
 }
 
 fn crash_dump_paths() -> Vec<PathBuf> {
@@ -291,7 +305,6 @@ fn vscode_cache_paths() -> Vec<PathBuf> {
         let code = ad.join("Code");
         v.push(code.join("Cache"));
         v.push(code.join("CachedData"));
-        v.push(code.join("Service Worker").join("CacheStorage"));
     }
     v
 }
@@ -307,10 +320,13 @@ fn pip_cache_paths() -> Vec<PathBuf> {
 fn npm_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(lad) = local_app_data() {
-        v.push(lad.join("npm-cache"));
+        v.push(lad.join("npm-cache").join("_cacache"));
     }
     if let Some(ad) = app_data() {
-        v.push(ad.join("npm-cache"));
+        let path = ad.join("npm-cache").join("_cacache");
+        if !v.contains(&path) {
+            v.push(path);
+        }
     }
     v
 }
@@ -559,10 +575,10 @@ fn disk_cleanup_estimate_paths() -> Vec<PathBuf> {
 static TARGET_RULES: &[TargetPathRule] = &[
     TargetPathRule {
         target_id: "windows.residue.temp",
-        path_display: "%TEMP%",
+        path_display: "%LOCALAPPDATA%\\Temp",
         resolve_paths: temp_paths,
-        file_filter: None,
-        recurse_filter: None,
+        file_filter: Some(old_user_temp),
+        recurse_filter: Some(|_| true),
     },
     TargetPathRule {
         target_id: "windows.residue.crash-dumps",
@@ -575,7 +591,7 @@ static TARGET_RULES: &[TargetPathRule] = &[
         target_id: "windows.residue.thumbnail-cache",
         path_display: "%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer\\thumbcache_*.db",
         resolve_paths: thumbnail_cache_paths,
-        file_filter: Some(thumbnail_filter),
+        file_filter: Some(|parent, name, _| thumbnail_filter(parent, name)),
         recurse_filter: None,
     },
     TargetPathRule {
@@ -617,14 +633,14 @@ static TARGET_RULES: &[TargetPathRule] = &[
         target_id: "ai.residue.codex",
         path_display: "~/.codex/.tmp, cache, sandbox.*.log",
         resolve_paths: codex_cache_paths,
-        file_filter: Some(codex_log_filter),
+        file_filter: Some(|parent, name, _| codex_log_filter(parent, name)),
         recurse_filter: Some(codex_recurse_filter),
     },
     TargetPathRule {
         target_id: "windows.residue.recent-files",
         path_display: "%APPDATA%\\Microsoft\\Windows\\Recent (.lnk, Jump Lists)",
         resolve_paths: recent_files_paths,
-        file_filter: Some(recent_files_filter),
+        file_filter: Some(|parent, name, _| recent_files_filter(parent, name)),
         recurse_filter: None,
     },
     TargetPathRule {
@@ -636,7 +652,7 @@ static TARGET_RULES: &[TargetPathRule] = &[
     },
     TargetPathRule {
         target_id: "editor.residue.vscode",
-        path_display: "%APPDATA%\\Code\\CachedData, Service Worker",
+        path_display: "%APPDATA%\\Code\\Cache, CachedData",
         resolve_paths: vscode_cache_paths,
         file_filter: None,
         recurse_filter: None,
@@ -650,7 +666,7 @@ static TARGET_RULES: &[TargetPathRule] = &[
     },
     TargetPathRule {
         target_id: "dev.residue.npm-cache",
-        path_display: "%LOCALAPPDATA%\\npm-cache",
+        path_display: "%LOCALAPPDATA%\\npm-cache\\_cacache, %APPDATA%\\npm-cache\\_cacache",
         resolve_paths: npm_cache_paths,
         file_filter: None,
         recurse_filter: None,
@@ -701,7 +717,7 @@ static TARGET_RULES: &[TargetPathRule] = &[
         target_id: "windows.residue.activity-history",
         path_display: "%LOCALAPPDATA%\\ConnectedDevicesPlatform\\*\\ActivitiesCache.db*",
         resolve_paths: activity_history_paths,
-        file_filter: Some(activity_history_filter),
+        file_filter: Some(|parent, name, _| activity_history_filter(parent, name)),
         recurse_filter: None,
     },
     TargetPathRule {
@@ -722,7 +738,7 @@ static TARGET_RULES: &[TargetPathRule] = &[
         target_id: "windows.residue.icon-cache",
         path_display: "%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer\\iconcache_*.db",
         resolve_paths: icon_cache_paths,
-        file_filter: Some(icon_cache_filter),
+        file_filter: Some(|parent, name, _| icon_cache_filter(parent, name)),
         recurse_filter: None,
     },
     TargetPathRule {
@@ -921,7 +937,7 @@ fn after_pin(_path: &Path) {
 /// Recursively scans a path counting files and bytes without following reparse points or symlinks.
 fn scan_path(
     path: &Path,
-    filter: Option<fn(&Path, &str) -> bool>,
+    filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
     is_root_dir: bool,
     max_depth: usize,
@@ -932,7 +948,7 @@ fn scan_path(
 fn scan_path_under(
     target_root: &Path,
     path: &Path,
-    filter: Option<fn(&Path, &str) -> bool>,
+    filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
     _is_root_dir: bool,
     max_depth: usize,
@@ -955,7 +971,7 @@ fn scan_path_under(
             let parent = path.parent().unwrap_or(path);
             let rel_parent = parent.strip_prefix(target_root).unwrap_or(Path::new(""));
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !f(rel_parent, name) {
+            if !f(rel_parent, name, &meta) {
                 return (0, 0);
             }
         }
@@ -987,7 +1003,7 @@ fn scan_path_under(
                 if let Some(f) = filter {
                     let name = entry.file_name();
                     let name_str = name.to_str().unwrap_or("");
-                    if !f(rel_dir, name_str) {
+                    if !f(rel_dir, name_str, &entry_meta) {
                         continue;
                     }
                 }
@@ -1024,7 +1040,7 @@ fn scan_path_under(
 /// other reparse point, and say whether any root was skipped for that reason.
 fn scan_roots(
     paths: Vec<PathBuf>,
-    filter: Option<fn(&Path, &str) -> bool>,
+    filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
 ) -> ((usize, u64), bool) {
     let mut totals = (0, 0);
@@ -1045,7 +1061,7 @@ fn scan_roots(
 /// skipped for that reason. `purge_path` checks each root itself as well.
 fn purge_roots(
     paths: Vec<PathBuf>,
-    filter: Option<fn(&Path, &str) -> bool>,
+    filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
     cancellation: &crate::platform::cancellation::Cancellation,
 ) -> ((usize, u64, usize, usize), bool) {
@@ -1107,7 +1123,7 @@ pub fn inspect_target(
 /// location.
 fn purge_path(
     path: &Path,
-    filter: Option<fn(&Path, &str) -> bool>,
+    filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
     is_target_root: bool,
     max_depth: usize,
@@ -1130,7 +1146,7 @@ fn purge_path(
 fn purge_path_under(
     target_root: &Path,
     path: &Path,
-    filter: Option<fn(&Path, &str) -> bool>,
+    filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
     is_target_root: bool,
     max_depth: usize,
@@ -1159,7 +1175,7 @@ fn purge_path_under(
             let parent = path.parent().unwrap_or(path);
             let rel_parent = parent.strip_prefix(target_root).unwrap_or(Path::new(""));
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !f(rel_parent, name) {
+            if !f(rel_parent, name, &meta) {
                 return (0, 0, 0, 0);
             }
         }
@@ -1235,7 +1251,7 @@ fn purge_path_under(
                 if let Some(f) = filter {
                     let name = entry.file_name();
                     let name_str = name.to_str().unwrap_or("");
-                    if !f(rel_dir, name_str) {
+                    if !f(rel_dir, name_str, &entry_meta) {
                         continue;
                     }
                 }
@@ -1508,7 +1524,7 @@ mod tests {
         let cancel = crate::platform::cancellation::Cancellation::default();
         let thumbs = purge_path(
             &root,
-            Some(thumbnail_filter),
+            Some(|parent, name, _| thumbnail_filter(parent, name)),
             None,
             true,
             MAX_DEPTH,
@@ -1518,7 +1534,7 @@ mod tests {
         assert!(root.join("iconcache_16.db").exists());
         let icons = purge_path(
             &root,
-            Some(icon_cache_filter),
+            Some(|parent, name, _| icon_cache_filter(parent, name)),
             None,
             true,
             MAX_DEPTH,
@@ -1648,7 +1664,7 @@ mod tests {
 
         let (count, bytes) = scan_path(
             &root,
-            Some(codex_log_filter),
+            Some(|parent, name, _| codex_log_filter(parent, name)),
             Some(codex_recurse_filter),
             true,
             8,
@@ -1658,7 +1674,7 @@ mod tests {
 
         let (rem, rem_bytes, ret, den) = purge_path(
             &root,
-            Some(codex_log_filter),
+            Some(|parent, name, _| codex_log_filter(parent, name)),
             Some(codex_recurse_filter),
             true,
             8,

@@ -37,7 +37,8 @@ Options:
 
 Examples:
   privr                     What does this machine share?
-  privr clean               Clean everything, after one preview and confirmation
+  privr clean --quick       Review caches and eligible user temp files
+  privr clean               Include history and system cleanup where supported
   privr apply               Fix low-friction settings, verified and reversible
   privr explain <id>        Evidence and sources for one setting
   privr check --format json Machine-readable report
@@ -413,12 +414,12 @@ pub enum Command {
                         score      Detailed scoring mathematics and weighting model\n  \
                         posture    Posture dimensions and compliance standards\n  \
                         critical   High-risk controls and priority remediations\n  \
-                        residue    Disposable residue, thorough vs polite modes, and cache hygiene\n  \
+                        residue    List every cleanup target ID and explain cleanup modes\n  \
                         storage    Flash storage, hardware TRIM, and media sanitization limits\n  \
                         shell      Shell command history retention and session-only posture\n\n\
                       Examples:\n  \
                         privr explain                         Show posture scoring overview\n  \
-                        privr explain residue                 Explain cleanup modes and residue\n  \
+                        privr explain residue                 List cleanup targets, including empty ones\n  \
                         privr explain storage                 Explain flash storage and TRIM\n  \
                         privr explain shell                   Explain shell command history\n  \
                         privr explain windows.security.llmnr  Inspect a posture control's evidence\n  \
@@ -458,6 +459,9 @@ pub enum Command {
         long_about = clean_help()
     )]
     Clean {
+        /// Limit cleanup to caches and eligible user temp files. Skip history and system cleanup.
+        #[arg(long, conflicts_with_all = ["categories", "trim", "elevate"])]
+        quick: bool,
         /// Retain disruptive or costly-to-rebuild caches (e.g. thumbnail cache, recent items).
         #[arg(long)]
         polite: bool,
@@ -474,7 +478,7 @@ pub enum Command {
         #[arg(short = 'c', long = "category", value_delimiter = ',')]
         categories: Vec<String>,
         /// Clean only an exact target ID or whole-segment ID prefix (browser.residue). Repeatable.
-        #[arg(long = "control")]
+        #[arg(long = "control", visible_alias = "target")]
         controls: Vec<String>,
         /// Explicitly acknowledge risk for a targeted category. Repeatable.
         #[arg(long = "accept-risk")]
@@ -519,7 +523,9 @@ fn clean_help() -> String {
     help.push_str(
         "\nExamples:\n  \
          privr clean                     Review and confirm thorough cleanup\n  \
-         privr clean -y                  Permanently clean the default scope\n  \
+         privr clean --quick             Review caches and eligible user temp files\n  \
+         privr clean -c caches           Limit cleanup to cache categories\n  \
+         privr explain residue           List every target ID without scanning\n  \
          privr clean --preview           Inspect without deleting, even with --yes\n  \
          privr clean --polite            Reduce scope, retaining recent items and thumbnails\n  \
          privr clean --category app      Limit cleanup to application caches\n  \

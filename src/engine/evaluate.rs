@@ -449,6 +449,23 @@ pub fn evaluate(
         Support::Verified
     };
 
+    // A deliberately UI-only check has instructions but no observed value.
+    // Keep denied, malformed and missing evidence on actual probes unknown.
+    if spec.maturity == Maturity::Manual
+        && resolution.uncertainty == Some(Uncertainty::Unsupported)
+        && resolution.probed
+        && !stale
+    {
+        return build(
+            Outcome::Review,
+            support,
+            Remediation::Guided,
+            None,
+            ObservationBasis::Inconclusive,
+            false,
+        );
+    }
+
     // Anything short of a determined state is unknown. It is never a pass, and
     // it is never silently treated as the documented default.
     let Some(state) = resolution.state.as_ref() else {
@@ -584,6 +601,31 @@ mod tests {
 
     fn evaluate_with(resolution: &Resolution) -> ControlResult {
         evaluate(&spec(), Mode::Enforce, resolution, &host(), Exception::None)
+    }
+
+    #[test]
+    fn ui_only_review_has_no_confident_reading_and_never_masks_a_failed_probe() {
+        let mut check = spec();
+        check.maturity = Maturity::Manual;
+        for reason in [
+            Uncertainty::Unsupported,
+            Uncertainty::Denied,
+            Uncertainty::Malformed,
+            Uncertainty::Undetermined,
+        ] {
+            let resolution = Resolution::uncertain(reason, ManagementSource::Unknown);
+            let result = evaluate(&check, Mode::Enforce, &resolution, &host(), Exception::None);
+            assert_eq!(
+                result.outcome,
+                if reason == Uncertainty::Unsupported {
+                    Outcome::Review
+                } else {
+                    Outcome::Unknown
+                }
+            );
+            assert!(result.observed.is_none() && !result.confident && result.is_coherent());
+            assert_eq!(result.observation_reason, Some(reason));
+        }
     }
 
     #[test]

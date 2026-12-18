@@ -19,6 +19,20 @@ impl DoctorStorage {
         command
     }
 
+    fn cleanup_command(&self) -> Command {
+        let mut command = self.command();
+        for var in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "XDG_CACHE_HOME",
+            "XDG_CONFIG_HOME",
+        ] {
+            command.env(var, &self.0);
+        }
+        command
+    }
+
     fn isolate(&self, command: &mut Command) {
         command
             .env("XDG_DATA_HOME", &self.0)
@@ -734,7 +748,8 @@ fn explain_shell_topic_shows_history_architecture() {
 
 #[test]
 fn clean_preview_defaults_to_dry_run_and_shows_plan() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--preview"])
         .assert()
@@ -745,7 +760,8 @@ fn clean_preview_defaults_to_dry_run_and_shows_plan() {
 
 #[test]
 fn clean_dry_run_alias_works() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--dry-run"])
         .assert()
@@ -756,7 +772,8 @@ fn clean_dry_run_alias_works() {
 
 #[test]
 fn clean_category_filter_scopes_selection() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--preview", "--category", "ai"])
         .assert()
@@ -767,7 +784,8 @@ fn clean_category_filter_scopes_selection() {
 
 #[test]
 fn clean_help_shows_examples_and_categories() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--help"])
         .assert()
@@ -779,7 +797,8 @@ fn clean_help_shows_examples_and_categories() {
 
 #[test]
 fn purge_alias_still_works() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["purge", "--preview"])
         .assert()
@@ -789,7 +808,8 @@ fn purge_alias_still_works() {
 
 #[test]
 fn purge_preview_json_is_valid() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     let assert = command
         .args(["clean", "--preview", "--format", "json"])
         .assert()
@@ -802,7 +822,7 @@ fn purge_preview_json_is_valid() {
     assert_eq!(parsed["dry_run"], true);
     assert!(parsed["items"].is_array());
 
-    let mut polite_cmd = Command::cargo_bin("privr").expect("binary");
+    let mut polite_cmd = storage.cleanup_command();
     let polite_assert = polite_cmd
         .args(["clean", "--preview", "--polite", "--format", "json"])
         .assert()
@@ -818,7 +838,8 @@ fn purge_preview_json_is_valid() {
 
 #[test]
 fn purge_polite_retains_thumbnail_cache() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--preview", "--polite"])
         .assert()
@@ -835,7 +856,8 @@ fn purge_with_control_filter_scopes_selection() {
     } else {
         "browser.residue.safari-cache"
     };
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--preview", "--control", ctrl_id])
         .assert()
@@ -845,7 +867,8 @@ fn purge_with_control_filter_scopes_selection() {
 
 #[test]
 fn clean_preview_with_trim_shows_hardware_maintenance() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     command
         .args(["clean", "--preview", "--trim"])
         .assert()
@@ -855,7 +878,8 @@ fn clean_preview_with_trim_shows_hardware_maintenance() {
 
 #[test]
 fn clean_preview_with_trim_json_contains_trim_status() {
-    let mut command = Command::cargo_bin("privr").expect("binary");
+    let storage = DoctorStorage::new();
+    let mut command = storage.cleanup_command();
     let assert = command
         .args(["clean", "--preview", "--trim", "--format", "json"])
         .assert()
@@ -1190,7 +1214,7 @@ fn no_input_flag_is_accepted_globally() {
 
     let storage_clean = DoctorStorage::new();
     storage_clean
-        .command()
+        .cleanup_command()
         .args(["clean", "--no-input"])
         .assert()
         .code(2)
@@ -1200,7 +1224,7 @@ fn no_input_flag_is_accepted_globally() {
         ));
 
     storage_clean
-        .command()
+        .cleanup_command()
         .args(["clean", "--no-input", "--format", "json"])
         .assert()
         .code(2)
@@ -1210,14 +1234,14 @@ fn no_input_flag_is_accepted_globally() {
         ));
 
     storage_clean
-        .command()
+        .cleanup_command()
         .args(["clean", "--no-input", "--preview"])
         .assert()
         .success()
         .stdout(predicate::str::contains("privr clean (preview"));
 
     storage_clean
-        .command()
+        .cleanup_command()
         .args(["clean", "--no-input", "--dry-run"])
         .assert()
         .success()

@@ -353,6 +353,7 @@ fn replay(control: Control, files: &[(&str, &str)], setting: Target, policy: Tar
         let context = Context {
             host: &fixture.host,
             registry: &registry,
+            clipboard: crate::platform::windows::clipboard::Reader::UNOBSERVED,
         };
         let resolution = control.observe(&context);
         let expected = fixture.expected;

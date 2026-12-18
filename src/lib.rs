@@ -1,7 +1,7 @@
 //! `privr` is a local-first privacy posture CLI.
 //!
-//! Windows supports read-only observation (31 controls), verified apply and
-//! rollback (25 controls, including elevated machine-scope), and residue
+//! Windows supports read-only observation, verified apply and
+//! rollback (including elevated machine-scope), and residue
 //! cleanup (including elevated system cleanup). Linux and macOS observation and
 //! cleanup are experimental. See the Current state section of `ROADMAP.md`.
 

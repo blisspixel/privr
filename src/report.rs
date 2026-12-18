@@ -1457,9 +1457,7 @@ pub(crate) fn render_cleanup_preview(
                 item.title,
                 width = max_title_len
             ));
-            let detail = if !details && !item.trade_off.is_empty() {
-                item.trade_off.clone()
-            } else if item.trade_off.is_empty() {
+            let detail = if item.trade_off.is_empty() {
                 item.id.clone()
             } else {
                 format!("{}: {}", item.id, item.trade_off)
@@ -1592,7 +1590,7 @@ pub(crate) fn render_cleanup_preview(
     out.push_str(&ui.wrap(&notes.join(" "), 0));
     out.push('\n');
     let plan = format!(
-        "Plan: clean an estimated {} in {} {} ({} {})",
+        "Plan: clean an estimated {} in {} {} ({} {} found now)",
         format_byte_size(selected_bytes),
         selected_count,
         count_label(selected_count, "target", "targets"),
@@ -1848,11 +1846,11 @@ pub(crate) fn render_purge_report(
     let direct = report.total_bytes_affected.saturating_sub(measured);
     out.push_str(&ui.wrap(
         &format!(
-            "Removed {} {} ({}) across {changed} of {attempted} attempted {}.",
+            "{} {} removed across {changed} of {attempted} attempted {} ({}).",
             report.total_files_affected,
             count_label(report.total_files_affected, "file", "files"),
-            format_byte_size(direct),
             count_label(attempted, "target", "targets"),
+            format_byte_size(direct),
         ),
         0,
     ));

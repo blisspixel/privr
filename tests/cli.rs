@@ -649,6 +649,59 @@ fn quick_cleanup_preserves_history_credentials_and_unrelated_data() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn temp_cleanup_keeps_directories_and_rechecks_age_after_preview() {
+    let storage = DoctorStorage::new();
+    let temp = storage.0.join("Temp");
+    let empty = temp.join("install/staging");
+    let nested = temp.join("nested");
+    std::fs::create_dir_all(&empty).unwrap();
+    std::fs::create_dir_all(&nested).unwrap();
+    let active = temp.join("active.tmp");
+    let stale = nested.join("old.tmp");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_hours(8 * 24);
+    for file in [&active, &stale] {
+        std::fs::File::create(file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+    let run = |flag: &str| {
+        let result = storage
+            .cleanup_command()
+            .args([
+                "clean",
+                "--target",
+                "windows.residue.temp",
+                "--format",
+                "json",
+                flag,
+            ])
+            .assert()
+            .success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        report["total_files_affected"].as_u64().unwrap()
+    };
+    assert_eq!(run("--preview"), 2);
+    std::fs::write(&active, b"in use").unwrap();
+    assert_eq!(run("--yes"), 1);
+    assert!(
+        empty.is_dir(),
+        "an empty staging directory is not a stale file"
+    );
+    assert!(
+        nested.is_dir(),
+        "deleting a file must not remove its directory"
+    );
+    assert!(!stale.exists());
+    assert_eq!(std::fs::read(&active).unwrap(), b"in use");
+    assert_eq!(run("--preview"), 0);
+    assert_eq!(run("--yes"), 0);
+    assert!(empty.is_dir() && nested.is_dir());
+}
+
 #[test]
 fn quick_scope_cannot_be_broadened_and_target_alias_is_exact() {
     for option in ["--category=all", "--trim", "--elevate"] {

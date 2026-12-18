@@ -57,8 +57,8 @@ target ID, including empty ones, without scanning files.
 
 **Windows thorough cleanup can empty the Recycle Bin and remove Windows.old
 and update backups.** Use `--quick` for everyday cleanup. On Windows it limits
-user Temp to files last modified at least a week ago. Caches can return as
-soon as applications reopen.
+user Temp to files last modified at least a week ago and keeps the folders.
+Caches can return as soon as applications reopen.
 
 ![privr clean preview (synthetic example output)](docs/assets/clean.svg)
 

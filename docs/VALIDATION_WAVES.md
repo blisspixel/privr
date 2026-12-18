@@ -30,6 +30,15 @@ is useful additional evidence. Record these runs separately from hosted CI.
 5. A wrong count, missing sentinel, surprise prompt or unexpected child blocks
    qualification. Fix the adapter and repeat without increasing privileges.
 
+**Partial evidence, v0.3.2, Windows x64.** The verified release ran with a
+filtered administrator token at medium integrity. Preview and decline kept
+all 16 hashes. Confirmation removed the five eligible files (16 MiB). The
+journal agreed. Eleven protected hashes and the empty folder survived and
+the repeat preview found zero. One locked file stayed with zero bytes removed.
+No approval prompt appeared. Process sampling saw neither Consent nor Disk
+Cleanup. Sampling cannot rule out a short process. A true standard account
+and continuous process-start observation remain open.
+
 ### [#147](https://github.com/blisspixel/privr/issues/147) Progress and outcomes
 
 The terminal uses saved cleanup transitions. A running target is not counted
@@ -45,6 +54,11 @@ must never initiate the protected phase. Verify these cases separately.
 | Interrupt during deletion | Interrupted, subsequent targets pending, journal matches remaining files. |
 | Disk Cleanup | Distinguish approval from waiting on Windows. No percentage or per-file claim from free-space gain. |
 | Pipe, JSON, dumb terminal | No animated frames in output. Compare schema and exit code with the existing contract. |
+
+With the v0.3.2 Windows x64 release, Ctrl+Break during cleanup of 3,500
+synthetic files yielded exit 4. The journal and JSON both reported eight
+removed and 3,492 remained. These counts describe one run. Subsequent runs
+must reconcile with disk regardless of when the interrupt arrives.
 
 Exit codes continue to describe what ran. A decline can leave exit 0 with
 `not_run_requires_elevation`. Consumers must check the skipped targets too.

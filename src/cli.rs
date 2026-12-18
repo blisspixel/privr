@@ -510,40 +510,40 @@ pub enum Command {
 
 fn clean_help() -> String {
     let mut help = String::from(
-        "Clean supported local privacy residue with one preview and confirmation.\n\n\
+        "Preview first. Deletion is permanent. Close affected apps.\n\
          The thorough default includes supported command history and recent activity.\n\
-         Deletion is permanent. Close affected applications first; open applications\n\
-         can recreate records. Browser cookie and browsing-history adapters are not\n\
-         implemented yet. Without a terminal or with --no-input, pass --preview to\n\
-         inspect or --yes to delete; otherwise clean fails closed (exit 2).\n\n\
+         Browser caches exclude cookies and browsing history. Without a terminal or\n\
+         with --no-input, use --preview or --yes. Otherwise clean exits 2.\n\n\
+         Examples:\n  \
+         privr clean --quick             Caches and eligible temp files where supported\n  \
+         privr clean -c caches           Caches only, skip temporary files\n  \
+         privr clean --category app      Application caches only\n  \
+         privr clean --quick --preview   Estimate only, even with --yes\n  \
+         privr explain residue           All target IDs and effects without scanning\n\n\
          Categories: available in this build (aliases share a row)\n",
     );
     let targets = crate::catalog::residue::compiled_residue_targets();
     for filter in crate::catalog::residue::available_category_filters(&targets) {
         let names = filter.names.join(", ");
-        if filter.categories.is_none() {
-            help.push_str(&format!("  {names}: every category in this build\n"));
-        } else {
-            let titles: Vec<_> = targets
+        let scope = match filter.categories {
+            None => "every category in this build".to_owned(),
+            // List each target once, under its specific category. Combined
+            // filters above it describe the scope without duplicating names.
+            Some([category]) => targets
                 .iter()
-                .filter(|target| filter.matches(target.category))
-                .map(|target| target.title.as_str())
-                .collect();
-            help.push_str(&format!("  {names}: {}\n", titles.join(", ")));
-        }
+                .filter(|target| target.category == *category)
+                .map(|target| target.title.trim_end_matches(" web cache"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            Some(categories) => categories
+                .iter()
+                .filter(|category| targets.iter().any(|target| target.category == **category))
+                .map(|category| category.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        help.push_str(&format!("  {names}: {scope}\n"));
     }
-    help.push_str(
-        "\nExamples:\n  \
-         privr clean                     Review and confirm thorough cleanup\n  \
-         privr clean --quick             Review caches and eligible user temp files\n  \
-         privr clean -c caches           Limit cleanup to cache categories\n  \
-         privr explain residue           List every target ID without scanning\n  \
-         privr clean --preview           Inspect without deleting, even with --yes\n  \
-         privr clean --polite            Reduce scope, retaining recent items and thumbnails\n  \
-         privr clean --category app      Limit cleanup to application caches\n  \
-         privr clean -c ai,browsers      Limit cleanup to these categories\n  \
-         privr clean --trim              Also request hardware free-space maintenance",
-    );
     help
 }
 

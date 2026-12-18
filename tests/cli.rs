@@ -936,7 +936,21 @@ fn clean_help_shows_examples_and_categories() {
         .success()
         .stdout(predicate::str::contains("Categories:"))
         .stdout(predicate::str::contains("Examples:"))
-        .stdout(predicate::str::contains("privr clean --category"));
+        .stdout(predicate::str::contains("privr clean --category"))
+        .stdout(predicate::str::contains("privr clean -c caches"))
+        .stdout(predicate::str::contains("privr explain residue"))
+        .stdout(predicate::str::contains("privr clean --quick"))
+        .stdout(predicate::str::contains("Google Chrome web cache").not())
+        .stdout(
+            predicate::str::is_match(r"Google\s+Chrome")
+                .unwrap()
+                .count(1),
+        )
+        .stdout(
+            predicate::str::is_match(r"Mozilla\s+Firefox")
+                .unwrap()
+                .count(1),
+        );
 }
 
 #[test]

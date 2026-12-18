@@ -48,9 +48,10 @@ privr undo                    Reverse the last settings change if it still match
 
 For everyday cleanup, press `c` or run `privr clean --quick`. Review the
 estimate, press `d` for details or `y` to confirm permanent deletion.
-This path needs no administrator prompt. Close affected apps first. Add `--preview` to any cleanup command to see
-the scope without deleting anything. Run `privr explain residue` to list every
-target ID, including empty ones, without scanning files.
+This path needs no administrator prompt. To skip a long Temp scan, use
+`privr clean -c caches`. Close affected apps first. If a file is in use,
+privr leaves it in place. Add `--preview` to see the scope without deleting
+anything. Run `privr explain residue` for all target IDs without a scan.
 
 | Command | Scope |
 |---|---|
@@ -83,7 +84,8 @@ for selectors, JSON reports and noninteractive use. The optional
 Windows is the most complete. privr checks clipboard history and sync without
 reading copied items. When sync is off, both `check` and `explain` show
 that automatic upload is inactive.
-Explorer visibility is a guided review. Linux and macOS checks and cleanup are
+Cleanup reports locked files and denied access separately. Explorer visibility
+is a guided review. Linux and macOS checks and cleanup are
 experimental. See [current coverage and limits](ROADMAP.md#current-state)
 and [release history](CHANGELOG.md).
 

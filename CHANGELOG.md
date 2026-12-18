@@ -6,6 +6,11 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.3.3 - 2026-12-18
+
+- Cleanup distinguishes files in use from restricted items and no longer suggests elevation for either.
+- `privr clean --help` starts with everyday commands and lists categories without repeating every target. Use `privr clean -c caches` to skip the Temp scan.
+
 ## 0.3.2 - 2026-12-18
 
 - Start with a short privacy summary. Use `privr check --details` for evidence or `privr check --all` for every result.

@@ -335,8 +335,11 @@ as needing additional acknowledgement.
 as recent activity and thumbnails. `--control` and `--category` narrow scope.
 Run `privr clean --help` for categories and aliases available in the current
 build. The CLI and MCP report the same set when a category cannot be selected.
-Filters limit inspection as well as deletion. The text preview shows IDs,
-metadata counts and tradeoffs for populated targets. Use `privr explain residue`
+Filters limit inspection as well as deletion. Use `privr clean -c caches` to
+skip scanning temporary files, including deep Windows Temp trees. Close
+affected apps before retrying locked items. Leave restricted items alone.
+The short preview groups routine caches. Use `--details` to see IDs, counts
+and tradeoffs for populated targets. Use `privr explain residue`
 for IDs even when nothing is eligible. JSON preview and
 execution reports use `"mode": "aggressive"` (and cleanup journals record
 `"profile": "clean:aggressive"`) as the stable schema-1 serialized name for

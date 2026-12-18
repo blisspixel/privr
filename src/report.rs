@@ -1858,9 +1858,20 @@ pub(crate) fn render_purge_report(
     let locked: usize = report.items.iter().map(|item| item.files_retained).sum();
     let denied: usize = report.items.iter().map(|item| item.files_denied).sum();
     if locked > 0 || denied > 0 {
-        out.push_str(&format!(
-            "Skipped: {locked} locked (in use), {denied} access denied. Close the owning applications, or run elevated, to remove them.\n"
-        ));
+        let counts = match (locked, denied) {
+            (0, _) => format!("{denied} access denied"),
+            (_, 0) => format!("{locked} locked (in use)"),
+            _ => format!("{locked} locked (in use), {denied} access denied"),
+        };
+        let mut line = format!("Skipped: {counts}.");
+        if locked > 0 {
+            line.push_str(" Close affected apps before retrying.");
+        }
+        if denied > 0 {
+            line.push_str(" Leave restricted items in place.");
+        }
+        out.push_str(&ui.wrap(&line, 0));
+        out.push('\n');
     }
 
     if let Some(error) = &report.journal_error {
@@ -4107,6 +4118,36 @@ mod tests {
             "Permission-denied target: 512 B reclaimed (1 file removed, skipped 2 access denied)"
         ));
         assert!(rendered.contains("Skipped: 1 locked (in use), 2 access denied."));
+        assert!(!rendered.contains("run elevated"));
+        for (index, expected, absent) in [
+            (
+                0,
+                "Skipped: 1 locked (in use). Close affected apps",
+                "access denied",
+            ),
+            (
+                1,
+                "Skipped: 2 access denied. Leave restricted items",
+                "Close affected apps",
+            ),
+        ] {
+            let mut single = report.clone();
+            single.items = vec![report.items[index].clone()];
+            single.total_files_affected = single.items[0].files_removed;
+            single.total_bytes_affected = single.items[0].bytes_reclaimed;
+            single.status = Some(CleanupStatus::Completed);
+            for details in [true, false] {
+                let text = render_purge_report(&Ui::plain(), &single, None, details);
+                assert!(
+                    text.contains("Completed with skips") && text.contains(expected),
+                    "{text}"
+                );
+                assert!(
+                    !text.contains(absent) && !text.contains("elevated"),
+                    "{text}"
+                );
+            }
+        }
     }
 
     #[test]

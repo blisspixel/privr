@@ -953,7 +953,7 @@ fn scan_path_under(
     _is_root_dir: bool,
     max_depth: usize,
 ) -> (usize, u64) {
-    if max_depth == 0 || !path.exists() {
+    if max_depth == 0 {
         return (0, 0);
     }
 
@@ -989,8 +989,9 @@ fn scan_path_under(
 
         let rel_dir = path.strip_prefix(target_root).unwrap_or(Path::new(""));
         for entry in entries.flatten() {
-            let entry_path = entry.path();
-            let entry_meta = match fs::symlink_metadata(&entry_path) {
+            // Windows returns these attributes with the directory listing.
+            // Avoid reopening every file. Recheck directories before descent.
+            let entry_meta = match entry.metadata() {
                 Ok(m) => m,
                 Err(_) => continue,
             };
@@ -1010,6 +1011,7 @@ fn scan_path_under(
                 count += 1;
                 bytes += entry_meta.len();
             } else if entry_meta.is_dir() {
+                let entry_path = entry.path();
                 let rel_entry = entry_path.strip_prefix(target_root).unwrap_or(&entry_path);
                 let allow_recurse = match recurse_filter {
                     Some(rf) => rf(rel_entry),
@@ -1230,6 +1232,15 @@ fn purge_path_under(
                     continue;
                 }
             };
+            // Listing metadata may only exclude a file. Every candidate
+            // still needs a fresh link check and filter before deletion.
+            if let Some(f) = filter
+                && let Ok(listed) = entry.metadata()
+                && listed.is_file()
+                && !f(rel_dir, entry.file_name().to_str().unwrap_or(""), &listed)
+            {
+                continue;
+            }
             let entry_path = entry.path();
             let entry_meta = match fs::symlink_metadata(&entry_path) {
                 Ok(m) => m,
@@ -1295,10 +1306,6 @@ fn purge_path_under(
                     bytes += sub_bytes;
                     retained += sub_ret;
                     denied += sub_den;
-                    // Attempt to clean up directory if it's now empty
-                    if !cancellation.requested() {
-                        let _ = fs::remove_dir(&entry_path);
-                    }
                 }
             }
         }
@@ -1307,7 +1314,8 @@ fn purge_path_under(
         // Removing a directory never follows a junction put in its place.
         drop(pin);
 
-        // Never delete the target root directory itself (e.g. %TEMP% or Explorer)
+        // Preserve the target root and all directories under file-only
+        // rules. In particular, installers may rely on empty Temp folders.
         if !cancellation.requested()
             && !is_target_root
             && filter.is_none()

@@ -35,8 +35,8 @@ results should not be trusted yet.
 |---|---|
 | Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 34 controls across 5 posture dimensions. Clipboard history and cross-device sync use separate status APIs. Explorer visibility and automatic clipboard upload require manual review. Default profile `strict`. Detects MDM enrollment and directory Group Policy, warns on a managed device, and never writes a policy store there. |
 | Windows `plan`, `apply`, `rollback` | Tested. 23 controls carry apply and rollback with pre/postimage checks, UAC elevation, section approval, and section rollback. |
-| `clean` | `--quick` selects caches and eligible user temp files. `explain residue` lists every target offline. Thorough Windows cleanup includes Disk Cleanup except Downloads and File History, plus machine-wide targets. Linux and macOS remain experimental. Synthetic quick cleanup validated on Windows and Ubuntu 26.04. |
-| `update` | Release installs: tested (checksum-verified download, in-place replace, no downgrade); first live run with the next release. Source installs: tested and validated (`git` fast-forward plus rebuild). |
+| `clean` | `--quick` selects caches and eligible user temp files. Windows user Temp keeps directories and excludes files modified within a week. `explain residue` lists every target offline. Thorough Windows cleanup includes Disk Cleanup except Downloads and File History, plus machine-wide targets. Linux and macOS remain experimental. Synthetic quick cleanup validated on Windows and Ubuntu 26.04. |
+| `update` | Release installs: tested (checksum-verified download, in-place replace, no downgrade). Validated a Windows x64 upgrade from v0.2.1 to v0.3.0 against the published binary. Source installs: tested and validated (`git` fast-forward plus rebuild). |
 | Linux `check` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests and an Ubuntu 26.04 SSH smoke run. No full desktop session validation yet. |
 | macOS `check` | Experimental. 6 controls. Compiled and tested in CI; never run on a real Mac. |
 | Agent server (`mcp`) | Tested. Read-only tools by default; mutation needs `--allow-apply` and an explicit `yes`. A non-preview `privr_clean` with or without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
@@ -59,8 +59,9 @@ Open defects in code already on `main`. Each blocks the milestone named.
   and clipboard [#143](https://github.com/blisspixel/privr/issues/143) still need
   independent toggle, pin, restart and policy trials on disposable Home and Pro
   systems. This release does not change either setting.
-- Cleanup cancellation is validated on Linux only; Windows and macOS need native
-  validation (blocks 1.0).
+- Cleanup cancellation has Linux signal tests and a native Windows Ctrl+Break
+  smoke test. Windows automated console coverage and native macOS validation
+  remain open (blocks 1.0).
 
 ## Next
 

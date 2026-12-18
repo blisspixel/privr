@@ -6,6 +6,11 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-17
+
+- Windows user Temp cleanup leaves every folder in place, including empty installer staging folders. Previously an empty subfolder could disappear even when the preview showed zero files.
+- Windows previews use metadata from directory listings to avoid reopening every file. Cleanup still rechecks links, age and other eligibility rules before deletion.
+
 ## 0.3.0 - 2026-12-17
 
 ### Everyday cleanup

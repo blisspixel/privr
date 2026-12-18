@@ -95,8 +95,10 @@ The cross-platform signal adapter uses `ctrlc` with its `termination` feature.
 No existing dependency exposes safe portable signal registration; this avoids
 local unsafe code and introduces no async runtime or network operations. Its
 handler requests cancellation only; ordinary execution saves progress and
-prints results. Native Windows console-event and macOS signal tests remain
-required before claiming equivalent cancellation validation on those hosts.
+prints results. On Windows, a manual Ctrl+Break sent to an isolated process
+group during synthetic shader-cache cleanup returned exit 4. The report,
+journal and remaining file count agreed. Automated Windows console-event
+tests and native macOS signal tests remain open.
 
 ### Evaluator and probe tests
 

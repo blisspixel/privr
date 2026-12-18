@@ -1023,7 +1023,7 @@ impl Report {
             ));
         } else if self.summary.drift > 0 {
             out.push('\n');
-            let next = "Next: 'privr apply' shows the fixes and applies the ones you approve, with one admin prompt for those that need it (undo with 'privr undo'). 'privr clean' removes residue.";
+            let next = "Next: 'privr apply' shows the fixes and applies the ones you approve, with one admin prompt for those that need it (undo with 'privr undo'). 'privr clean --quick' previews caches and user temp files. For manual settings, run 'privr explain privacy'.";
             out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(next, 0)));
             out.push('\n');
         } else if self.complete {
@@ -1275,7 +1275,15 @@ pub fn render_purge_preview(
     elevated: bool,
 ) -> String {
     let mut out = String::new();
-    let header = format!("privr clean (preview, {} mode)\n\n", mode.display_name());
+    let scope = if items
+        .iter()
+        .any(|item| item.retained_reason.as_deref() == Some("not selected by filters"))
+    {
+        "filtered selection"
+    } else {
+        mode.display_name()
+    };
+    let header = format!("privr clean (preview, {scope})\n\n");
     out.push_str(&ui.paint(style::HEADING, &header));
 
     let mut selected_files = 0;
@@ -1305,6 +1313,7 @@ pub fn render_purge_preview(
     // Unselected targets are summarized once as well: polite-mode retentions by
     // name, filtered-out targets by count.
     let mut already_empty: Vec<&str> = Vec::new();
+    let mut no_eligible_temp = false;
     let mut linked_only: Vec<&str> = Vec::new();
     let mut kept_polite: Vec<&str> = Vec::new();
     let mut filtered_out = 0usize;
@@ -1321,7 +1330,11 @@ pub fn render_purge_preview(
                 linked_only.push(&item.title);
             } else if is_empty(item) {
                 selected_count += 1;
-                already_empty.push(&item.title);
+                if item.id == "windows.residue.temp" {
+                    no_eligible_temp = true;
+                } else {
+                    already_empty.push(&item.title);
+                }
             } else if !item.selected {
                 retained_count += 1;
                 if item
@@ -1413,6 +1426,9 @@ pub fn render_purge_preview(
         }
     }
 
+    if no_eligible_temp {
+        out.push_str("No eligible user temp files found. Files modified within the last week stay in place.\n");
+    }
     if !already_empty.is_empty() {
         let line = format!(
             "Already empty, nothing to remove: {}.",

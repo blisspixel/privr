@@ -32,7 +32,7 @@ privr recommend [--workload <general|developer|creative|mobile|high-assurance>]
 privr simulate [--profile <name>] [--control <id-or-prefix>] [--section <name>]
 privr apply [--profile <name> | --policy <path>] [--control <id-or-prefix>]
             [--section <name>] [--yes] [--force] [--accept-risk <control-id>]
-privr purge [--control <id>] [--polite] [--preview] [--accept-risk <control-id>]
+privr clean [--quick | --category <name>] [--target <id>] [--polite] [--preview] [--yes]
 privr history
 privr rollback [<transaction-id>] [--section <name>] [--yes] [--elevate]
 privr profiles list
@@ -89,7 +89,7 @@ Default text output shows drift, review, unknown, and error results grouped by
 section, then counts passing controls. `--all` includes every passing control.
 
 ```text
-Profile: baseline@0.1
+Profile: strict
 Platform: Windows 11 Pro 24H2
 Result: incomplete
 
@@ -136,7 +136,14 @@ Running `privr explain shell` (or aliases `history`, `psreadline`, `bash`, `zsh`
 - recommended session-only command recall configuration (`Set-PSReadLineOption -HistorySaveStyle SaveNothing` in PowerShell, `HISTCONTROL=ignorespace` or `HISTFILE=/dev/null` in Bash/Zsh);
 - operational tradeoffs and the boundary between user command recall and operating system security audit logging.
 
-Running `privr explain residue` (or aliases `clean`, `purge`, `forensics`, `cache`) details:
+`privr explain privacy` prints the offline [setup checklist](PRIVACY_SETUP.md)
+for the current platform. JSON contains `schema`, `platform` and `steps`.
+These are manual instructions. Use `check` for measured results.
+
+`privr explain residue` (aliases `clean`, `purge`, `forensics`, `cache`, `caches`)
+lists every compiled cleanup ID by category, including empty targets. It does
+not inspect files. JSON contains `schema`, `platform` and `targets`, including
+tradeoffs, polite retention and elevation requirements. Text also covers:
 - local forensic artifact generation across Windows, Linux, and macOS;
 - thorough default cleanup versus polite retention mode (`--polite`);
 - safe handling of locks, in-use files, and strict preservation of cookies, passwords, and sessions.
@@ -286,7 +293,26 @@ assumes every eligible automatic write succeeds and verifies on re-read.
 
 ## `clean` (alias: `purge`)
 
-Status: implemented but experimental; see [known defects](../ROADMAP.md#current-state).
+See [platform status](../ROADMAP.md#current-state). For everyday cleanup,
+`privr clean --quick` selects the `quick` category. It covers browser, app,
+thumbnail, shader and package caches plus supported user temporary files.
+`-c caches` omits temporary files. Neither preset selects agent traces,
+crash dumps, command history, recent lists or elevated system maintenance.
+`--quick` conflicts with `--category`, `--trim` and `--elevate`. Narrow it with
+`--target` (alias for `--control`) or `--polite`. The default entry menu
+offers `c` for quick cleanup and `t` for thorough cleanup. Both still ask.
+
+```text
+privr explain residue
+privr clean --quick --preview
+privr clean --quick
+privr clean --target dev.residue.cargo-cache --preview
+```
+
+Windows user temp cleanup only considers files last modified at least seven
+days ago under `%LOCALAPPDATA%\Temp`. It ignores `TEMP` and `TMP` overrides.
+Files with unreadable or future timestamps stay in place. Windows npm cleanup
+targets `_cacache` only. VS Code service worker data is excluded.
 
 `clean` removes supported local privacy residue. The default includes compiled
 cache and temporary-file targets, recent-file lists, and the default PowerShell
@@ -325,7 +351,9 @@ as needing additional acknowledgement.
 as recent activity and thumbnails. `--control` and `--category` narrow scope.
 Run `privr clean --help` for categories and aliases available in the current
 build. The CLI and MCP report the same set when a category cannot be selected.
-The text preview shows IDs, metadata counts, and tradeoffs. JSON preview and
+Filters limit inspection as well as deletion. The text preview shows IDs,
+metadata counts and tradeoffs for populated targets. Use `privr explain residue`
+for IDs even when nothing is eligible. JSON preview and
 execution reports use `"mode": "aggressive"` (and cleanup journals record
 `"profile": "clean:aggressive"`) as the stable schema-1 serialized name for
 thorough mode, and `"mode": "polite"` (`"profile": "clean:polite"`) for

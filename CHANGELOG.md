@@ -6,6 +6,21 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-17
+
+### Everyday cleanup
+
+- Start with `privr clean --quick --preview` for caches and eligible user temp files. Drop `--preview` to review and confirm. The startup menu offers `c` for quick cleanup and `t` for thorough cleanup.
+- `privr explain residue` lists every cleanup ID, even on an empty machine, in text or JSON (#141). Filter with `--target` or `-c caches`. Filtered previews skip unrelated targets.
+- Windows user Temp now covers only files at least a week old in the standard folder. npm cleanup stays inside `_cacache`. VS Code service worker storage is preserved. Thorough system cleanup remains separate and can still remove rollback data.
+
+### Privacy
+
+- `privr explain privacy` gives offline setup steps for Windows, macOS and Linux. The strict profile remains the default.
+- Windows checks clipboard history and sync through separate status APIs without reading contents. Both legacy clipboard writes are withdrawn. Existing journal rollback remains available. Review automatic upload and Explorer Home visibility manually (#142, #143).
+- Windows diagnostic data off, where effective, now satisfies the Required ceiling. PowerShell session history no longer gets an assumed current value.
+- Linux recognizes desktop lists such as `ubuntu:GNOME` and avoids treating an SSH desktop label as a live graphical session. Linux and macOS remain experimental.
+
 ## 0.2.1 - 2026-12-15
 
 CLI, `explain`, and `update` consistency fixes following the `v0.2.0` binary release.

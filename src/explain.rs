@@ -514,6 +514,42 @@ fn render_overview_for(controls: &[Control], ui: &Ui) -> String {
     out
 }
 
+/// Offline manual steps, independent of the host's observed state. Vendor
+/// references and the scope of each recommendation are in PRIVACY_SETUP.md.
+pub fn privacy_steps(platform: crate::model::host::Platform) -> Vec<&'static str> {
+    use crate::model::host::Platform;
+    let mut steps = vec![
+        "Run 'privr plan' to review the strict profile. Refuse optional sharing. Keep updates, malware protection, encryption and audit logs. Leave managed settings to your administrator.",
+    ];
+    match platform {
+        Platform::Windows => steps.extend([
+            "Settings > Privacy & security > Diagnostics & feedback. Turn off optional diagnostic data and Improve inking & typing where available. Required diagnostics can remain.",
+            "Under Privacy & security, open Recommendations & offers or General. Turn off the advertising ID, personalized offers and suggested content where available.",
+            "If Recall & snapshots is present under Privacy & security, turn off Save snapshots. Review existing snapshots separately.",
+            "Settings > System > Clipboard. Turn off Sync across devices and, for less local history, Clipboard history. Normal copy and paste still works.",
+            "File Explorer > See more > Options > General > Privacy. Hide recent files and frequent folders separately. Hidden lists can reappear.",
+            "Settings > System > Storage > Storage Sense. Review temporary file cleanup. Check Downloads, Recycle Bin and cloud file retention separately before enabling a schedule.",
+        ]),
+        Platform::Macos => steps.extend([
+            "System Settings > Privacy & Security > Analytics & Improvements. Turn off Share Mac Analytics, Share with app developers and Improve Siri & Dictation where offered.",
+            "Under Privacy & Security > Apple Advertising, turn off Personalized Ads. Apple apps may still show ads.",
+            "Review System Settings > General > Storage. Treat automatic Trash removal and iCloud storage changes as separate decisions. Keep recovery data.",
+        ]),
+        Platform::Linux => steps.extend([
+            "GNOME Settings > Privacy & Security > File History & Trash. Turn off File History. Enable automatic deletion of temporary files with a retention period you can live with. Trash is separate.",
+            "Ubuntu Desktop 26.04. Review each Ubuntu Insights source in Settings and decline optional reports. A minimal opt-out report may still be sent.",
+            "Plasma System Settings. Search for User Feedback and select no feedback. Check individual applications too. A missing preference file cannot prove consent is off.",
+            "Run desktop checks in your own graphical session. An SSH session cannot verify desktop preferences. Keep system logs and package databases.",
+        ]),
+    }
+    steps.extend([
+        "Close affected apps. Run 'privr clean --quick --preview' for caches and eligible user temp files. Run 'privr clean --quick' to review and confirm. Caches rebuild and may need downloads.",
+        "Review browser sync before touching history or site data. Firefox can clear only temporary cached files and pages on exit. Keep cookies for sites where you want to stay signed in.",
+        "Reopen settings and run 'privr check --all' after changes or system upgrades. Review and Unknown still require your attention.",
+    ]);
+    steps
+}
+
 /// Render the forensic residue architecture, cache hygiene, and sanitization model.
 pub fn render_residue_explanation(ui: &Ui) -> String {
     let mut out = String::new();

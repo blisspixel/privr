@@ -151,6 +151,28 @@ pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
     dispatch(cli, out, err, journal, None)
 }
 
+/// Menu choices only select a scope. The normal CLI still previews and asks.
+fn cleanup_choice(choice: &str) -> Option<Command> {
+    let quick = match choice {
+        "c" | "caches" | "quick" => true,
+        "t" | "thorough" | "clean" | "purge" => false,
+        _ => return None,
+    };
+    Some(Command::Clean {
+        quick,
+        polite: false,
+        preview: false,
+        dry_run: false,
+        yes: false,
+        categories: Vec::new(),
+        controls: Vec::new(),
+        accept_risks: Vec::new(),
+        trim: false,
+        elevate: false,
+        elevated_output: None,
+    })
+}
+
 /// Exit code for `check` when the operator chose a follow-up action (such as
 /// `[c] clean`) at its prompt.
 ///
@@ -719,7 +741,7 @@ fn dispatch(
                     {
                         if report.summary.drift > 0 {
                             let prompt_text = if can_mutate {
-                                "Action? [y] apply safe fixes, [d] preview diff, [c] clean residue, [e] explain score & critical items, [q] quit (default: q): "
+                                "Action? [y] apply safe fixes, [d] preview diff, [c] caches and temp, [t] thorough clean, [e] explain score & critical items, [q] quit (default: q): "
                             } else {
                                 "Action? [d] preview diff, [e] explain score & critical items, [q] quit (default: q): "
                             };
@@ -735,7 +757,7 @@ fn dispatch(
                                     let _ = write!(out, "\n{overview}\n");
                                     let _ = out.flush();
                                     let next_prompt = if can_mutate {
-                                        "Next action? [y] apply safe fixes, [d] preview diff, [c] clean residue, [q] quit (default: q): "
+                                        "Next action? [y] apply safe fixes, [d] preview diff, [c] caches and temp, [t] thorough clean, [q] quit (default: q): "
                                     } else {
                                         "Next action? [d] preview diff, [q] quit (default: q): "
                                     };
@@ -750,10 +772,8 @@ fn dispatch(
                                         trimmed = input.trim().to_lowercase();
                                     }
                                 }
-                                if trimmed == "y"
-                                    || trimmed == "yes"
-                                    || trimmed == "a"
-                                    || trimmed == "apply"
+                                if can_mutate
+                                    && matches!(trimmed.as_str(), "y" | "yes" | "a" | "apply")
                                 {
                                     return run(
                                         Cli {
@@ -780,7 +800,7 @@ fn dispatch(
                                         out,
                                         err,
                                     );
-                                } else if trimmed == "c" || trimmed == "clean" || trimmed == "purge"
+                                } else if can_mutate && let Some(command) = cleanup_choice(&trimmed)
                                 {
                                     return combine_check_followup_code(
                                         report.exit_code(),
@@ -790,19 +810,7 @@ fn dispatch(
                                                 color: cli.color,
                                                 no_input: cli.no_input,
                                                 strict_journal: cli.strict_journal,
-                                                command: Some(Command::Clean {
-                                                    quick: false,
-                                                    polite: false,
-                                                    preview: false,
-                                                    dry_run: false,
-                                                    yes: false,
-                                                    categories: Vec::new(),
-                                                    controls: Vec::new(),
-                                                    accept_risks: Vec::new(),
-                                                    trim: false,
-                                                    elevate: false,
-                                                    elevated_output: None,
-                                                }),
+                                                command: Some(command),
                                             },
                                             out,
                                             err,
@@ -889,7 +897,7 @@ fn dispatch(
                             }
                         } else if !report.complete {
                             let prompt_text = if can_mutate {
-                                "Action? [e] what couldn't be checked and why, [c] clean residue, [q] quit (default: q): "
+                                "Action? [e] what couldn't be checked and why, [c] caches and temp, [t] thorough clean, [q] quit (default: q): "
                             } else {
                                 "Action? [e] what couldn't be checked and why, [q] quit (default: q): "
                             };
@@ -902,7 +910,7 @@ fn dispatch(
                                 if trimmed == "e" || trimmed == "explain" {
                                     let _ = write!(out, "\n{}", narrate_concealed(&report, &ui));
                                     let _ = out.flush();
-                                } else if trimmed == "c" || trimmed == "clean" || trimmed == "purge"
+                                } else if can_mutate && let Some(command) = cleanup_choice(&trimmed)
                                 {
                                     return combine_check_followup_code(
                                         report.exit_code(),
@@ -912,19 +920,7 @@ fn dispatch(
                                                 color: cli.color,
                                                 no_input: cli.no_input,
                                                 strict_journal: cli.strict_journal,
-                                                command: Some(Command::Clean {
-                                                    quick: false,
-                                                    polite: false,
-                                                    preview: false,
-                                                    dry_run: false,
-                                                    yes: false,
-                                                    categories: Vec::new(),
-                                                    controls: Vec::new(),
-                                                    accept_risks: Vec::new(),
-                                                    trim: false,
-                                                    elevate: false,
-                                                    elevated_output: None,
-                                                }),
+                                                command: Some(command),
                                             },
                                             out,
                                             err,
@@ -933,15 +929,14 @@ fn dispatch(
                                 }
                             }
                         } else if can_mutate {
-                            let prompt_text =
-                                "Action? [c] clean residue & caches, [q] quit (default: q): ";
+                            let prompt_text = "Action? [c] caches and temp, [t] thorough clean, [q] quit (default: q): ";
                             let _ =
                                 write!(out, "{}", ui.paint(crate::ui::style::HEADING, prompt_text));
                             let _ = out.flush();
                             let mut input = String::new();
                             if std::io::stdin().read_line(&mut input).is_ok() {
                                 let trimmed = input.trim().to_lowercase();
-                                if trimmed == "c" || trimmed == "clean" || trimmed == "purge" {
+                                if can_mutate && let Some(command) = cleanup_choice(&trimmed) {
                                     return combine_check_followup_code(
                                         report.exit_code(),
                                         run(
@@ -950,19 +945,7 @@ fn dispatch(
                                                 color: cli.color,
                                                 no_input: cli.no_input,
                                                 strict_journal: cli.strict_journal,
-                                                command: Some(Command::Clean {
-                                                    quick: false,
-                                                    polite: false,
-                                                    preview: false,
-                                                    dry_run: false,
-                                                    yes: false,
-                                                    categories: Vec::new(),
-                                                    controls: Vec::new(),
-                                                    accept_risks: Vec::new(),
-                                                    trim: false,
-                                                    elevate: false,
-                                                    elevated_output: None,
-                                                }),
+                                                command: Some(command),
                                             },
                                             out,
                                             err,
@@ -2902,6 +2885,30 @@ fn dispatch(
                 "overview" | "score" | "posture" | "critical"
             ) {
                 let _ = write!(out, "{}", crate::explain::render_overview(&ui));
+                return 0;
+            }
+            if topic_or_id.eq_ignore_ascii_case("privacy") {
+                let platform = crate::model::host::Platform::current();
+                let steps = crate::explain::privacy_steps(platform);
+                match format {
+                    OutputFormat::Text => {
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            ui.paint(crate::ui::style::HEADING, "Privacy setup (manual guidance)")
+                        );
+                        for (index, step) in steps.iter().enumerate() {
+                            let _ =
+                                writeln!(out, "\n{}. {}", index + 1, ui.wrap(step, 3).trim_start());
+                        }
+                    }
+                    OutputFormat::Json => {
+                        let guide = serde_json::json!({
+                            "schema": 1, "platform": platform.as_str(), "steps": steps,
+                        });
+                        let _ = writeln!(out, "{guide:#}");
+                    }
+                }
                 return 0;
             }
             if matches!(
@@ -5159,6 +5166,17 @@ desired = "disabled"
         assert!(!stdout.contains("SecretUser"));
         assert!(!stdout.contains("HKCU"));
         assert!(!stdout.contains("--yes"));
+    }
+
+    #[test]
+    fn cleanup_choices_preserve_the_prompt_and_never_request_trim() {
+        for (key, expected) in [("c", true), ("quick", true), ("t", false), ("clean", false)] {
+            assert!(matches!(cleanup_choice(key), Some(Command::Clean {
+                quick, yes: false, elevate: false, trim: false, ..
+            }) if quick == expected));
+        }
+        assert!(cleanup_choice("q").is_none());
+        assert!(cleanup_choice("").is_none());
     }
 
     #[test]

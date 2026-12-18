@@ -15,8 +15,6 @@ fn disabled() -> SemanticState {
     SemanticState::new("disabled")
 }
 
-const APPLE_RESTRICTIONS_URL: &str =
-    "https://support.apple.com/guide/deployment/restrictions-for-mac-depba790e53/web";
 const MAC_ANALYTICS_URL: &str = "https://support.apple.com/guide/mac-help/mh27990/mac";
 const SIRI_PRIVACY_URL: &str = "https://support.apple.com/en-us/127070";
 const QUICKLOOK_DOCS_URL: &str = "https://developer.apple.com/documentation/quicklook";
@@ -29,14 +27,14 @@ fn probe_macos_analytics(_ctx: &Context) -> Resolution {
     // needs versioned fixtures and native validation before determining either.
     let mut resolution = Resolution::uncertain(Uncertainty::Unsupported, ManagementSource::Unknown);
     resolution.note = Some(
-        "Mac analytics sharing and its management source are unverified. Diagnostic history cannot establish the effective setting."
+        "Mac analytics sharing and its management source are unverified. Diagnostic history cannot establish the effective setting. In System Settings > Privacy & Security > Analytics & Improvements, turn off Share Mac Analytics and Share with app developers."
             .to_owned(),
     );
     resolution
 }
 
 fn probe_macos_unmanaged_guided(_ctx: &Context) -> Resolution {
-    Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::User)
+    Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::Unknown)
 }
 
 /// Return all macOS controls, sorted by identifier.
@@ -73,11 +71,13 @@ pub fn controls() -> Vec<Control> {
                 "The volume of ads is unchanged; ads are simply not targeted to your device history.",
             ),
             sources: &[Source {
-                url: APPLE_RESTRICTIONS_URL,
-                claim: "Documents personalized advertising restriction.",
-                reviewed: "2026-09-21",
+                url: "https://support.apple.com/en-us/105131",
+                claim: "Documents the Personalized Ads option in Apple Advertising.",
+                reviewed: "2026-12-17",
             }],
-            probe: probe_macos_unmanaged_guided,
+            probe: |ctx| {
+                probe_macos_unmanaged_guided(ctx).with_note("In System Settings > Privacy & Security > Apple Advertising, turn off Personalized Ads.")
+            },
             apply: None,
             rollback: None,
         },
@@ -102,7 +102,7 @@ pub fn controls() -> Vec<Control> {
                 requires_elevation: true,
             },
             title: "Mac analytics and diagnostics",
-            summary: "macOS automatically uploads diagnostic, performance, and usage data to Apple.",
+            summary: "When enabled, macOS sends diagnostic, performance and usage data to Apple.",
             rationale: "Diagnostic submission transmits daily usage telemetry, system events, and crash traces to Apple.",
             tradeoff: Some(
                 "Apple receives fewer automatic diagnostic reports for proactive fault triage.",
@@ -140,7 +140,7 @@ pub fn controls() -> Vec<Control> {
                 requires_elevation: true,
             },
             title: "Third-party developer analytics",
-            summary: "macOS shares application usage and crash metrics with third-party software developers.",
+            summary: "When enabled, macOS shares application usage and crash metrics with developers.",
             rationale: "Sharing developer analytics transmits crash dumps and usage statistics through App Store Connect.",
             tradeoff: Some("Application developers do not receive automated crash metrics."),
             mitigation: Some(
@@ -151,7 +151,9 @@ pub fn controls() -> Vec<Control> {
                 claim: "Documents developer analytics sharing.",
                 reviewed: "2026-09-21",
             }],
-            probe: probe_macos_unmanaged_guided,
+            probe: |ctx| {
+                probe_macos_unmanaged_guided(ctx).with_note("In System Settings > Privacy & Security > Analytics & Improvements, turn off Share with app developers.")
+            },
             apply: None,
             rollback: None,
         },
@@ -176,7 +178,7 @@ pub fn controls() -> Vec<Control> {
                 requires_elevation: false,
             },
             title: "Improve Siri and Dictation",
-            summary: "Apple retains and human-reviews audio samples of interactions with Siri.",
+            summary: "When enabled, Apple may use audio samples to improve Siri and Dictation.",
             rationale: "Siri improvement stores voice recordings and query transcripts for human grading.",
             tradeoff: Some("Voice samples are excluded from Apple's model improvement pipelines."),
             mitigation: Some(
@@ -187,7 +189,9 @@ pub fn controls() -> Vec<Control> {
                 claim: "Documents Siri and Dictation data sharing opt-out.",
                 reviewed: "2026-09-21",
             }],
-            probe: probe_macos_unmanaged_guided,
+            probe: |ctx| {
+                probe_macos_unmanaged_guided(ctx).with_note("In System Settings > Privacy & Security > Analytics & Improvements, turn off Improve Siri & Dictation.")
+            },
             apply: None,
             rollback: None,
         },

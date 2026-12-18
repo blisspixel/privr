@@ -40,6 +40,7 @@ Examples:
   privr clean --quick       Review caches and eligible user temp files
   privr clean               Include history and system cleanup where supported
   privr apply               Fix low-friction settings, verified and reversible
+  privr explain privacy     Steps to turn off optional sharing on this platform
   privr explain <id>        Evidence and sources for one setting
   privr check --format json Machine-readable report
 
@@ -138,7 +139,7 @@ pub enum Command {
         alias = "scan",
         about = "Check the current machine without changing it",
         long_about = "Audit effective privacy settings on the local machine.\n\n\
-                      Compares current machine state against a chosen baseline profile or workload\n\
+                      Compares current machine state against the chosen privacy profile or workload\n\
                       persona without making any modifications. Reports compliant settings, drifted\n\
                       controls, and dimensional posture scores.\n\n\
                       Exit codes:\n  \
@@ -148,10 +149,10 @@ pub enum Command {
                         3  Incomplete: one or more selected controls could not be established\n  \
                         5  Refused before observation (for example --strict-journal with unsafe storage)\n\n\
                       Examples:\n  \
-                        privr check                      Check baseline posture\n  \
+                        privr check                      Check the default strict profile\n  \
                         privr check --all                Show passing, drifted, and not-selected controls\n  \
                         privr check --workload developer Audit against developer persona rules\n  \
-                        privr check --section diagnostic Check only diagnostic telemetry controls\n  \
+                        privr check --section diagnostics  Check diagnostic data sharing\n  \
                         privr check --format json        Emit machine-readable JSON report"
     )]
     Check {
@@ -190,7 +191,7 @@ pub enum Command {
                         2  Error or invalid argument\n  \
                         5  Refused before observation (for example --strict-journal with unsafe storage)\n\n\
                       Examples:\n  \
-                        privr plan                       Preview baseline changes\n  \
+                        privr plan                       Preview strict profile changes\n  \
                         privr plan --workload creative   Plan changes for creative/media workload\n  \
                         privr plan --section security    Preview only network and perimeter changes\n  \
                         privr plan --format json         Output planned changes as JSON"
@@ -414,6 +415,7 @@ pub enum Command {
                         score      Detailed scoring mathematics and weighting model\n  \
                         posture    Posture dimensions and compliance standards\n  \
                         critical   High-risk controls and priority remediations\n  \
+                        privacy    Recommended settings for this platform, available offline\n  \
                         residue    List every cleanup target ID and explain cleanup modes\n  \
                         storage    Flash storage, hardware TRIM, and media sanitization limits\n  \
                         shell      Shell command history retention and session-only posture\n\n\
@@ -426,7 +428,7 @@ pub enum Command {
                         privr explain windows.residue.temp    Inspect a cleanup target's scope and tradeoffs"
     )]
     Explain {
-        /// Exact control ID, cleanup target ID, or topic (overview, score, posture, critical, residue, storage, shell). Defaults to overview.
+        /// Exact control ID, cleanup target ID, or topic (overview, score, posture, critical, privacy, residue, storage, shell). Defaults to overview.
         #[arg(value_name = "CONTROL_ID_OR_TOPIC")]
         id: Option<String>,
     },

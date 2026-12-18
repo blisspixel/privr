@@ -485,6 +485,43 @@ fn explain_residue_topic_shows_forensics_and_hygiene() {
 }
 
 #[test]
+fn privacy_guide_is_local_read_only_and_consistent_in_json() {
+    let storage = DoctorStorage::new();
+    let guide = storage
+        .command()
+        .args(["explain", "privacy", "--format", "json"])
+        .assert()
+        .success();
+    let json: serde_json::Value = serde_json::from_slice(&guide.get_output().stdout).unwrap();
+    assert_eq!(
+        json["platform"],
+        privr::model::host::Platform::current().as_str()
+    );
+    let text = storage
+        .command()
+        .args(["explain", "privacy"])
+        .assert()
+        .success();
+    let flat = std::str::from_utf8(&text.get_output().stdout)
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for step in json["steps"].as_array().unwrap() {
+        assert!(flat.contains(step.as_str().unwrap()));
+    }
+    assert!(flat.contains("privr clean --quick --preview"));
+    assert!(flat.contains(if cfg!(windows) {
+        "Diagnostics & feedback"
+    } else if cfg!(target_os = "macos") {
+        "Share Mac Analytics"
+    } else {
+        "Ubuntu Insights"
+    }));
+    assert_eq!(std::fs::read_dir(&storage.0).unwrap().count(), 0);
+}
+
+#[test]
 fn residue_index_lists_all_compiled_targets_even_on_an_empty_machine() {
     let storage = DoctorStorage::new();
     let mut command = storage.command();

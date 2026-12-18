@@ -252,8 +252,8 @@ fn diagnostics_level() -> Control {
                 "windows",
                 vec![Predicate::Platform(Platform::Windows)],
             )]),
-            // The lowest level ordinary editions actually honor. Asking for
-            // less would mean reporting drift no operator could ever clear.
+            // This is the maximum acceptable level. An honored Security
+            // setting must never prompt an increase in diagnostic sharing.
             desired: SemanticState::new("required"),
             reversibility: Reversibility::Exact,
             maturity: Maturity::Automated,
@@ -266,7 +266,7 @@ fn diagnostics_level() -> Control {
 
         title: "Diagnostic data level",
         summary: "Windows sends diagnostic data about how the machine and its apps behave. The optional level adds browsing and typing activity, inventory, and memory captured when something crashes.",
-        rationale: "Microsoft's own field lists for the optional level include text typed in the address bar and search box, available network names, the device serial number, files identified as a possible cause of a crash, and memory dumps that can contain everything in use at the time. The required level is the floor on ordinary editions.",
+        rationale: "Microsoft's own field lists for the optional level include text typed in the address bar and search box, available network names, the device serial number, files identified as a possible cause of a crash, and memory dumps that can contain everything in use at the time. Required is the floor on ordinary editions. Where Windows honors Security (diagnostic data off), keep that stricter choice.",
         tradeoff: Some(
             "Microsoft receives less information about faults you encounter, which can mean a problem specific to your setup takes longer to be noticed.",
         ),
@@ -278,6 +278,11 @@ fn diagnostics_level() -> Control {
                 url: "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-system",
                 claim: "States that value 0 applies only to Enterprise, Education, and Server, and is equivalent to 1 on other editions.",
                 reviewed: "2026-09-07",
+            },
+            Source {
+                url: "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization",
+                claim: "Security means diagnostic data off on Enterprise, Education and Server, below Required.",
+                reviewed: "2026-12-17",
             },
             Source {
                 url: "https://learn.microsoft.com/windows/privacy/windows-diagnostic-data",
@@ -3001,6 +3006,27 @@ mod tests {
 
         let resolution = probe_diagnostics_level(&recorded(&host, &registry));
         assert_eq!(resolution.state, Some(SemanticState::new("security")));
+        let result = evaluate(
+            &diagnostics_level().spec,
+            Mode::Enforce,
+            &resolution,
+            &host,
+            Exception::None,
+        );
+        assert_eq!(result.observed.as_deref(), Some("security"));
+        assert_eq!(result.outcome, Outcome::Pass);
+        let recommendations = crate::engine::recommend::generate_recommendations(
+            &[diagnostics_level()],
+            &recorded(&host, &registry),
+            &host,
+            crate::model::posture::WorkloadPersona::General,
+            None,
+            None,
+        );
+        assert!(
+            recommendations.is_empty(),
+            "never suggest increasing diagnostic data"
+        );
         assert_eq!(resolution.ineffective, None);
         assert!(resolution.note.is_none());
     }

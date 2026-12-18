@@ -62,6 +62,7 @@ fn free_bytes(drive_root: &Path) -> Option<u64> {
     let output = crate::platform::self_update::system_tool("WindowsPowerShell/v1.0/powershell")
         .and_then(|tool| {
             std::process::Command::new(tool)
+                .env("PSModuleAnalysisCachePath", "nul")
                 .args(["-NoProfile", "-NonInteractive", "-Command", &script])
                 .output()
         })

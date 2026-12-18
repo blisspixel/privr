@@ -1407,6 +1407,7 @@ pub fn check_volume_trim_support(drive_letter: char) -> TrimStatus {
     let output = crate::platform::self_update::system_tool("WindowsPowerShell/v1.0/powershell")
         .and_then(|tool| {
             std::process::Command::new(tool)
+                .env("PSModuleAnalysisCachePath", "nul")
                 .args(["-NoProfile", "-Command", &script])
                 .output()
         });

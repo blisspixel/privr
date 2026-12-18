@@ -281,6 +281,18 @@ pub struct ControlSpec {
     pub requires_elevation: bool,
 }
 
+impl ControlSpec {
+    fn accepts(&self, state: &SemanticState) -> bool {
+        // Required is a ceiling on diagnostic sharing. Only the effective
+        // probe can establish Security, after edition and precedence checks.
+        *state == self.desired
+            || matches!(
+                (self.id.as_str(), self.desired.0.as_str(), state.0.as_str()),
+                ("windows.diagnostics.level", "required", "security")
+            )
+    }
+}
+
 /// The remediation a write guard imposes on this host, if any.
 ///
 /// A policy store on a managed host belongs to the managing authority, so
@@ -535,7 +547,7 @@ pub fn evaluate(
         (spec.remediation, spec.remediation_reason)
     };
 
-    let outcome = if *state == spec.desired {
+    let outcome = if spec.accepts(state) {
         Outcome::Pass
     } else {
         Outcome::Drift
@@ -626,6 +638,25 @@ mod tests {
             assert!(result.observed.is_none() && !result.confident && result.is_coherent());
             assert_eq!(result.observation_reason, Some(reason));
         }
+    }
+
+    #[test]
+    fn only_the_diagnostic_ceiling_accepts_a_stricter_established_level() {
+        let mut check = spec();
+        check.desired = SemanticState::new("required");
+        let security = SemanticState::new("security");
+        assert!(!check.accepts(&security));
+        check.id = "windows.diagnostics.level".to_owned();
+        assert!(check.accepts(&security));
+        for unacceptable in ["optional", "enhanced", "unexpected"] {
+            assert!(!check.accepts(&SemanticState::new(unacceptable)));
+        }
+        let resolution = Resolution::determined(security, ManagementSource::LocalPolicy);
+        check.verified_through = Some(OsVersion::new(vec![1], "1"));
+        let result = evaluate(&check, Mode::Enforce, &resolution, &host(), Exception::None);
+        assert_eq!(result.outcome, Outcome::Unknown);
+        check.desired = SemanticState::new("security");
+        assert!(!check.accepts(&SemanticState::new("required")));
     }
 
     #[test]

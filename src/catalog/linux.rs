@@ -85,7 +85,7 @@ fn popcon_not_established() -> Resolution {
 fn probe_ubuntu_insights(ctx: &Context) -> Resolution {
     file_presence_is_not_consent(
         ctx.linux.exists(Target::UbuntuInsights),
-        "The opt-in file is not the Ubuntu Insights consent state. Its absence is not an opt-out.",
+        "The opt-in file is not the Ubuntu Insights consent state. Its absence is not an opt-out. On Ubuntu Desktop 26.04, review each Ubuntu Insights source in Settings and decline optional reports.",
     )
 }
 
@@ -195,7 +195,7 @@ fn probe_kde_feedback(ctx: &Context) -> Resolution {
             let mut resolution =
                 Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::Unknown);
             resolution.note = Some(
-                "This file is not PlasmaUserFeedback, and it is not the administrator force-off. Neither setting was read, so this does not establish that telemetry is off."
+                "This file is not PlasmaUserFeedback, and it is not the administrator force-off. Neither setting was read, so this does not establish that telemetry is off. Search System Settings for User Feedback and select no feedback. Check individual apps too."
                     .to_owned(),
             );
             resolution
@@ -585,12 +585,21 @@ pub fn controls() -> Vec<Control> {
                 "File pickers and GNOME Files do not display recently opened documents.",
             ),
             mitigation: Some("Add frequently accessed directories to Nautilus bookmarks."),
-            sources: &[Source {
-                url: GNOME_PRIVACY_SCHEMA,
-                claim: "Documents recent files retention schema.",
-                reviewed: "2026-09-21",
-            }],
-            probe: probe_gnome_desktop_setting,
+            sources: &[
+                Source {
+                    url: GNOME_PRIVACY_SCHEMA,
+                    claim: "Documents recent files retention schema.",
+                    reviewed: "2026-09-21",
+                },
+                Source {
+                    url: "https://help.gnome.org/gnome-help/privacy-history-recent-off.html",
+                    claim: "File History controls future tracking. Clear History is a separate action.",
+                    reviewed: "2026-12-17",
+                },
+            ],
+            probe: |ctx| {
+                probe_gnome_desktop_setting(ctx).with_note("Open Settings > Privacy & Security > File History & Trash. Turn File History off to stop future tracking. Check existing records separately.")
+            },
             apply: None,
             rollback: None,
         },
@@ -658,8 +667,8 @@ pub fn controls() -> Vec<Control> {
             },
 
             title: "KDE Plasma user feedback",
-            summary: "KDE applications collect software usage and system telemetry.",
-            rationale: "KDE UserFeedback periodically uploads telemetry from desktop applications.",
+            summary: "KDE applications can send optional usage feedback.",
+            rationale: "Feedback can describe desktop and application use. Check individual apps as well as Plasma.",
             tradeoff: Some("KDE developers receive less telemetry on desktop component usage."),
             mitigation: Some(
                 "KDE Plasma desktop and applications function identically without feedback.",
@@ -823,8 +832,8 @@ pub fn controls() -> Vec<Control> {
                 requires_elevation: true,
             },
             title: "Ubuntu Insights telemetry",
-            summary: "Ubuntu Insights collects telemetry on packages, services, and hardware configuration.",
-            rationale: "Structured configuration metrics are gathered and uploaded periodically to Canonical.",
+            summary: "Ubuntu Insights can collect package, service and hardware metrics when you opt in.",
+            rationale: "Consent has multiple sources. Canonical documents a minimal opt-out report even when consent is false.",
             tradeoff: Some(
                 "Canonical receives fewer fleet metrics on package and service utilization.",
             ),

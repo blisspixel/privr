@@ -188,27 +188,64 @@ fn write_model() -> Fact<WriteModel> {
     }
 }
 
-fn session() -> SessionFacts {
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
-        .ok()
-        .map(|d| d.to_lowercase())
-        .map_or(Fact::Unknown, Fact::Known);
+// XDG_CURRENT_DESKTOP is a colon-separated list, often "ubuntu:GNOME".
+// Keep only recognized names. Never echo arbitrary environment text into reports.
+fn desktop_from(names: &str) -> Fact<String> {
+    let mut recognized = None;
+    for name in names.split(':') {
+        let token = match name.to_ascii_lowercase().as_str() {
+            "gnome" => "gnome",
+            "kde" => "kde",
+            "xfce" => "xfce",
+            "lxqt" => "lxqt",
+            "mate" => "mate",
+            "x-cinnamon" => "x-cinnamon",
+            _ => continue,
+        };
+        if recognized.is_some_and(|previous| previous != token) {
+            return Fact::Unknown;
+        }
+        recognized = Some(token);
+    }
+    recognized.map_or(Fact::Unknown, |name| Fact::Known(name.to_owned()))
+}
 
-    let session_type = std::env::var("XDG_SESSION_TYPE")
-        .ok()
-        .map(|s| s.to_lowercase())
-        .map_or(Fact::Unknown, Fact::Known);
-
-    let has_display = std::env::var("WAYLAND_DISPLAY").is_ok()
-        || std::env::var("DISPLAY").is_ok()
-        || desktop.known().is_some();
-
+fn session_from(get: impl Fn(&str) -> Option<String>) -> SessionFacts {
+    let desktop = desktop_from(&get("XDG_CURRENT_DESKTOP").unwrap_or_default());
+    let session_type = match get("XDG_SESSION_TYPE")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        kind @ ("wayland" | "x11" | "tty" | "mir") => Fact::Known(kind.to_owned()),
+        _ => Fact::Unknown,
+    };
+    let present = |key| get(key).is_some_and(|value| !value.trim().is_empty());
+    let display = present("WAYLAND_DISPLAY") || present("DISPLAY");
+    let graphical = matches!(
+        session_type.known().map(String::as_str),
+        Some("wayland" | "x11")
+    );
+    // A desktop label alone can survive SSH, sudo, or a terminated session.
+    // Do not infer desktop access from it or from display forwarding.
+    let live_session =
+        if present("SSH_CONNECTION") || present("SSH_TTY") || present("SUDO_USER") || !display {
+            Fact::Known(false)
+        } else if graphical && present("DBUS_SESSION_BUS_ADDRESS") {
+            Fact::Known(true)
+        } else {
+            Fact::Unknown
+        };
     SessionFacts {
-        live_session: Fact::Known(has_display),
+        live_session,
         desktop,
         session_type,
-        can_act_as_user: Fact::Known(true),
+        can_act_as_user: Fact::Unknown,
     }
+}
+
+fn session() -> SessionFacts {
+    session_from(|name| std::env::var(name).ok())
 }
 
 /// Reduce procfs's real/effective/saved/filesystem UID record immediately.
@@ -265,6 +302,41 @@ pub fn discover() -> HostFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_tokens_and_graphical_session_evidence_are_distinct() {
+        assert_eq!(
+            desktop_from("ubuntu:GNOME"),
+            Fact::Known("gnome".to_owned())
+        );
+        assert_eq!(desktop_from("KDE:kde"), Fact::Known("kde".to_owned()));
+        for label in ["", "notgnome", "GNOME:KDE", "private-canary"] {
+            assert_eq!(desktop_from(label), Fact::Unknown);
+        }
+        let session = |display: &str, bus: &str, extra: &str| {
+            session_from(|key| match key {
+                "XDG_CURRENT_DESKTOP" => Some("ubuntu:GNOME".to_owned()),
+                "XDG_SESSION_TYPE" => Some("wayland".to_owned()),
+                "WAYLAND_DISPLAY" => Some(display.to_owned()),
+                "DBUS_SESSION_BUS_ADDRESS" => Some(bus.to_owned()),
+                key if key == extra => Some("synthetic".to_owned()),
+                _ => None,
+            })
+        };
+        assert_eq!(session("", "bus", "").live_session, Fact::Known(false));
+        assert_eq!(session("display", "", "").live_session, Fact::Unknown);
+        for extra in ["SSH_CONNECTION", "SSH_TTY", "SUDO_USER"] {
+            assert_eq!(
+                session("display", "bus", extra).live_session,
+                Fact::Known(false)
+            );
+        }
+        assert_eq!(
+            session("display", "bus", "").live_session,
+            Fact::Known(true)
+        );
+        assert_eq!(session("display", "bus", "").can_act_as_user, Fact::Unknown);
+    }
 
     #[test]
     fn parse_os_release_extracts_fields() {

@@ -53,19 +53,27 @@ Copy-Item -LiteralPath "$target/release/privr.exe" -Destination bin/Release/net1
 Pop-Location
 ```
 
-The window refuses elevated launches. Two owned child processes run
-`tidy --preview --format json --no-input` with `--settings-only` and
-`--files-only` respectively. Stop, Escape and window close cancel the
-read-only children. Partial or incompatible responses never enable review.
-**Review in terminal** launches a fresh `privr tidy` in a terminal and closes
-the window. No approval flag, selected path or command supplied by a user
+The window refuses elevated launches. Three owned child processes run
+`tidy --preview --format json --no-input`. Privacy uses `--settings-only`.
+Two `--files-only` calls separate caches (`--exclude temp`) from temporary
+files (`--exclude caches`). Stop, Escape and window close cancel outstanding
+read-only children. Missing privacy or cache results block review. Missing
+or late Temp results never expand the action.
+
+**Review in terminal** launches `privr tidy --exclude temp` as soon as
+privacy and caches finish. To include temporary files, select the checkbox
+once their estimate is ready. Only then does the button launch `privr tidy`.
+The window closes as the terminal opens. No approval flag, selected path or command supplied by a user
 is forwarded. The terminal owns all changes and undo. This adds a second
 scan. Moving consent into the window requires a tested plan binding first.
 
 `--self-test` loads the window without displaying it, checks malformed and
 incompatible responses, tests pre-cancellation, and compares a disposable
-three-byte Cargo cache with the CLI output. The local x64 Release experiment
-used 189,440 bytes for the app host and assembly together, excluding symbols,
+three-byte Cargo cache and a two-byte aged Temp file with the CLI output.
+A delayed completion test verifies early readiness, explicit selection,
+reset after refresh and refusal on missing results. The first local x64
+Release experiment used 189,440 bytes for the app host and assembly together,
+excluding symbols,
 configuration, the separate CLI and the shared runtime. This is a build
 measurement only. Startup, shutdown, idle load, signing, assistive technology
 and a clean standard-user installation remain qualification work.

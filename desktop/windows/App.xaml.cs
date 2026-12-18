@@ -21,6 +21,7 @@ public partial class App : Application
             {
                 var window = new ReviewWindow();
                 await Engine.Test();
+                await window.TestReadiness();
                 window.Close();
                 Shutdown(0);
             }
@@ -40,16 +41,27 @@ public partial class App : Application
 
 // Only preview JSON crosses this boundary. All mutation, validation, progress,
 // consent and undo stay in the foreground Rust terminal process.
+internal enum Section { Privacy, Caches, Temp }
+
 internal static class Engine
 {
     private static readonly string Exe = Path.Combine(AppContext.BaseDirectory, "privr.exe");
 
-    internal static ProcessStartInfo Terminal() => new(Exe)
+    internal static ProcessStartInfo Terminal(bool includeTemp)
     {
-        UseShellExecute = true,
-        WorkingDirectory = AppContext.BaseDirectory,
-        ArgumentList = { "tidy" }
-    };
+        var start = new ProcessStartInfo(Exe)
+        {
+            UseShellExecute = true,
+            WorkingDirectory = AppContext.BaseDirectory,
+            ArgumentList = { "tidy" }
+        };
+        if (!includeTemp)
+        {
+            start.ArgumentList.Add("--exclude");
+            start.ArgumentList.Add("temp");
+        }
+        return start;
+    }
 
     internal static JsonElement Parse(string json, bool files)
     {
@@ -65,8 +77,9 @@ internal static class Engine
         return review.Clone();
     }
 
-    internal static async Task<JsonElement> Read(bool files, CancellationToken token, string? fixture = null)
+    internal static async Task<JsonElement> Read(Section section, CancellationToken token, string? fixture = null)
     {
+        bool files = section != Section.Privacy;
         var start = new ProcessStartInfo(Exe)
         {
             WorkingDirectory = AppContext.BaseDirectory,
@@ -76,6 +89,11 @@ internal static class Engine
             CreateNoWindow = true,
             ArgumentList = { "tidy", "--preview", files ? "--files-only" : "--settings-only", "--format", "json", "--no-input" }
         };
+        if (files)
+        {
+            start.ArgumentList.Add("--exclude");
+            start.ArgumentList.Add(section == Section.Temp ? "caches" : "temp");
+        }
         if (fixture != null)
         {
             foreach (var name in new[] { "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOME", "CARGO_HOME" })
@@ -100,7 +118,8 @@ internal static class Engine
 
     internal static async Task Test()
     {
-        if (!Terminal().ArgumentList.SequenceEqual(new[] { "tidy" })) throw new InvalidDataException();
+        if (!Terminal(false).ArgumentList.SequenceEqual(new[] { "tidy", "--exclude", "temp" }) ||
+            !Terminal(true).ArgumentList.SequenceEqual(new[] { "tidy" })) throw new InvalidDataException();
         foreach (var invalid in new[] { """{"schema":2,"preview":true}""", """{"schema":1,"preview":false}""" })
         {
             try { Parse(invalid, true); throw new InvalidOperationException(); }
@@ -114,11 +133,18 @@ internal static class Engine
         {
             var path = Path.Combine(root.CreateSubdirectory(@".cargo\registry\cache").FullName, "sample.crate");
             File.WriteAllBytes(path, [1, 2, 3]);
+            var old = Path.Combine(root.CreateSubdirectory("Temp").FullName, "old.tmp");
+            File.WriteAllBytes(old, [1, 2]);
+            File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-10));
             using var stopped = new CancellationTokenSource();
             stopped.Cancel();
-            try { await Read(true, stopped.Token, root.FullName); throw new InvalidOperationException(); }
+            try { await Read(Section.Caches, stopped.Token, root.FullName); throw new InvalidOperationException(); }
             catch (OperationCanceledException) { }
-            var data = await Read(true, CancellationToken.None, root.FullName);
+            var temp = Read(Section.Temp, CancellationToken.None, root.FullName);
+            var data = await Read(Section.Caches, CancellationToken.None, root.FullName);
+            var temporary = (await temp).GetProperty("files").EnumerateArray().Single();
+            if (temporary.GetProperty("id").GetString() != "windows.residue.temp" ||
+                temporary.GetProperty("bytes").GetInt64() != 2 || !File.Exists(old)) throw new InvalidDataException();
             var item = data.GetProperty("files").EnumerateArray().Single();
             if (item.GetProperty("id").GetString() != "dev.residue.cargo-cache" ||
                 item.GetProperty("bytes").GetInt64() != 3 || item.GetProperty("skipped").GetBoolean() ||
@@ -151,15 +177,17 @@ public partial class ReviewWindow : Window
         UIElementAutomationPeer.FromElement(field)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
-    private async Task<bool> LoadSection(bool files, CancellationToken token)
+    private async Task<bool> LoadSection(Section section, CancellationToken token)
     {
-        var status = files ? FileStatus : PrivacyStatus;
-        var list = files ? Files : Fixes;
+        bool files = section != Section.Privacy;
+        var status = section == Section.Temp ? TempStatus : files ? FileStatus : PrivacyStatus;
+        var list = section == Section.Temp ? TempFiles : files ? Files : Fixes;
         list.Items.Clear();
-        Update(status, files ? "Measuring caches and old temporary files..." : "Checking settings...");
+        Update(status, section == Section.Temp ? "Checking older temporary files separately..." :
+            files ? "Measuring caches..." : "Checking settings...");
         try
         {
-            var data = await Engine.Read(files, token);
+            var data = await Engine.Read(section, token);
             token.ThrowIfCancellationRequested();
             var items = data.GetProperty(files ? "files" : "fixes").EnumerateArray().ToArray();
             if (files)
@@ -205,15 +233,46 @@ public partial class ReviewWindow : Window
         _ => $"{n} B"
     };
 
-    private async Task Scan()
+    internal async Task TestReadiness()
+    {
+        var slow = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scan = Scan((section, _) => section == Section.Temp ? slow.Task : Task.FromResult(true));
+        if (!Review.IsEnabled || IncludeTemp.IsEnabled || TempSelected || scan.IsCompleted)
+            throw new InvalidOperationException();
+        slow.SetResult(true);
+        await scan;
+        if (!IncludeTemp.IsEnabled || TempSelected || !Command.Text.EndsWith("--exclude temp", StringComparison.Ordinal))
+            throw new InvalidOperationException();
+        IncludeTemp.IsChecked = true;
+        if (!TempSelected || Command.Text != "privr tidy --preview") throw new InvalidOperationException();
+        await Scan((section, _) => Task.FromResult(section != Section.Temp));
+        if (!Review.IsEnabled || IncludeTemp.IsEnabled || TempSelected || !Command.Text.EndsWith("--exclude temp", StringComparison.Ordinal))
+            throw new InvalidOperationException();
+        foreach (var failure in new[] { Section.Privacy, Section.Caches })
+        {
+            await Scan((section, _) => Task.FromResult(section != failure));
+            if (Review.IsEnabled || IncludeTemp.IsEnabled) throw new InvalidOperationException();
+        }
+    }
+
+    private Task Scan() => Scan(LoadSection);
+
+    private async Task Scan(Func<Section, CancellationToken, Task<bool>> load)
     {
         if (active != null) return;
         using var request = new CancellationTokenSource();
         active = request;
         Refresh.Content = "_Stop scan";
         Review.IsEnabled = false;
-        var results = await Task.WhenAll(LoadSection(false, request.Token), LoadSection(true, request.Token));
+        IncludeTemp.IsChecked = false;
+        IncludeTemp.IsEnabled = false;
+        var privacy = load(Section.Privacy, request.Token);
+        var files = load(Section.Caches, request.Token);
+        var temp = load(Section.Temp, request.Token);
+        var results = await Task.WhenAll(privacy, files);
         Review.IsEnabled = !request.IsCancellationRequested && results.All(ok => ok);
+        // Never broaden an enabled action when a slower scan finishes.
+        IncludeTemp.IsEnabled = await temp && !request.IsCancellationRequested && Review.IsEnabled;
         Refresh.Content = "_Check again";
         active = null;
     }
@@ -232,16 +291,23 @@ public partial class ReviewWindow : Window
         e.Handled = true;
     }
 
+    private bool TempSelected => IncludeTemp.IsEnabled && IncludeTemp.IsChecked == true;
+
+    private void SelectionChanged(object sender, RoutedEventArgs e)
+    {
+        Command.Text = TempSelected ? "privr tidy --preview" : "privr tidy --preview --exclude temp";
+    }
+
     private void OpenTerminal(object sender, RoutedEventArgs e)
     {
         try
         {
-            using var terminal = Process.Start(Engine.Terminal()) ?? throw new InvalidOperationException();
+            using var terminal = Process.Start(Engine.Terminal(TempSelected)) ?? throw new InvalidOperationException();
             Close();
         }
         catch (Exception)
         {
-            MessageBox.Show(this, "Could not start privr. Run privr tidy in a terminal.", "privr");
+            MessageBox.Show(this, "Could not start privr. Run the preview command in a terminal.", "privr");
         }
     }
 

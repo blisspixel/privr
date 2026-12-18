@@ -47,6 +47,8 @@ privr undo                    Reverse the last settings change if it still match
 
 Run `privr tidy --preview` for a read-only estimate, largest first. Add
 `--exclude dev` to keep package caches or `--files-only` to skip settings.
+For a faster review on a machine with a large Temp folder, run
+`privr tidy --exclude temp`.
 In a terminal, `privr tidy` asks once. Successful runs leave no history.
 Only settings can be undone, for five minutes in that window or until exit.
 Interrupted or failed changes can leave recovery records. Regular `apply`

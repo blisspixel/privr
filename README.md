@@ -81,7 +81,8 @@ for selectors, JSON reports and noninteractive use. The optional
 ## Status
 
 Windows is the most complete. privr checks clipboard history and sync without
-reading copied items. With sync off, there is no upload mode to review.
+reading copied items. When sync is off, both `check` and `explain` show
+that automatic upload is inactive.
 Explorer visibility is a guided review. Linux and macOS checks and cleanup are
 experimental. See [current coverage and limits](ROADMAP.md#current-state)
 and [release history](CHANGELOG.md).

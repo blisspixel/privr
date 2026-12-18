@@ -10,7 +10,9 @@ use std::cmp::Reverse;
 use crate::catalog::{self, Control, residue};
 use crate::engine::evaluate::{Mode, Resolution, Uncertainty, evaluate};
 use crate::model::host::{HostFacts, ManagementSource};
-use crate::model::outcome::{ControlResult, Exception, Remediation, Support};
+use crate::model::outcome::{
+    ControlResult, Exception, ObservationBasis, Outcome, Remediation, Support,
+};
 use crate::model::posture::PostureDimension;
 use crate::model::residue::ResidueSpec;
 use crate::ui::{Ui, style};
@@ -148,12 +150,20 @@ fn remediation_label(result: &ControlResult) -> String {
 
 /// Render the full explanation for a control.
 pub fn render(control: &Control, host: &HostFacts, ui: &Ui) -> String {
-    let resolution = control.observe(&catalog::Context::live(host));
+    render_with_context(control, &catalog::Context::live(host), ui)
+}
+
+pub(crate) fn render_with_context(
+    control: &Control,
+    context: &catalog::Context,
+    ui: &Ui,
+) -> String {
+    let resolution = control.observe(context);
     let result = evaluate(
         &control.spec,
         Mode::Enforce,
         &resolution,
-        host,
+        context.host,
         Exception::None,
     );
 
@@ -179,23 +189,27 @@ pub fn render(control: &Control, host: &HostFacts, ui: &Ui) -> String {
         style::outcome_label(result.outcome).trim(),
     );
     out.push_str(&format!("{} {label}\n", field("Finding")));
-    out.push_str(&format!(
-        "{} {}\n",
-        field("Current"),
-        current_state(&resolution)
-    ));
-    out.push_str(&format!(
-        "{} {}\n",
-        field("Desired"),
-        control.spec.desired.0
-    ));
-    out.push_str(&format!(
-        "{} {}\n",
-        field("Set by"),
-        source_label(result.management_source)
-    ));
+    // A skipped observation has no value or owner. Retain the evidence
+    // when a setting was actually read but the platform ignores it.
+    if result.observation_basis != ObservationBasis::NotApplicable {
+        out.push_str(&format!(
+            "{} {}\n",
+            field("Current"),
+            current_state(&resolution)
+        ));
+        out.push_str(&format!(
+            "{} {}\n",
+            field("Desired"),
+            control.spec.desired.0
+        ));
+        out.push_str(&format!(
+            "{} {}\n",
+            field("Set by"),
+            source_label(result.management_source)
+        ));
+    }
 
-    if result.support != Support::Verified {
+    if result.support == Support::Unverified {
         let caveat = ui.wrap_after(
             "not verified on this platform version, so it cannot report a pass",
             field_width,
@@ -203,11 +217,15 @@ pub fn render(control: &Control, host: &HostFacts, ui: &Ui) -> String {
         out.push_str(&ui.paint_lines(style::CAVEAT, &caveat));
         out.push('\n');
     }
-    out.push_str(&format!(
-        "{} {}\n",
-        field("Change"),
-        remediation_label(&result)
-    ));
+    if result.outcome != Outcome::NotApplicable {
+        out.push_str(&format!(
+            "{} {}\n",
+            field("Change"),
+            remediation_label(&result)
+        ));
+    } else if result.note.is_none() {
+        out.push_str("This check does not apply on this host.\n");
+    }
 
     // After the field block rather than inside it, so the fields stay a
     // scannable unit. Printed even on a pass, because the case this exists for
@@ -223,7 +241,9 @@ pub fn render(control: &Control, host: &HostFacts, ui: &Ui) -> String {
     out.push_str(&ui.wrap(control.rationale, 0));
     out.push_str("\n\n");
 
-    if let Some(tradeoff) = control.tradeoff {
+    if result.outcome != Outcome::NotApplicable
+        && let Some(tradeoff) = control.tradeoff
+    {
         out.push_str(&format!("{}\n", ui.paint(style::HEADING, "What it costs")));
         out.push_str(&ui.wrap(tradeoff, 0));
         out.push('\n');

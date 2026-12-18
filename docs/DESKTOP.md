@@ -15,7 +15,15 @@ in place while the middle pane scrolls. The action bar stays visible as
 details expand. Temporary files start unchecked. A delayed estimate never
 selects them. After a simulated run, the next review retains skipped and
 unstarted files. Each settings change has its own five-minute deadline.
-Use **Reset samples** to restart the demonstration.
+A chipped shield marks work to review. The repaired shield marks completion
+of the selected sample items only. Undo, skipped files and interrupted runs
+do not show success. Try **Settings > Simulate a file in use** for a partial
+result. Use **Reset samples** to restart the demonstration.
+
+Settings also offers System, Light and Dark appearance and five accent
+choices. System uses the browser's paired accent and text colors when
+available, with a blue fallback. The preview neither reads color values into
+script nor stores preferences on disk.
 
 Run `node --test tests/desktop-preview.test.mjs` for the sample state tests.
 Node is only used for these development checks.

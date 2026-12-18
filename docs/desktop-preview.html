@@ -7,11 +7,25 @@
 <style>
 :root{color-scheme:light;--bg:#e9ebee;--surface:#fff;--side:#f8f9fa;--ink:#141618;--soft:#555c64;--line:#e3e5e8;--selected:#e7e9ec;--shadow:#171e2914;--focus:#225cb0}
 :root[data-mode=dark]{color-scheme:dark;--bg:#101113;--surface:#202124;--side:#1b1c1f;--ink:#f3f4f5;--soft:#b6bbc3;--line:#38393f;--selected:#323338;--shadow:#0003;--focus:#9cc8ff}
+/* Use a paired text color for system accents. Never read a platform color into script. */
+:root{--accent:#245bc3;--on-accent:white}
+:root[data-mode=dark]{--accent:#a7c7ff;--on-accent:#101113}
+[data-accent=mono]{--accent:var(--ink);--on-accent:var(--surface)}
+[data-accent=teal]{--accent:#006c60;--on-accent:white}
+[data-accent=plum]{--accent:#7441af;--on-accent:white}
+[data-accent=blue]{--accent:#245bc3;--on-accent:white}
+[data-mode=dark] [data-accent=teal],:root[data-mode=dark][data-accent=teal]{--accent:#72e0cb;--on-accent:#101113}
+[data-mode=dark] [data-accent=plum],:root[data-mode=dark][data-accent=plum]{--accent:#d6b3ff;--on-accent:#101113}
+[data-mode=dark] [data-accent=blue]{--accent:#a7c7ff;--on-accent:#101113}
+:root[data-mode=dark][data-accent=mono]{--accent:var(--ink);--on-accent:var(--surface)}
+@supports (color:AccentColor) and (color:AccentColorText){
+ [data-accent=system],:root[data-mode=dark][data-accent=system]{--accent:AccentColor;--on-accent:AccentColorText}
+}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI Variable", "Segoe UI",system-ui,sans-serif;min-height:100vh;display:grid;place-items:center;padding:24px}
 .wrap{width:min(960px,100%);min-width:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:clamp(480px,calc(100dvh - 48px),800px)}button,select{font:inherit;color:inherit;cursor:pointer;background:none;border:0;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;gap:10px;font-weight:550;padding:11px 18px;text-align:inherit}
 button:hover,select:hover,.row:hover{background:var(--selected)}button:disabled{opacity:.48;cursor:default}
 :focus-visible{outline:3px solid var(--focus);outline-offset:3px}h1:focus{outline:0}
-.primary{background:var(--ink);color:var(--surface);padding:13px 23px}.primary:hover{background:var(--ink);opacity:.85}
+.primary{background:var(--accent);color:var(--on-accent);padding:13px 23px}.primary:hover{background:var(--accent);box-shadow:0 2px 7px var(--shadow);text-decoration:underline;text-underline-offset:3px}
 .icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.65;flex:none}
 .meta,.bottom,.actions,.line,.row,.title{display:flex;align-items:center;gap:12px}
 .meta,.bottom{font-size:13px;color:var(--soft);justify-content:space-between;flex-wrap:wrap}
@@ -19,6 +33,16 @@ button:hover,select:hover,.row:hover{background:var(--selected)}button:disabled{
 .window{display:grid;grid-template-columns:203px minmax(0,1fr);background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden;box-shadow:0 20px 58px var(--shadow),0 2px 8px var(--shadow);min-height:0;grid-template-rows:minmax(0,1fr)}
 aside{overflow:auto;background:var(--side);padding:28px 14px 20px;display:flex;flex-direction:column;gap:5px;border-right:1px solid var(--line)}
 .title{letter-spacing:-1.1px;font-size:25px;font-weight:680;padding:0 14px 30px;gap:9px}
+.accents{display:flex;gap:6px;flex-wrap:wrap;padding:0;border:0;margin:12px 0 16px}
+.accents legend{font-weight:580;margin-bottom:8px}
+.accents label{position:relative;cursor:pointer;display:flex;align-items:center;gap:7px;font-size:14px;border-radius:9px;border:1px solid var(--line);padding:7px 10px}
+.accents input{margin:0;border-radius:50%;appearance:none;background:var(--accent);border:1px solid var(--line);width:16px;height:16px}
+.accents label:has(:checked){box-shadow:inset 0 0 0 1px var(--ink);border-color:var(--ink);font-weight:600}
+.accents label:hover{background:var(--side)}
+.row select{border:1px solid var(--line);background:var(--surface);padding:6px 12px}
+.row:has(select){padding-top:8px}
+.mark,.clear .icon{color:var(--accent)}
+aside button[aria-current=page]{box-shadow:inset 3px 0 var(--accent)}
 .mark{width:29px;height:32px}aside button{justify-content:flex-start;font-weight:480;font-size:14px;color:var(--soft);padding:11px 14px;gap:12px}
 aside button[aria-current=page]{color:var(--ink);background:var(--selected);font-weight:620}
 .space{flex:1}.local{border-top:1px solid var(--line);display:flex;align-items:center;gap:9px;margin:8px;padding:18px 6px 0;font-size:13px;color:var(--soft)}
@@ -43,23 +67,37 @@ p{margin-top:9px;color:var(--soft);text-wrap:pretty}h2{font-size:17px;letter-spa
 .line button{margin-left:auto;flex-shrink:0}.line>svg{width:25px;height:25px}.line:last-child{padding-bottom:0}
 .rows{margin:24px 0 16px;border-block:1px solid var(--line)}.row{padding:13px 6px;gap:14px}.row+.row{border-top:1px solid var(--line)}
 label.row{cursor:pointer}.row b{font-weight:580}.row strong,.row .end{font-size:14px;margin-left:auto;text-align:right;font-variant-numeric:tabular-nums}
-input{width:18px;height:18px;accent-color:var(--ink);cursor:pointer;flex-shrink:0}
+input{width:18px;height:18px;accent-color:var(--accent);cursor:pointer;flex-shrink:0}
 .actions{flex-wrap:wrap;justify-content:flex-end}.quiet,summary{font-size:14px;color:var(--soft)}summary{cursor:pointer;width:max-content}details{margin-top:13px}
 code{display:block;white-space:normal;overflow-wrap:anywhere;padding:12px;background:var(--side);margin-top:8px;user-select:all}
 .bottom{justify-content:center;gap:3px;margin-top:20px}.bottom button{font-weight:480;font-size:13px;padding:7px 13px}.bottom [aria-current=page]{background:var(--surface);color:var(--ink);box-shadow:0 1px 4px var(--shadow)}
 .big{font-size:40px;font-weight:600;letter-spacing:-1.4px;font-variant-numeric:tabular-nums}.note{padding:19px 21px;background:var(--side);border:1px solid var(--line);border-radius:12px;margin-top:22px}
-progress{width:100%;accent-color:var(--ink);height:14px;margin:30px 0 8px}.nowrap{white-space:nowrap}
+progress{width:100%;accent-color:var(--accent);height:14px;margin:30px 0 8px}.nowrap{white-space:nowrap}
 .section{margin:20px 0 14px}.section summary{font-size:18px;color:var(--ink);font-weight:600}
 .section .row,.section+.rows .row{padding-block:8px}
 .section .rows,#view>h2+.rows{margin:10px 0}
 #view:has(.section){padding-block:24px}
-main:has(.section) .row small{font-size:13px}
+#view:is([data-page=review],[data-page=settings],[data-page=privacy]){margin-block:0}
+#view:has(.section) .row{padding-block:6px}
+#view:has(.section) .row small{font-size:13px;margin-top:1px}
+#view:has(.section) .rows{margin:7px 0}
+#view:has(.section) .section{margin:12px 0}
+#view:has(.section) h1{font-size:29px}
+#view:has(.section) p{margin-top:4px}
+.hero.result{margin:0 0 20px}
+.hero.result h1{font-size:clamp(27px,3vw,35px)}
+.hero.result p{margin-bottom:12px}
+.clear{display:flex;align-items:center;gap:8px;margin:0;border-top:1px solid var(--line);padding:18px 0}
+@media(prefers-reduced-motion:no-preference){
+ .result .art{animation:arrive .32s ease-out}
+ @keyframes arrive{from{opacity:.25;transform:translateY(5px)}to{opacity:1;transform:none}}
+}
 @media(max-width:840px){.hero{grid-template-columns:1fr 135px}.window{grid-template-columns:165px minmax(0,1fr)}aside{padding:22px 7px}aside button{padding:10px}.hero h1{font-size:34px}.line{gap:9px}.line button{padding:10px}.local{font-size:12px}}
-@media(max-width:710px){body{padding:12px;place-items:center}.wrap{height:clamp(530px,calc(100dvh - 24px),800px)}.window{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.title{padding:0 6px;font-size:21px}aside{flex-direction:row;align-items:center;flex-wrap:wrap;padding:10px;border-right:none;border-bottom:1px solid var(--line)}aside button{font-size:13px;gap:5px}.local,.space{display:none}main{--inset:20px}#view{padding-block:22px}#tools{padding-block:12px}.hero{margin:18px 0 32px;grid-template-columns:1fr minmax(0,27%)}.row{gap:8px;padding:12px 0;flex-wrap:wrap}.row>span:not(.end){flex:1;min-width:115px}.line{flex-wrap:wrap}.line div{flex:1;min-width:155px}.meta{padding:6px 3px 12px}.meta .quiet{display:none}.actions{justify-content:flex-start}.bottom button{padding:7px 9px}}
+@media(max-width:710px){body{padding:12px;place-items:center}.wrap{height:clamp(530px,calc(100dvh - 24px),800px)}.window{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.title{padding:0 6px;font-size:21px}aside{flex-direction:row;align-items:center;flex-wrap:wrap;padding:10px;border-right:none;border-bottom:1px solid var(--line)}aside button{font-size:13px;gap:5px}.local,.space{display:none}main{--inset:20px}#view{padding-block:22px}#tools{padding-block:12px}.hero{margin:18px 0 32px;grid-template-columns:1fr minmax(0,32%)}.row{gap:8px;padding:12px 0;flex-wrap:wrap}.row>span:not(.end){flex:1;min-width:115px}.line{flex-wrap:wrap}.line div{flex:1;min-width:155px}.meta{padding:6px 3px 12px}.meta .quiet{display:none}.actions{justify-content:flex-start}.bottom button{padding:7px 9px}}
 @media(max-height:720px){.meta{padding-bottom:8px}.bottom{margin-top:8px}.hero{margin-block:0 22px}.hero p{margin:10px 0 16px}.line{padding-block:15px}#view{padding-block:20px}}
 @media(max-width:540px){.title,.space{display:none}aside{justify-content:space-evenly;gap:0}aside button{flex-direction:column;padding:5px;gap:2px;font-size:12px}#tools .actions{gap:6px}#tools .actions button{flex-grow:1;padding:10px 12px}#continue{flex-basis:100%}.bottom button{padding:6px 8px}.bottom{gap:0;margin-top:8px}.row strong,.row .end{font-size:13px}}
-@media(max-width:440px){.hero{display:block}.art{display:none}.title{width:100%}h1{font-size:28px}.line button{margin-left:24px}.line>svg{width:18px}}
-@media(forced-colors:active){button,[aria-current=page]{border:1px solid ButtonText}button[aria-current=page]{outline:2px solid Highlight}}
+@media(max-width:440px){.hero{display:flex;flex-direction:column-reverse;align-items:flex-start}.hero svg.art{width:104px;align-self:center}.title{width:100%}h1{font-size:28px}.line button{margin-left:24px}.line>svg{width:18px}}
+@media(forced-colors:active){.accents input{appearance:auto}.accents label:has(:checked){border-color:Highlight}button,[aria-current=page]{border:1px solid ButtonText}button[aria-current=page]{outline:2px solid Highlight}}
 </style>
 <div class="wrap">
 <header class="meta"><span><b>Desktop preview</b> &nbsp; / &nbsp; Sample data only<span class="quiet">. Nothing on your device changes.</span></span>
@@ -69,6 +107,22 @@ main:has(.section) .row small{font-size:13px}
 </div>
 <nav class="bottom" id="screens" aria-label="Preview screens"></nav>
 </div>
+<template id="worn">
+<svg class="art" viewBox="0 0 226 217" fill="none" aria-hidden="true" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+ <pattern id="grain" patternUnits="userSpaceOnUse" width="4" height="4"><circle cx="2" cy="2" r=".8" stroke="none" fill="currentColor"/></pattern>
+</defs>
+<ellipse cx="114" cy="198" rx="54" ry="5" stroke="none" fill="url(#grain)" opacity=".43"/>
+<path d="M113 28Q137 43 157 48L145 64 161 78 181 68V98Q181 153 113 187Q47 153 47 98V54Q82 49 113 28Z" fill="currentColor" stroke-width="2.8"/>
+<path d="M109 24Q133 39 153 44L141 60 157 74 177 64V94Q177 149 109 183Q41 149 41 94V50Q76 45 109 24Z" fill="var(--surface)" stroke-width="2.8"/>
+<path d="M109 39Q121 47 134 51L126 61 155 87 165 82V96Q165 142 109 172Q53 142 53 96V61Q83 55 109 39Z" fill="var(--selected)" stroke-width="1.45"/>
+<path d="M109 39Q121 47 134 51L126 61 155 87 165 82V96Q165 142 109 172Z" fill="url(#grain)" stroke="none" opacity=".44"/>
+<path d="M141 60 108 88 120 102 96 129m12-41-13-6-8 7" stroke="var(--surface)" stroke-width="8"/>
+<path d="M141 60 108 88 120 102 96 129m12-41-13-6-8 7M66 104l10-10m-6 19 15-15m48 35 10-10" stroke-width="2.8"/>
+<g stroke-width="2.2"><path d="m175 32 14 8-15 12-9-7ZM199 61l6-8 6 7-7 7ZM23 137l5 6-8 4-3-8Z" fill="var(--selected)"/>
+<path d="M42 33 32 22m19 7-3-11m-14 25-13-2M180 143l10 6m-14 3 6 9"/>
+<circle cx="198" cy="99" r="3"/><circle cx="24" cy="116" r="2"/></g>
+</svg></template>
 <template id="drawing">
 <svg class="art" viewBox="0 0 226 217" fill="none" aria-hidden="true" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round">
 <defs>
@@ -86,12 +140,13 @@ main:has(.section) .row small{font-size:13px}
 </g>
 <path d="M109 39Q135 55 165 61V96Q165 142 109 172Q53 142 53 96V61Q83 55 109 39Z" stroke-width="1.45"/>
 <path d="m84 104 17 17 35-39" stroke="var(--surface)" stroke-width="14"/>
-<path d="m84 104 17 17 35-39" stroke-width="7.5"/>
+<path d="m84 104 17 17 35-39" stroke-width="8" stroke="var(--ink)"/>
+<g style="color:var(--accent)">
 <use href="#glint" transform="translate(173 45) scale(1.36)"/>
 <use href="#glint" transform="translate(198 19) scale(.55)"/>
 <use href="#glint" transform="translate(37 129) scale(.95)"/>
 <use href="#glint" transform="translate(19 101) scale(.42)"/>
-<path d="M27 52v10m-5-5h10m155 71v12m-6-6h12" stroke-width="1.9"/>
+<path d="M27 52v10m-5-5h10m155 71v12m-6-6h12" stroke-width="1.9"/></g>
 </svg></template>
 <script id="sample-model">
 'use strict';
@@ -104,7 +159,7 @@ const rows=[
 ];
 const options=[
  ['Advertising identifier','Limit tracking across supported apps.','windows.advertising.id'],
- ['Edge optional diagnostics','Required service data may still be sent.','windows.browser.edge.telemetry']
+ ['Edge optional diagnostics','Takes effect after restarting Edge. Required data stays on.','windows.browser.edge.telemetry']
 ];
 const total=(items,key)=>items.reduce((n,item)=>n+item[key],0);
 class Sample {
@@ -114,6 +169,9 @@ class Sample {
    this.off=new Set();
    this.undoUntil=new Map();
    this.tempReady=false;
+   this.lockShader=false;
+   this.polished=false;
+   this.receipt=null;
  }
  select(id,value){
    const item=this.files[id];
@@ -128,10 +186,10 @@ class Sample {
  }
  finish(plan,completed,stopped,now){
    const done=plan.items.slice(0,completed);
-   const skip=done.some(item=>rows[item.id][4]==='thumbnail,shader');
+   const skip=this.lockShader&&done.some(item=>rows[item.id][4]==='thumbnail,shader');
    for(const item of done){
      const left=this.files[item.id];
-     const locked=rows[item.id][4]==='thumbnail,shader';
+     const locked=skip&&rows[item.id][4]==='thumbnail,shader';
      left.mb=locked?2:0;
      left.count=locked?1:0;
      left.selected=false;
@@ -142,15 +200,21 @@ class Sample {
        this.undoUntil.set(id,now+300000);
      }
    }
-   return {mb:total(done,'mb')-(skip?2:0),count:total(done,'count')-(skip?1:0),
+   this.polished=!stopped&&!skip&&done.length===plan.items.length&&(done.length>0||plan.changes.length>0);
+   this.receipt={mb:total(done,'mb')-(skip?2:0),count:total(done,'count')-(skip?1:0),
      skipped:skip?1:0,pending:plan.items.length-done.length,applied:stopped?0:plan.changes.length,
-     held:stopped?plan.changes.length:0,stopped};
+     held:stopped?plan.changes.length:0,stopped,undone:false};
+   return this.receipt;
  }
  expire(now){
    for(const [id,end] of this.undoUntil)if(now>=end)this.undoUntil.delete(id);
  }
  undo(now){
    this.expire(now);
+   if(this.undoUntil.size){
+     this.polished=false;
+     this.receipt.undone=true;
+   }
    for(const id of this.undoUntil.keys())this.off.delete(id);
    this.undoUntil.clear();
  }
@@ -172,7 +236,8 @@ const icon=n=>'<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d=
 const button=(label,to,css='')=>'<button data-to="'+to+'" class="'+css+'">'+label+'</button>';
 const screens={home:'Home',review:'Review',run:'Cleaning',result:'Result',privacy:'Privacy',settings:'Settings'};
 const nav={home:'Home',clean:'Cleanup',privacy:'Privacy'};
-let demo=new Sample(),current='home',combined=true,active=null,receipt=null,timer,step=0;
+let demo=new Sample(),current='home',combined=true,active=null,timer,step=0;
+const emblem=clean=>$(clean?'#drawing':'#worn').innerHTML;
 const size=n=>n>=1024?(n/1024).toFixed(2)+' GiB':n+' MiB';
 const number=n=>n.toLocaleString('en-US');
 const fixText=n=>n+' '+(n===1?'fix':'fixes');
@@ -212,7 +277,7 @@ function fileRow(item){
     waiting?'Checking...':item.count?size(item.mb):'Empty',item.selected,waiting||!item.count);
 }
 function fixRows(){
- return options.map(([title,explain],i)=>demo.off.has(i)?group(title,'Verified off.',icon('check')):pick('fix',i,title,explain,'Turn off',demo.fixes.has(i))).join('');
+ return options.map(([title,explain],i)=>demo.off.has(i)?group(title,i===1?'Policy set. Restart Edge to use it.':'Off in this sample.',icon('check')):pick('fix',i,title,explain,'Turn off',demo.fixes.has(i))).join('');
 }
 function remaining(){
  const seconds=Math.max(0,Math.ceil((Math.min(...demo.undoUntil.values())-Date.now())/1000));
@@ -232,6 +297,11 @@ setInterval(()=>{
 function reviewLink(label,body,dest){
  return '<div class="line">'+icon(dest)+'<div><h2>'+label+'</h2><p>'+body+'</p></div><button data-to="'+dest+'" aria-label="Review '+label.toLowerCase()+'">Review '+icon('arrow')+'</button></div>';
 }
+const accents={system:'System',mono:'Graphite',blue:'Blue',teal:'Teal',plum:'Plum'};
+function accentPicker(){
+ return '<fieldset class="accents"><legend>Accent color</legend>'+Object.entries(accents).map(([id,name])=>
+   '<label data-accent="'+id+'"><input type="radio" name="accent" value="'+id+'" '+(id===document.documentElement.dataset.accent?'checked':'')+'>'+name+'</label>').join('')+'</fieldset>';
+}
 function draw(page,focus=true){
  clearTimeout(timer);
  demo.expire(Date.now());
@@ -244,11 +314,14 @@ function draw(page,focus=true){
  $('#screens [data-to="'+page+'"]').setAttribute('aria-current','page');
  if(page==='run')document.querySelectorAll('#nav button,#screens button').forEach(b=>b.disabled=true);
  const view=$('#view');
+ view.dataset.page=page;
  $('#tools').replaceChildren();
  switch(page){
  case 'home':
- view.innerHTML='<div class="hero"><div>'+heading('Clean & protect','Clear clutter and switch off optional tracking in one review.')+
- '<p role="status" id="scan"></p>'+button(spark+'Clean & protect','review','primary')+'</div>'+$('#drawing').innerHTML+'</div>'+
+ view.innerHTML='<div class="hero"><div>'+(demo.polished?
+ heading('Review complete','Your selected changes are done. You can review what’s left anytime.'):
+ heading('Clean & protect','Clear clutter and switch off optional tracking in one review.'))+
+ '<p role="status" id="scan"></p>'+button(demo.polished?'Review again':spark+'Clean & protect','review','primary')+'</div>'+emblem(demo.polished)+'</div>'+
  reviewLink('Cleanup only','Reclaim space from caches and old temporary files.','clean')+
  reviewLink('Privacy only','Check what this device shares.','privacy')+undoBar();
  updateScan();break;
@@ -263,13 +336,16 @@ function draw(page,focus=true){
  view.innerHTML=heading('Cleaning files','Stopping leaves completed changes in place.')+'<progress aria-label="Categories complete" id="meter" max="'+active.items.length+'" value="0"></progress><div role="status" id="stage"></div>';
  tools('',button('Stop cleaning','stop'));tick();break;
  case 'result':{
- const r=receipt||{mb:1264,count:5546,skipped:1,pending:0,held:0,applied:0,stopped:false};
- const title=r.stopped?'Cleanup stopped':r.skipped?'Completed with skips':'Cleanup complete';
- view.innerHTML=heading(title,r.applied?fixText(r.applied)+' verified.':'Only sample files were included.')+
- '<div class="note"><div class="big">'+size(r.mb)+'</div>'+number(r.count)+' files removed</div><div class="rows">'+
- group('Skipped',r.skipped?'One shader file is in use. Close the app to retry.':'No files in use.',r.skipped?'2 MiB':'None')+
+ const r=demo.receipt||{mb:1266,count:5547,skipped:0,pending:0,held:0,applied:2,stopped:false};
+ const clean=demo.receipt?demo.polished:true;
+ const title=r.undone?'Settings restored':r.stopped?'Cleanup stopped':r.skipped?'Completed with skips':r.applied?(r.count?'Cleaned & protected':'Settings updated'):'Cleanup complete';
+ const description=r.undone?'Deleted files stay deleted.':r.applied?fixText(r.applied)+' applied to sample settings.':'Only sample files were included.';
+ view.innerHTML='<div class="hero result"><div>'+heading(title,description)+
+ (r.count?'<div class="big">'+size(r.mb)+'</div>'+number(r.count)+' files removed':'No files removed')+'</div>'+emblem(clean)+'</div>'+
+ (r.undone&&!r.stopped&&!r.skipped?'<p class="clear">Review the settings again to reapply them.</p>':clean?'<p class="clear">'+icon('check')+'All selected items completed. No skips or access denials.</p>':
+ '<div class="rows">'+group('Skipped',r.skipped?'One shader file is in use. Close the app to retry.':'No files in use.',r.skipped?'2 MiB':'None')+
  group('Access denied','No system cleanup requested.','None')+
- group('Not run',r.held?fixText(r.held)+' also left untouched.':'Categories left untouched.',r.pending+' categories')+'</div>'+
+ group('Not run',r.held?fixText(r.held)+' also left untouched.':'Categories left untouched.',r.pending+(r.pending===1?' category':' categories'))+'</div>')+
  undoBar()+details('Removed file sizes can differ from the change in free disk space.','privr tidy --preview');
  tools(button('Reset samples','reset'),button('Done','home','primary'));break}
  case 'privacy':
@@ -280,12 +356,14 @@ function draw(page,focus=true){
  tools(button('Home','home'),demo.off.size<options.length?'<button class="primary" id="continue" aria-describedby="warning" data-to="apply"></button>':'',demo.off.size<options.length);
  renderReview();break;
  case 'settings':
- view.innerHTML=heading('Settings','Your preferences stay on this device.')+'<div class="rows">'+
- group('Appearance','Follows your system by default.','<select id="theme" aria-label="App appearance">'+$('#mode').innerHTML+'</select>')+
+ view.innerHTML=heading('Settings','Preview preferences reset when you close this page.')+
+ group('Appearance','System follows your light or dark mode.','<select id="theme" aria-label="App appearance">'+$('#mode').innerHTML+'</select>')+
+ accentPicker()+'<p class="quiet">System uses the browser accent where available, with blue as a fallback.</p><div class="rows">'+
  group('Privacy profile','Limit optional sharing.','Strict')+group('Activity history','No list of past cleanups.','Off')+
  group('Undo settings','Only the previous values are kept temporarily.','5 minutes')+
  group('On open','Check caches and privacy immediately. Temporary files are optional.','On')+
- group('Background activity','No schedule or service.','Off')+'</div><p>This preview uses sample data. Nothing is saved when you close it.</p>';
+ group('Background activity','No schedule or service.','Off')+'</div>'+
+ '<label class="row"><input type="checkbox" id="lock-sample" '+(demo.lockShader?'checked':'')+'><span><b>Simulate a file in use</b><small>Keep one shader file during the next sample cleanup.</small></span></label>';
  tools(button('Reset samples','reset'),button('Done','home','primary'));
  $('#theme').value=$('#mode').value;break;
  }
@@ -293,7 +371,7 @@ function draw(page,focus=true){
  if(focus)$('#heading').focus({preventScroll:true});
 }
 function complete(stopped){
- receipt=demo.finish(active,step,stopped,Date.now());
+ demo.finish(active,step,stopped,Date.now());
  active=null;draw('result');
 }
 function tick(){
@@ -322,7 +400,7 @@ function go(page){
    step=0;draw('run');return;
  }
  if(page==='undo'){demo.undo(Date.now());combined=true;page='privacy'}
- if(page==='reset'){demo=new Sample();receipt=null;combined=true;beginScan();page='home'}
+ if(page==='reset'){demo=new Sample();combined=true;beginScan();page='home'}
  draw(page);
 }
 const dark=matchMedia('(prefers-color-scheme:dark)');
@@ -332,6 +410,8 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-to]');if(b
 document.addEventListener('change',e=>{
  const t=e.target;
  if(t.matches('select'))theme(t.value);
+ if(t.name==='accent'&&Object.hasOwn(accents,t.value))document.documentElement.dataset.accent=t.value;
+ if(t.id==='lock-sample')demo.lockShader=t.checked;
  if(t.dataset.fix!==undefined){demo.fixes[t.checked?'add':'delete'](+t.dataset.fix);renderReview()}
  if(t.dataset.row!==undefined){demo.select(+t.dataset.row,t.checked);renderReview()}
 });
@@ -340,7 +420,8 @@ let scanStage=0;
 function updateScan(){
  if(!$('#scan'))return;
  const {items,changes}=demo.plan();
- const ready=size(total(items,'mb'))+' selected   /   '+fixText(changes.length)+' available';
+ const ready=demo.polished&&!items.length&&!changes.length?'All selected items completed.':
+ size(total(items,'mb'))+' selected   /   '+fixText(changes.length)+' available';
  $('#scan').textContent=scanStage===0?'Checking privacy and caches locally...':scanStage===1?fixText(changes.length)+' available. Measuring caches...':ready;
 }
 function beginScan(){
@@ -360,6 +441,6 @@ function beginScan(){
    },delay);
  }
 }
-theme('System');beginScan();draw('home',false);
+document.documentElement.dataset.accent='system';theme('System');beginScan();draw('home',false);
 </script>
 </html>

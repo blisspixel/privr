@@ -28,6 +28,7 @@ test('stopping preserves unstarted work and never applies settings', () => {
   const demo = new Sample();
   const plan = demo.plan();
   const result = demo.finish(plan, 1, true, 1000);
+  assert.equal(demo.polished, false);
   assert.equal(result.pending, plan.items.length - 1);
   assert.equal(result.count, plan.items[0].count);
   assert.equal(result.applied, 0);
@@ -38,8 +39,10 @@ test('stopping preserves unstarted work and never applies settings', () => {
 
 test('receipt balances with retained data and a repeat cannot double count', () => {
   const demo = new Sample();
+  demo.lockShader = true;
   const approved = demo.plan();
   const result = demo.finish(approved, approved.items.length, false, 0);
+  assert.equal(demo.polished, false);
   assert.equal(result.count + 1, total(approved.items, 'count'));
   assert.equal(result.mb + 2, total(approved.items, 'mb'));
   assert.equal(demo.files[shaders].count, 1);
@@ -69,4 +72,21 @@ test('each settings change expires independently, including a suspended timer', 
   demo.expire(800000);
   assert.equal(demo.undoUntil.size, 0);
   assert.equal(demo.off.size, 2);
+});
+
+test('the clean shield follows completion and clears on undo', () => {
+  const demo = new Sample();
+  assert.equal(demo.polished, false);
+  const plan = demo.plan();
+  const receipt = demo.finish(plan, plan.items.length, false, 0);
+  assert.equal(demo.polished, true);
+  assert.equal(receipt.undone, false);
+  assert.equal(receipt.count, 5547);
+  assert.equal(receipt.mb, 1266);
+  assert.equal(receipt.skipped, 0);
+  assert.equal(demo.plan().items.length, 0);
+  demo.undo(1);
+  assert.equal(demo.receipt.undone, true);
+  assert.equal(demo.polished, false);
+  assert.equal(demo.plan().items.length, 0);
 });

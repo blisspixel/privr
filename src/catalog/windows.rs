@@ -3767,6 +3767,48 @@ mod tests {
     }
 
     #[test]
+    fn upload_explanation_distinguishes_inactive_from_unreadable_and_unverified() {
+        let registry = recording(vec![absent_at(HISTORY_POLICY)]);
+        let upload = control("windows.clipboard.cross-device");
+        let explain = |host: &HostFacts, roaming| {
+            let context = Context {
+                host,
+                registry: &registry,
+                clipboard: crate::platform::windows::clipboard::Reader::Recorded {
+                    history: Ok(false),
+                    roaming,
+                },
+            };
+            crate::explain::render_with_context(&upload, &context, &crate::ui::Ui::plain())
+        };
+        let mut host = windows_host();
+        let inactive = explain(&host, Ok(false));
+        assert!(
+            inactive.contains("Finding n/a") && inactive.contains("automatic upload is inactive")
+        );
+        assert!(inactive.contains("Evidence") && inactive.contains("Why it matters"));
+        for term in [
+            "could not be determined",
+            "not verified",
+            "Set by",
+            "Change ",
+            "What it costs",
+            "choose manual",
+        ] {
+            assert!(!inactive.contains(term), "{term}");
+        }
+        let active = explain(&host, Ok(true));
+        assert!(
+            active.contains("Settings > System > Clipboard") && active.contains("What it costs")
+        );
+        let denied = explain(&host, Err(Uncertainty::Denied));
+        assert!(denied.contains("access was refused") && !denied.contains("No action needed"));
+        host.version = Fact::Known(version(&[10, 0, 28000], "synthetic"));
+        let stale = explain(&host, Ok(false));
+        assert!(stale.contains("not verified") && !stale.contains("No action needed"));
+    }
+
+    #[test]
     fn upload_mode_needs_review_only_when_sync_is_on_or_cannot_be_verified() {
         let upload = "windows.clipboard.cross-device";
         for mut host in [windows_host(), managed_host(), unknown_management_host()] {

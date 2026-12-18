@@ -40,9 +40,8 @@ aside{overflow:auto;background:var(--side);padding:28px 14px 20px;display:flex;f
 .accents label:has(:checked){box-shadow:inset 0 0 0 1px var(--ink);border-color:var(--ink);font-weight:600}
 .accents label:hover{background:var(--side)}
 .row select{border:1px solid var(--line);background:var(--surface);padding:6px 12px}
-.row:has(select){padding-top:8px}
+.row:has(select){padding-top:8px}#updates{font-size:14px;white-space:nowrap;padding:9px 14px}#build{border-bottom:1px solid var(--line)}
 .mark,.clear .icon{color:var(--accent)}
-aside button[aria-current=page]{box-shadow:inset 3px 0 var(--accent)}
 .mark{width:29px;height:32px}aside button{justify-content:flex-start;font-weight:480;font-size:14px;color:var(--soft);padding:11px 14px;gap:12px}
 aside button[aria-current=page]{color:var(--ink);background:var(--selected);font-weight:620}
 .space{flex:1}.local{border-top:1px solid var(--line);display:flex;align-items:center;gap:9px;margin:8px;padding:18px 6px 0;font-size:13px;color:var(--soft)}
@@ -150,6 +149,15 @@ progress{width:100%;accent-color:var(--accent);height:14px;margin:30px 0 8px}.no
 </svg></template>
 <script id="sample-model">
 'use strict';
+class UpdateSample {
+ constructor(){this.version='0.4.0';this.available=false}
+ check(){this.available=this.version==='0.4.0'}
+ install(){
+   if(!this.available)return;
+   this.version='0.5.0';
+   this.available=false;
+ }
+}
 const rows=[
  ['Browser caches','Page assets. Keeps cookies, logins and history.',642,4210,'browser'],
  ['App caches','Temporary media and editor caches.',118,321,'app'],
@@ -297,6 +305,14 @@ setInterval(()=>{
 function reviewLink(label,body,dest){
  return '<div class="line">'+icon(dest)+'<div><h2>'+label+'</h2><p>'+body+'</p></div><button data-to="'+dest+'" aria-label="Review '+label.toLowerCase()+'">Review '+icon('arrow')+'</button></div>';
 }
+let updates=new UpdateSample();
+function updateRow(){
+ const latest=updates.version==='0.5.0';
+ const label=updates.available?'Install 0.5.0':'Check for updates';
+ const detail=latest?'Up to date.':updates.available?'Version 0.5.0 available.':'Manual checks only.';
+ return group('Version '+updates.version+' / Updated Dec 18, 2026',detail+' GitHub releases simulated here.',
+   '<button class="primary" id="updates">'+label+'</button>');
+}
 const accents={system:'System',mono:'Graphite',blue:'Blue',teal:'Teal',plum:'Plum'};
 function accentPicker(){
  return '<fieldset class="accents"><legend>Accent color</legend>'+Object.entries(accents).map(([id,name])=>
@@ -359,6 +375,7 @@ function draw(page,focus=true){
  view.innerHTML=heading('Settings','Preview preferences reset when you close this page.')+
  group('Appearance','System follows your light or dark mode.','<select id="theme" aria-label="App appearance">'+$('#mode').innerHTML+'</select>')+
  accentPicker()+'<p class="quiet">System uses the browser accent where available, with blue as a fallback.</p><div class="rows">'+
+ '<div id="build" aria-live="polite">'+updateRow()+'</div>'+
  group('Privacy profile','Limit optional sharing.','Strict')+group('Activity history','No list of past cleanups.','Off')+
  group('Undo settings','Only the previous values are kept temporarily.','5 minutes')+
  group('On open','Check caches and privacy immediately. Temporary files are optional.','On')+
@@ -400,13 +417,22 @@ function go(page){
    step=0;draw('run');return;
  }
  if(page==='undo'){demo.undo(Date.now());combined=true;page='privacy'}
- if(page==='reset'){demo=new Sample();combined=true;beginScan();page='home'}
+ if(page==='reset'){updates=new UpdateSample();demo=new Sample();combined=true;beginScan();page='home'}
  draw(page);
 }
 const dark=matchMedia('(prefers-color-scheme:dark)');
 function theme(value){$('#mode').value=value;if($('#theme'))$('#theme').value=value;document.documentElement.dataset.mode=(value==='System'?(dark.matches?'Dark':'Light'):value).toLowerCase()}
 dark.addEventListener('change',()=>theme($('#mode').value));
-document.addEventListener('click',e=>{const b=e.target.closest('[data-to]');if(b&&!b.disabled)go(b.dataset.to)});
+document.addEventListener('click',e=>{
+ if(e.target.id==='updates'){
+   if(updates.available)updates.install();else updates.check();
+   $('#build').innerHTML=updateRow();
+   $('#updates').focus({preventScroll:true});
+   return;
+ }
+ const b=e.target.closest('[data-to]');
+ if(b&&!b.disabled)go(b.dataset.to);
+});
 document.addEventListener('change',e=>{
  const t=e.target;
  if(t.matches('select'))theme(t.value);

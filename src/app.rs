@@ -170,6 +170,7 @@ fn cleanup_choice(choice: &str) -> Option<Command> {
             files_only: false,
             settings_only: false,
             exclude: vec![],
+            only: vec![],
             details: false,
         });
     }
@@ -432,14 +433,23 @@ fn verified_block_for(
         unverified.push(id.to_owned());
         total += 1;
     }
-    render_verified_block(
+    let mut text = render_verified_block(
         ui,
         verified,
         total,
         &journal.platform,
         &journal.transaction_id,
         &unverified,
-    )
+    );
+    if journal
+        .operations
+        .iter()
+        .any(|op| op.verified && op.control_id == crate::catalog::EDGE_ID)
+    {
+        text.push_str(&ui.wrap(crate::catalog::EDGE_RESTART, 0));
+        text.push('\n');
+    }
+    text
 }
 
 fn validate_control_selectors(
@@ -658,9 +668,11 @@ fn dispatch(
             };
             if result.is_err() { 2 } else { 0 }
         }
-        Command::Update { check, yes } => {
-            crate::update::run(check, yes, cli.no_input, format, out, err)
-        }
+        Command::Update {
+            check,
+            yes,
+            expect_release,
+        } => crate::update::run(check, yes, expect_release, cli.no_input, format, out, err),
         Command::Check {
             topic,
             details,
@@ -2284,13 +2296,11 @@ fn dispatch(
                             continue;
                         }
 
-                        if let Some(apply) = c.apply
-                            && let Err(e) = journal.apply_operation(
-                                &c.spec.id,
-                                |tx| crate::journal::save_transaction_in(journal_dir, tx),
-                                |prepare| apply(&context, prepare),
-                            )
-                        {
+                        if let Err(e) = journal.apply_operation(
+                            &c.spec.id,
+                            |tx| crate::journal::save_transaction_in(journal_dir, tx),
+                            |prepare| c.apply_verified(&context, prepare),
+                        ) {
                             if !journal.operations.is_empty() {
                                 let _ = write!(
                                     out,
@@ -3357,7 +3367,7 @@ fn dispatch(
                             ui.paint(crate::ui::style::HEADING, "Session Requirements")
                         );
                         if simulation.pending_restart_required {
-                            let _ = writeln!(out, "  System restart required: yes");
+                            let _ = writeln!(out, "  App or system restart required: yes");
                         }
                         if simulation.pending_signout_required {
                             let _ = writeln!(out, "  User sign-out required: yes");
@@ -3388,6 +3398,7 @@ fn dispatch(
             files_only,
             settings_only,
             exclude,
+            only,
             details,
         } => {
             let interactive = !preview
@@ -3407,6 +3418,7 @@ fn dispatch(
                 files_only,
                 settings_only,
                 exclude,
+                only,
                 details,
                 format,
             };

@@ -6,6 +6,75 @@ use crate::model::posture::FrictionTier;
 use std::fmt::Write;
 
 impl Report {
+    /// Group unresolved controls by pane, respecting filters and exceptions.
+    /// Viewing a step never changes the report or records a completion flag.
+    fn guided_steps(&self) -> Vec<String> {
+        let needs = |id: &str| {
+            self.results.iter().any(|r| {
+                r.id == id
+                    && r.exception != Exception::Active
+                    && !r.management_source.is_external()
+                    && (r.outcome.conceals_state()
+                        || matches!(r.outcome, Outcome::Drift | Outcome::Review))
+            })
+        };
+        let mut steps = Vec::new();
+        match self.platform.as_str() {
+            "macos" => {
+                let settings = match self
+                    .os_version
+                    .as_deref()
+                    .and_then(|s| s.split('.').next()?.parse::<u32>().ok())
+                {
+                    Some(0..=12) => "System Preferences > Security & Privacy > Privacy",
+                    Some(_) => "System Settings > Privacy & Security",
+                    None => "Search Mac settings",
+                };
+                let sharing: Vec<_> = [
+                    ("macos.analytics.share-mac", "Share Mac Analytics"),
+                    (
+                        "macos.analytics.share-with-developers",
+                        "Share with app developers",
+                    ),
+                    ("macos.siri.improvement", "Improve Siri & Dictation"),
+                ]
+                .into_iter()
+                .filter_map(|(id, name)| needs(id).then_some(name))
+                .collect();
+                if !sharing.is_empty() {
+                    steps.push(format!(
+                        "{settings} > Analytics & Improvements. Turn off {} where available.",
+                        sharing.join(", ")
+                    ));
+                }
+                if needs("macos.advertising.personalized") {
+                    steps.push(format!(
+                        "{settings} > Apple Advertising. Turn off Personalized Ads where available."
+                    ));
+                }
+                if needs("macos.storage.quicklook-cache") {
+                    steps.push("Preview local thumbnails with 'privr clean --target macos.residue.quicklook --preview'. Previews can rebuild.".into());
+                }
+                if !steps.is_empty() {
+                    steps.push("Reopen the panes to confirm. Leave managed options alone. These checks cannot verify your choices.".into());
+                }
+            }
+            "linux" => {
+                if needs("gnome.history.recent-files") {
+                    steps.push("GNOME Settings > Privacy & Security > File History & Trash. Turn off File History.".into());
+                }
+                if needs("kde.user-feedback.global") {
+                    steps.push("Plasma System Settings > User Feedback. Select no feedback. Review apps separately.".into());
+                }
+                if needs("ubuntu.insights.consent") {
+                    steps.push("If Ubuntu Insights is present, decline optional reports for each source in Settings. A minimal opt-out report can still be sent.".into());
+                }
+            }
+            _ => {}
+        }
+        steps
+    }
+
     pub(crate) fn overview(&self, ui: &Ui, focused: bool) -> String {
         let mut out = String::new();
         let s = &self.summary;
@@ -91,10 +160,11 @@ impl Report {
                 Exception::None => {}
             }
             let mut title = result.title.clone();
-            if result.id == "windows.browser.edge.telemetry"
-                && result.observed.as_deref() == Some("user-choice")
-            {
+            if result.id == catalog::EDGE_ID && result.observed.as_deref() == Some("user-choice") {
                 tags.push("user choice");
+            }
+            if result.id == catalog::EDGE_ID && result.outcome == Outcome::Drift {
+                tags.push("restart Edge after changes");
             }
             if !tags.is_empty() {
                 let _ = write!(title, " ({})", tags.join(", "));
@@ -124,6 +194,11 @@ impl Report {
                 review.into_iter().collect::<Vec<_>>().join(", ")
             );
             let _ = writeln!(out, "{}", ui.paint_lines(style::CAVEAT, &ui.wrap(&line, 0)));
+        }
+        if !focused {
+            for step in self.guided_steps() {
+                let _ = writeln!(out, "{}", ui.wrap_after(&format!("[ ] {step}"), 4));
+            }
         }
         if s.concealed() > 0 {
             let _ = writeln!(

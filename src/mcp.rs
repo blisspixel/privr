@@ -1345,13 +1345,11 @@ fn dispatch_tool(
                             ElevationDecision::NotRequired => {}
                         }
 
-                        if let Some(apply) = c.apply
-                            && let Err(e) = journal.apply_operation(
-                                &c.spec.id,
-                                crate::journal::save_transaction,
-                                |prepare| apply(context, prepare),
-                            )
-                        {
+                        if let Err(e) = journal.apply_operation(
+                            &c.spec.id,
+                            crate::journal::save_transaction,
+                            |prepare| c.apply_verified(context, prepare),
+                        ) {
                             return tool_error(format!(
                                 "Failed to apply {}: {e}. Applied {} prior changes (tx: {}).",
                                 c.spec.id,

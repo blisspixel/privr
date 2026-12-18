@@ -3748,6 +3748,64 @@ mod tests {
     }
 
     #[test]
+    fn guided_checks_only_group_open_items_for_the_current_platform() {
+        use crate::model::outcome::{Exception, ObservationBasis};
+        let mut report = empty_report();
+        report.platform = "macos".into();
+        report.os_version = Some("26.1 (test)".into());
+        for id in [
+            "macos.analytics.share-mac",
+            "macos.analytics.share-with-developers",
+            "macos.siri.improvement",
+            "macos.advertising.personalized",
+            "macos.storage.quicklook-cache",
+            "ubuntu.insights.consent",
+            "gnome.history.recent-files",
+            "kde.user-feedback.global",
+        ] {
+            report.results.push(synthetic_result(
+                id,
+                Outcome::Unknown,
+                None,
+                ObservationBasis::Inconclusive,
+                None,
+                Some(crate::engine::evaluate::Uncertainty::Undetermined),
+                false,
+            ));
+        }
+        report.summary.unknown = report.results.len();
+        let view = |report: &Report| flat(&report.overview(&Ui::plain(), false));
+        let text = view(&report);
+        assert_eq!(text.matches("Analytics & Improvements").count(), 1);
+        assert!(text.contains("Share Mac Analytics") && text.contains("Share with app developers"));
+        assert!(text.contains("System Settings") && text.contains("Personalized Ads"));
+        assert!(text.contains("macos.residue.quicklook"));
+        assert!(!text.contains("Ubuntu Insights"));
+        assert!(!report.overview(&Ui::plain(), true).contains("[ ]"));
+        report.os_version = Some("12.5".into());
+        report.results[0].outcome = Outcome::Pass;
+        report.results[1].outcome = Outcome::NotSelected;
+        report.results[3].exception = Exception::Active;
+        let old = view(&report);
+        assert!(old.contains("System Preferences") && old.contains("Improve Siri"));
+        assert!(
+            !old.contains("Share Mac Analytics")
+                && !old.contains("Share with app developers")
+                && !old.contains("Personalized Ads")
+        );
+        report.platform = "linux".into();
+        let linux = view(&report);
+        assert!(
+            linux.contains("Ubuntu Insights")
+                && linux.contains("Plasma")
+                && linux.contains("GNOME")
+        );
+        assert!(!linux.contains("Improve Siri"));
+        report.results[5].management_source = crate::model::host::ManagementSource::GroupPolicy;
+        assert!(!view(&report).contains("Ubuntu Insights"));
+    }
+
+    #[test]
     fn check_text_wraps_at_forty_sixty_and_eighty_eight_columns() {
         use crate::engine::evaluate::Uncertainty;
         use crate::model::outcome::ObservationBasis;

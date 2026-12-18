@@ -134,6 +134,14 @@ pub enum Command {
         /// Confirm the update without prompting.
         #[arg(short = 'y', long)]
         yes: bool,
+        /// Install only if the latest release still matches the reviewed version.
+        #[arg(
+            long,
+            requires = "yes",
+            conflicts_with = "check",
+            value_name = "VERSION"
+        )]
+        expect_release: Option<String>,
     },
     /// Check the current machine without changing it.
     #[command(
@@ -465,6 +473,9 @@ pub enum Command {
         /// Skip a quick category or exact cleanup ID before scanning. Repeatable.
         #[arg(long, value_name = "CATEGORY_OR_ID")]
         exclude: Vec<String>,
+        /// Review only these exact quick cleanup or eligible fix IDs. Repeatable.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["exclude", "settings_only", "files_only"])]
+        only: Vec<String>,
         /// Show target IDs and tradeoffs.
         #[arg(long)]
         details: bool,

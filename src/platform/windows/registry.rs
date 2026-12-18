@@ -154,6 +154,9 @@ pub enum Registry {
     Live,
     /// Evidence recorded earlier, keyed by [`key`].
     Recorded(std::collections::BTreeMap<String, Evidence>),
+    /// Only explicitly seeded targets can be changed, and only in memory.
+    #[cfg(test)]
+    Sandbox(std::sync::Mutex<std::collections::BTreeMap<String, Evidence>>),
 }
 
 impl Registry {
@@ -161,6 +164,14 @@ impl Registry {
     pub fn read(&self, target: &Target, source: ManagementSource) -> Evidence {
         match self {
             Self::Live => read_live(target, source),
+            #[cfg(test)]
+            Self::Sandbox(entries) => entries.lock().unwrap().get(&key(target)).map_or(
+                Evidence::Undetermined {
+                    source,
+                    reason: UndeterminedReason::NoResult,
+                },
+                |value| Self::retag(value, source),
+            ),
             Self::Recorded(entries) => entries.get(&key(target)).map_or(
                 // A target the recording does not mention was not observed.
                 // That is not the same as observing that it is absent, and
@@ -172,6 +183,30 @@ impl Registry {
                 },
                 |evidence| Self::retag(evidence, source),
             ),
+        }
+    }
+
+    pub(crate) fn store(&self, target: &Target, value: Option<&RawValue>) -> Result<(), u32> {
+        match self {
+            Self::Live => match value {
+                Some(value) => write_raw(target, value),
+                None => delete_value(target),
+            },
+            Self::Recorded(_) => Err(5),
+            #[cfg(test)]
+            Self::Sandbox(entries) => {
+                let mut entries = entries.lock().unwrap();
+                let entry = entries.get_mut(&key(target)).ok_or(5u32)?;
+                let source = ManagementSource::User;
+                *entry = match value {
+                    Some(value) => Evidence::Present {
+                        source,
+                        value: value.clone(),
+                    },
+                    None => Evidence::Absent { source },
+                };
+                Ok(())
+            }
         }
     }
 

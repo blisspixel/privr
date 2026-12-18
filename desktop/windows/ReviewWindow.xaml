@@ -14,29 +14,59 @@
       <Setter Property="Margin" Value="0,24,0,6"/>
     </Style>
   </Window.Resources>
-  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="30,18">
+  <Grid Margin="24,16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="4,0,12,8">
     <StackPanel>
       <DockPanel Margin="0,6,0,20">
         <Viewbox Width="38" Height="38" Margin="0,0,12,0">
           <Canvas Width="36" Height="36">
-            <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"
+            <Path x:Name="Logo" Stroke="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"
                   StrokeThickness="2.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                   Data="M22,5 L16,2 2,7 V17 Q2,27 16,34 Q30,27 30,17 V15 M9,17 L14,22 22,12"/>
-            <Path Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"
+            <Path Fill="{Binding Stroke, ElementName=Logo}"
                   Data="M28,0 Q28,7 35,7 Q28,7 28,14 Q28,7 21,7 Q28,7 28,0 Z"/>
           </Canvas>
         </Viewbox>
         <TextBlock Text="privr" FontSize="24" FontWeight="SemiBold" VerticalAlignment="Center"/>
-        <TextBlock Text="Local preview" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+        <Button Content="_Settings" Click="OpenSettings" Padding="12,6" HorizontalAlignment="Right"/>
       </DockPanel>
+      <Expander x:Name="Settings" Header="Settings" Visibility="Collapsed" Expanded="SettingsExpanded" Margin="0,0,0,14">
+        <StackPanel Margin="4,8">
+          <WrapPanel>
+            <StackPanel Margin="0,0,16,8">
+              <TextBlock Text="Appearance"/>
+              <ComboBox x:Name="Appearance" AutomationProperties.Name="Appearance" Width="146" SelectionChanged="StyleChanged">
+                <ComboBoxItem Content="System"/><ComboBoxItem Content="Light"/><ComboBoxItem Content="Dark"/>
+              </ComboBox>
+            </StackPanel>
+            <StackPanel Margin="0,0,0,8">
+              <TextBlock Text="Shield accent"/>
+              <ComboBox x:Name="Accent" AutomationProperties.Name="Shield accent" Width="146" SelectionChanged="StyleChanged">
+                <ComboBoxItem Content="System"/><ComboBoxItem Content="Graphite"/><ComboBoxItem Content="Blue"/>
+                <ComboBoxItem Content="Teal"/><ComboBoxItem Content="Plum"/>
+              </ComboBox>
+            </StackPanel>
+          </WrapPanel>
+          <TextBlock x:Name="BuildInfo" Margin="0,8,0,6"/>
+          <TextBlock Text="Updates the CLI only. Contacts GitHub when you check or install."/>
+          <Button x:Name="CheckUpdate" HorizontalAlignment="Left" Content="Check for _updates" Padding="14,7" Margin="0,8" Click="UpdateClicked"/>
+          <TextBlock x:Name="UpdateStatus" AutomationProperties.LiveSetting="Polite"/>
+        </StackPanel>
+      </Expander>
       <TextBlock Text="Clean &amp; protect" FontSize="32" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level1"/>
       <TextBlock Margin="0,8,0,0" Text="Review quick cleanup and low-impact privacy changes. Nothing changes on this screen."/>
       <TextBlock Style="{StaticResource Heading}" Text="Privacy" AutomationProperties.HeadingLevel="Level2"/>
       <TextBlock x:Name="PrivacyStatus" AutomationProperties.LiveSetting="Polite" Text="Checking settings..."/>
-      <ItemsControl x:Name="Fixes" AutomationProperties.Name="Available privacy fixes"/>
+      <CheckBox x:Name="AllFixes" Content="All available _fixes" Click="SelectGroup" Margin="0,8,0,2"/>
+      <ItemsControl Margin="18,0,0,0" x:Name="Fixes" AutomationProperties.Name="Available privacy fixes"/>
       <TextBlock Style="{StaticResource Heading}" Text="Caches" AutomationProperties.HeadingLevel="Level2"/>
       <TextBlock x:Name="FileStatus" AutomationProperties.LiveSetting="Polite" Text="Measuring caches..."/>
-      <Expander Header="View cache estimates" Margin="0,10,0,0">
+      <CheckBox x:Name="AllCaches" Content="All available _caches" Click="SelectGroup" Margin="0,8,0,2"/>
+      <Expander Header="Choose caches" Margin="18,6,0,0">
         <ItemsControl x:Name="Files" AutomationProperties.Name="Quick cleanup targets"/>
       </Expander>
       <CheckBox x:Name="IncludeTemp" Content="Include eligible _temporary files" Margin="0,14,0,4"
@@ -44,14 +74,20 @@
       <TextBlock x:Name="TempStatus" AutomationProperties.LiveSetting="Polite" Text="Checking older temporary files separately..."/>
       <ItemsControl x:Name="TempFiles" AutomationProperties.Name="Temporary file estimates"/>
       <TextBlock Text="Logins, downloads and browsing history stay. Some caches will download again." Margin="0,12,0,24"/>
+      <Expander Header="Preview command">
+        <TextBox x:Name="Command" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" AutomationProperties.Name="Read-only preview command" Margin="0,6,0,0"/>
+      </Expander>
+    </StackPanel>
+    </ScrollViewer>
+    <StackPanel Grid.Row="1">
       <Separator/>
-      <TextBlock Margin="0,16,0,12" Text="The terminal checks again and asks once. Deletion is permanent. You can undo settings there for up to five minutes."/>
+      <TextBlock x:Name="Selected" FontWeight="SemiBold" Margin="0,8,0,4" AutomationProperties.LiveSetting="Polite"/>
+      <TextBlock Margin="0,0,0,8" Text="Confirm in the terminal. Deletion is permanent. Undo settings there for up to five minutes."/>
       <WrapPanel>
         <Button x:Name="Review" Content="_Review in terminal" Click="OpenTerminal" Padding="18,9" Margin="0,0,12,8" IsEnabled="False"/>
         <Button x:Name="Refresh" Content="_Stop scan" Click="Toggle" Padding="18,9" Margin="0,0,12,8"/>
         <Button Content="_Close" Click="Dismiss" Padding="18,9" Margin="0,0,0,8"/>
       </WrapPanel>
-      <TextBlock x:Name="Command" FontFamily="Consolas" Margin="0,6,0,0" Text="privr tidy --preview --exclude temp"/>
     </StackPanel>
-  </ScrollViewer>
+  </Grid>
 </Window>

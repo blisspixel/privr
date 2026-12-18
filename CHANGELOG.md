@@ -6,6 +6,14 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-18
+
+- Limit `privr tidy` to checked caches and eligible Windows settings with repeatable `--only` IDs. Skipped or unselected targets stay out of the review.
+- Verify Windows writes against exact stored bytes and the governing policy before marking the journal verified. Restart Edge after changing diagnostic data policy.
+- Group unresolved Mac privacy settings by pane and show Linux steps for applicable checks. Settings remain read-only on both platforms.
+- Bind a release update to a reviewed version with `privr update --yes --expect-release <version>`. A changed offer stops the install.
+- The source-only Windows preview adds individual choices, appearance settings and manual CLI updates. The offline HTML sample shows the repaired shield after completion. Release archives remain CLI-only.
+
 ## 0.4.0 - 2026-12-18
 
 - `privr tidy` shows quick cleanup and eligible privacy fixes together with one terminal confirmation. Use `--exclude dev` to keep developer caches. JSON and redirected output only preview.

@@ -22,6 +22,7 @@ second call.
 ```text
 privr
 privr tidy [--preview] [--details] [--files-only | --settings-only] [--exclude <category-or-id>]...
+privr tidy [--preview] [--details] --only <id> [--only <id>]...
 privr inspect <firefox|workspace|homebrew>
 privr check [<section>] [--details] [--profile <name> | --policy <path>] [--control <id-or-prefix>]
             [--section <name>] [--all]
@@ -278,6 +279,12 @@ JSON, or a redirected input or output stream always produces a preview.
 The JSON object has `schema: 1`, `preview: true` and `review`. A null
 `files` or `privacy` means that phase was not requested. Skipped rows do
 not count toward the estimate. Use `--details` to see IDs and tradeoffs.
+
+Use `--only` once per exact ID to limit both inspection and approval. For
+example, `privr tidy --only dev.residue.cargo-cache --only windows.advertising.id`
+reviews only those two targets on Windows. The ordinary eligibility rules
+still apply. Prefixes, categories, duplicate IDs and mixing `--only` with
+exclusions or phase filters are refused. An empty result never widens scope.
 
 Use `--exclude dev` to keep packages for offline use. Repeat the option
 for additional categories or exact quick IDs. Unknown exclusions refuse
@@ -548,6 +555,11 @@ Release mode reads the latest release from
 `curl` (HTTPS only, user configuration ignored) and compares its
 `vMAJOR.MINOR.PATCH` tag with the running version. A draft, pre-release, or
 malformed response is a failed observation (exit `3`), never "up to date".
+
+For a two-step installation, read `privr update --check --format json`.
+For release mode only, pass the reviewed version to
+`privr update --yes --expect-release <version>`. A different latest version
+or a source installation stops the update before downloading an archive.
 
 `update --check` changes nothing. It exits `0` when the running version equals
 or is newer than the latest release, and `1` when a newer release exists.

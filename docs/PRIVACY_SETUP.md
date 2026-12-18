@@ -68,6 +68,8 @@ and [Improve Siri & Dictation](https://support.apple.com/guide/mac-help/mh40584/
 where available. Under **Apple Advertising**, disable
 [Personalized Ads](https://support.apple.com/en-us/105131). Local diagnostic
 logs can still exist. Their presence cannot establish the sharing preference.
+Where offered, review [iCloud analytics and assistive voice sample sharing](https://support.apple.com/guide/mac-help/mchl211c911f/mac)
+in the same pane. Leave Background Security Improvements enabled.
 
 Review **General > Storage**. [Apple's storage options](https://support.apple.com/guide/mac-help/change-storage-settings-mchl3d437fbc/mac)
 can move files into iCloud or permanently empty Trash. Decide separately whether

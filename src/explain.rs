@@ -552,6 +552,7 @@ pub fn privacy_steps(platform: crate::model::host::Platform) -> Vec<&'static str
         ]),
         Platform::Macos => steps.extend([
             "System Settings > Privacy & Security > Analytics & Improvements. Turn off Share Mac Analytics, Share with app developers and Improve Siri & Dictation where offered.",
+            "In the same pane, turn off Share iCloud Analytics and Improve Assistive Voice Features if available. Leave managed options alone.",
             "Under Privacy & Security > Apple Advertising, turn off Personalized Ads. Apple apps may still show ads.",
             "Review System Settings > General > Storage. Treat automatic Trash removal and iCloud storage changes as separate decisions. Keep recovery data.",
         ]),

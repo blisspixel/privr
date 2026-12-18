@@ -685,7 +685,7 @@ fn tidy_is_read_only_in_pipes_and_excludes_before_review() {
             .cleanup_command()
             .args(["tidy", "--files-only"])
             .args(args)
-            .write_stdin("yes\\n")
+            .write_stdin("yes\n")
             .assert()
             .success();
         let text = String::from_utf8(output.get_output().stdout.clone()).unwrap();
@@ -713,6 +713,68 @@ fn tidy_is_read_only_in_pipes_and_excludes_before_review() {
         .assert()
         .code(2);
     assert!(file.exists());
+}
+
+#[test]
+fn tidy_only_accepts_exact_quick_ids_and_never_expands_the_selection() {
+    let storage = DoctorStorage::new();
+    let first = storage.0.join(".cargo/registry/cache/canary.crate");
+    let second = storage.0.join(if cfg!(windows) {
+        "npm-cache/_cacache/file"
+    } else {
+        ".npm/_cacache/file"
+    });
+    for path in [&first, &second] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"test").unwrap();
+    }
+    let cargo = "dev.residue.cargo-cache";
+    let npm = "dev.residue.npm-cache";
+    for (extra, count) in [(vec![], 1), (vec!["--only", npm], 2)] {
+        let result = storage
+            .cleanup_command()
+            .args(["tidy", "--only", cargo, "--format", "json"])
+            .args(extra)
+            .write_stdin("yes\n")
+            .assert()
+            .success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert!(report["review"]["privacy"].is_null());
+        let files = report["review"]["files"].as_array().unwrap();
+        assert_eq!(files.len(), count);
+        assert!(files.iter().any(|row| row["id"] == cargo));
+        assert_eq!(files.iter().any(|row| row["id"] == npm), count == 2);
+    }
+    for id in [
+        "dev",
+        "dev.residue",
+        "windows.browser.edge",
+        "windows.security.ncsi-probing",
+        "windows.residue.recycle-bin",
+        "../path",
+        cargo,
+    ] {
+        storage
+            .cleanup_command()
+            .args(["tidy", "--only", cargo, "--only", id])
+            .write_stdin("yes\n")
+            .assert()
+            .code(5);
+    }
+    for flag in [
+        vec!["--settings-only"],
+        vec!["--files-only"],
+        vec!["--exclude", "temp"],
+    ] {
+        storage
+            .cleanup_command()
+            .args(["tidy", "--only", cargo])
+            .args(flag)
+            .assert()
+            .code(2);
+    }
+    assert!(first.exists() && second.exists());
 }
 
 #[test]

@@ -19,12 +19,14 @@ use crate::{OutputFormat, platform, ui::Ui};
 const WRITE_ERROR: &str = "Cannot display review or result.";
 const RETAINED: &str = "Could not retire the completed record. Check 'privr history'.";
 const CHANGED: &str = "Selection changed. Review again with 'privr tidy'.";
+const FIXES: [&str; 2] = ["windows.advertising.id", catalog::EDGE_ID];
 const UNDO: Duration = Duration::from_secs(300);
 
 pub(crate) struct Options {
     pub files_only: bool,
     pub settings_only: bool,
     pub exclude: Vec<String>,
+    pub only: Vec<String>,
     pub details: bool,
     pub format: OutputFormat,
 }
@@ -58,11 +60,24 @@ struct Review {
 }
 
 fn targets(options: &Options) -> Result<Vec<ResidueSpec>, &'static str> {
+    if !options.only.is_empty()
+        && (options.files_only || options.settings_only || !options.exclude.is_empty())
+    {
+        return Err("Use --only without other selection flags.");
+    }
     if options.settings_only {
         return Ok(vec![]);
     }
     let mut specs = residue::select_residue_targets(PurgeMode::Aggressive, &[], &["quick".into()]);
     specs.retain(|(s, selected, _)| *selected && !s.requires_risk_ack && !s.requires_elevation);
+    for (i, id) in options.only.iter().enumerate() {
+        let file = specs.iter().any(|(s, _, _)| s.id == *id);
+        let fix = FIXES.contains(&id.as_str()) && catalog::all().iter().any(|c| c.spec.id == *id);
+        if (!file && !fix) || options.only[..i].contains(id) {
+            return Err("Unknown or repeated tidy ID. See 'privr tidy --preview --details'.");
+        }
+    }
+    specs.retain(|(s, _, _)| options.only.is_empty() || options.only.contains(&s.id));
     let matches = |s: &ResidueSpec, name: &String| {
         s.id == *name || residue::matches_category_filter(s.category, name)
     };
@@ -104,10 +119,7 @@ fn inventory(specs: &[ResidueSpec], mut update: impl FnMut(String)) -> Vec<Space
 
 pub(crate) fn eligible(host: &HostFacts, c: &Control, r: &ControlResult) -> bool {
     matches!(host.managed, Fact::Known(Management::Unmanaged))
-        && matches!(
-            c.spec.id.as_str(),
-            "windows.advertising.id" | "windows.browser.edge.telemetry"
-        )
+        && FIXES.contains(&c.spec.id.as_str())
         && c.spec.id == r.id
         && !c.requires_elevation()
         && c.apply.is_some()
@@ -136,6 +148,7 @@ fn settings(ctx: &Context, ids: &[String]) -> (Summary, Vec<Fix>) {
     let fixes = report
         .results
         .into_iter()
+        .filter(|r| ids.is_empty() || ids.contains(&r.id))
         .filter_map(|r| {
             let c = controls.iter().find(|c| eligible(ctx.host, c, &r))?;
             Some(Fix {
@@ -195,17 +208,24 @@ impl Review {
             }
         }
         if let Some(s) = self.privacy {
-            writeln!(
-                out,
-                "Privacy   {} passing  |  {} fixes  |  {} other drift  |  {} review  |  {} unknown",
-                s.pass,
-                self.fixes.len(),
-                s.drift.saturating_sub(self.fixes.len()),
-                s.review,
-                s.concealed()
-            )?;
+            let n = self.fixes.len();
+            let mut counts = vec![format!("{} {}", n, count_label(n, "fix", "fixes"))];
+            for (count, label) in [
+                (s.pass, "passing"),
+                (s.drift.saturating_sub(n), "other drift"),
+                (s.review, "review"),
+                (s.concealed(), "unknown"),
+            ] {
+                if count > 0 {
+                    counts.push(format!("{count} {label}"));
+                }
+            }
+            writeln!(out, "Privacy   {}", counts.join("  |  "))?;
             for fix in &self.fixes {
                 writeln!(out, "  {}  ({} -> {})", fix.title, fix.from, fix.to)?;
+                if fix.id == catalog::EDGE_ID && !details {
+                    writeln!(out, "    Restart Edge after changing this policy.")?;
+                }
                 if details {
                     writeln!(out, "    {}  {}", fix.id, fix.tradeoff)?;
                     if let Some(note) = &fix.note {
@@ -262,13 +282,19 @@ pub(crate) fn run(
     let specs = targets(&options)?;
     let mut progress = ui.spinner_for("Checking this device...", options.format);
     let mut review = Review::default();
-    if !options.files_only {
+    let ids: Vec<_> = options
+        .only
+        .iter()
+        .filter(|id| FIXES.contains(&id.as_str()))
+        .cloned()
+        .collect();
+    if !options.files_only && (options.only.is_empty() || !ids.is_empty()) {
         let host = platform::discover();
-        let (summary, fixes) = settings(&Context::live(&host), &[]);
+        let (summary, fixes) = settings(&Context::live(&host), &ids);
         review.privacy = Some(summary);
         review.fixes = fixes;
     }
-    if !options.settings_only {
+    if !options.settings_only && (options.only.is_empty() || !specs.is_empty()) {
         review.files = Some(inventory(&specs, |text| progress.update(text)));
     }
     progress.finish();
@@ -349,7 +375,20 @@ pub(crate) fn run(
         let host = platform::discover();
         let ctx = Context::live(&host);
         let tx = apply(&ctx, dir, &review.fixes)?;
-        writeln!(out, "Verified {} settings.", tx.operations.len()).map_err(|_| WRITE_ERROR)?;
+        writeln!(
+            out,
+            "Verified {} {}.",
+            tx.operations.len(),
+            count_label(tx.operations.len(), "setting", "settings")
+        )
+        .map_err(|_| WRITE_ERROR)?;
+        if tx
+            .operations
+            .iter()
+            .any(|op| op.control_id == catalog::EDGE_ID)
+        {
+            writeln!(out, "{}", catalog::EDGE_RESTART).map_err(|_| WRITE_ERROR)?;
+        }
         if wait_for_undo(out).map_err(|_| WRITE_ERROR)? {
             let host = platform::discover();
             let restored = restore(&Context::live(&host), dir, &tx)?;
@@ -394,11 +433,10 @@ fn apply(ctx: &Context, dir: &Path, fixes: &[Fix]) -> Result<TransactionJournal,
             .iter()
             .find(|c| c.spec.id == fix.id)
             .ok_or(failed)?;
-        let write = c.apply.ok_or(failed)?;
         tx.apply_operation(
             &fix.id,
             |tx| journal::save_transaction_in(dir, tx),
-            |prepare| write(ctx, prepare),
+            |prepare| c.apply_verified(ctx, prepare),
         )
         .map_err(|_| failed)?;
         let result = Report::build_with_context(

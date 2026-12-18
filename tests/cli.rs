@@ -551,6 +551,48 @@ fn residue_index_lists_all_compiled_targets_even_on_an_empty_machine() {
 }
 
 #[test]
+fn tidy_is_read_only_in_pipes_and_excludes_before_review() {
+    let fixture = DoctorStorage::new();
+    let dir = fixture.0.join(".cargo/registry/cache");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("hidden-canary.crate");
+    std::fs::write(&file, b"test").unwrap();
+    let preview = |args: &[&str]| {
+        let output = fixture
+            .cleanup_command()
+            .args(["tidy", "--files-only"])
+            .args(args)
+            .write_stdin("yes\\n")
+            .assert()
+            .success();
+        let text = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+        assert!(!text.contains("hidden-canary"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"test");
+        text
+    };
+    let text = preview(&[]);
+    assert!(text.contains("Preview only") && text.contains("4 B"));
+    let json: serde_json::Value = serde_json::from_str(&preview(&["--format", "json"])).unwrap();
+    assert_eq!(json["preview"], true);
+    assert!(json["review"]["privacy"].is_null());
+    assert_eq!(json["review"]["files"][0]["id"], "dev.residue.cargo-cache");
+    assert!(!preview(&["--exclude", "dev", "--preview"]).contains("Cargo"));
+    assert!(!preview(&["--exclude", "dev.residue.cargo-cache", "--no-input"]).contains("Cargo"));
+    fixture
+        .cleanup_command()
+        .args(["tidy", "--files-only", "--exclude", "made-up"])
+        .assert()
+        .code(5)
+        .stderr(predicate::str::contains("Unknown exclusion"));
+    fixture
+        .cleanup_command()
+        .args(["tidy", "--files-only", "--settings-only"])
+        .assert()
+        .code(2);
+    assert!(file.exists());
+}
+
+#[test]
 fn quick_cleanup_preserves_history_credentials_and_unrelated_data() {
     let storage = DoctorStorage::new();
     let root = &storage.0;

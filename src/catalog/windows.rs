@@ -3451,6 +3451,55 @@ mod tests {
     }
 
     #[test]
+    fn tidy_only_offers_verified_user_drift() {
+        let mut host = windows_host();
+        let registry = recording(vec![
+            absent_at(ADVERTISING_POLICY),
+            (
+                ADVERTISING_USER,
+                Evidence::Present {
+                    source: ManagementSource::User,
+                    value: RawValue::u32(1),
+                },
+            ),
+        ]);
+        let c = advertising_id();
+        let mut result = evaluate(
+            &c.spec,
+            Mode::Enforce,
+            &c.observe(&recorded(&host, &registry)),
+            &host,
+            Exception::None,
+        );
+        assert!(crate::tidy::eligible(&host, &c, &result));
+        for outcome in [
+            Outcome::Review,
+            Outcome::Pass,
+            Outcome::Unknown,
+            Outcome::Error,
+        ] {
+            result.outcome = outcome;
+            assert!(!crate::tidy::eligible(&host, &c, &result));
+        }
+        result.outcome = Outcome::Drift;
+        for source in [
+            ManagementSource::LocalPolicy,
+            ManagementSource::GroupPolicy,
+            ManagementSource::Mdm,
+            ManagementSource::Unknown,
+        ] {
+            result.management_source = source;
+            assert!(!crate::tidy::eligible(&host, &c, &result));
+        }
+        result.management_source = ManagementSource::User;
+        result.confident = false;
+        assert!(!crate::tidy::eligible(&host, &c, &result));
+        result.confident = true;
+        host.managed = Fact::Known(crate::model::host::Management::Managed(vec![]));
+        assert!(!crate::tidy::eligible(&host, &c, &result));
+    }
+
+    #[test]
     fn error_reporting_probe_reads_policy() {
         let host = windows_host();
         let present = recording(vec![(

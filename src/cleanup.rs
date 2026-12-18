@@ -17,6 +17,20 @@ pub(crate) fn execute(
     journal_dir: &Path,
     mut on_saved: impl FnMut(&CleanupJournal),
 ) -> Result<PurgeReport, String> {
+    execute_recorded(mode, targets, trim, journal_dir, |journal| {
+        if let Some(snapshot) = &journal.cleanup {
+            on_saved(snapshot);
+        }
+    })
+}
+
+pub(crate) fn execute_recorded(
+    mode: PurgeMode,
+    targets: &[ResidueSpec],
+    trim: bool,
+    journal_dir: &Path,
+    mut saved: impl FnMut(&TransactionJournal),
+) -> Result<PurgeReport, String> {
     let (_signals, cancellation) = SignalGuard::begin()?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -44,16 +58,20 @@ pub(crate) fn execute(
             trim: trim.then_some(CleanupStatus::Pending),
         }),
     };
+    let mut first = true;
     run_with(
         journal,
         mode,
         targets,
         &cancellation,
         |journal| {
-            crate::journal::save_transaction_in(journal_dir, journal)?;
-            if let Some(snapshot) = &journal.cleanup {
-                on_saved(snapshot);
+            if first {
+                first = false;
+                crate::journal::initialize_transaction(journal_dir, journal)?;
+            } else {
+                crate::journal::save_transaction_in(journal_dir, journal)?;
             }
+            saved(journal);
             Ok(())
         },
         crate::platform::purge_residue_target,

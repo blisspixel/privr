@@ -103,6 +103,7 @@ const rows=[
 const screens={home:'Home',review:'Review',run:'Cleaning',result:'Result',privacy:'Privacy',settings:'Settings'};
 const nav={home:'Home',clean:'Cleanup',privacy:'Privacy'};
 const selected=new Set(rows.map((_,i)=>i));
+let scanStage=0;
 let current='home',timer,step=0,stopped=false,combined=true,deadline=0,didFix=false;
 const fixes=new Set([0,1]),changed=new Set();
 const options=[['Advertising identifier','Turn off personalized ads in supported apps.'],['Edge optional diagnostics','Disable optional reports. Required service data may still be sent.']];
@@ -132,7 +133,7 @@ function pick(id,i,name,desc,tail,checked){
  return '<label class="row"><input type="checkbox" data-'+id+'="'+i+'" '+(checked?'checked':'')+'><span><b>'+name+'</b><small>'+desc+'</small></span><strong>'+tail+'</strong></label>';
 }
 function fixRows(){
- return options.map(([title,explain],i)=>changed.has(i)?group(title,'Verified off.',icon('check')):pick('fix',i,title,explain,'Off',fixes.has(i))).join('');
+ return options.map(([title,explain],i)=>changed.has(i)?group(title,'Verified off.',icon('check')):pick('fix',i,title,explain,'Turn off',fixes.has(i))).join('');
 }
 function timeLeft(){
  const n=Math.ceil((deadline-Date.now())/1000);
@@ -143,7 +144,7 @@ function undoBar(){
 }
 setInterval(()=>{
  if(deadline && Date.now()>=deadline){
-   deadline=0;if($('#undo'))$('#undo').textContent='Undo expired. The new settings stay in effect.';
+   deadline=0;reversible=[];if($('#undo'))$('#undo').textContent='Undo expired. The new settings stay in effect.';
  }
  if($('#clock'))$('#clock').textContent=timeLeft();
 },500);
@@ -161,9 +162,9 @@ function draw(page,focus=true){
  switch(page){
  case 'home':
  view.innerHTML='<div class="hero"><div>'+heading('Clean & protect','Clear clutter and switch off optional tracking in one review.')+
- button(spark+'Clean & protect','review','primary')+'</div>'+$('#drawing').innerHTML+'</div>'+
- '<div class="line">'+icon('clean')+'<div><h2>Cleanup only</h2><p>Reclaim space from caches and old temporary files.</p></div>'+button('Scan '+icon('arrow'),'clean')+'</div>'+
- '<div class="line">'+icon('privacy')+'<div><h2>Privacy only</h2><p>Check what this device shares.</p></div>'+button('Check '+icon('arrow'),'privacy')+'</div>'+undoBar();break;
+ '<p role="status" id="scan"></p>'+button(spark+'Clean & protect','review','primary')+'</div>'+$('#drawing').innerHTML+'</div>'+
+ '<div class="line">'+icon('clean')+'<div><h2>Cleanup only</h2><p>Reclaim space from caches and old temporary files.</p></div>'+button('Review '+icon('arrow'),'clean')+'</div>'+
+ '<div class="line">'+icon('privacy')+'<div><h2>Privacy only</h2><p>Check what this device shares.</p></div>'+button('Review '+icon('arrow'),'privacy')+'</div>'+undoBar();break;
  case 'review':
  view.innerHTML=heading('Ready to review','Your downloads, logins, bookmarks and history stay in place.')+
  '<details open class="section"><summary id="total"></summary><div class="rows">'+
@@ -203,9 +204,10 @@ function draw(page,focus=true){
  details('Only the status flags are read. Manual items never count as passing.','privr check --details')+
  actions(button('Home','home'),changed.size<2?'<button class="primary" id="continue" data-to="apply"></button>':'');renderReview();break;
  case 'settings':
- view.innerHTML=heading('Settings','Your preferences stay on this device.')+'<div class="rows">'+group('Appearance','Follows your system by default.','<select id="theme" aria-label="App appearance">'+$('#mode').innerHTML+'</select>')+group('Privacy profile','Limit optional sharing.','Strict')+group('Activity history','No list of past cleanups.','Off')+group('Undo settings','Only the previous values are kept temporarily.','5 minutes')+group('Background activity','Scans start only when you ask.','Off')+'</div><p>This preview uses sample data. Nothing is saved when you close it.</p>'+actions(button('Reset samples','reset'),button('Done','home','primary'));
+ view.innerHTML=heading('Settings','Your preferences stay on this device.')+'<div class="rows">'+group('Appearance','Follows your system by default.','<select id="theme" aria-label="App appearance">'+$('#mode').innerHTML+'</select>')+group('Privacy profile','Limit optional sharing.','Strict')+group('Activity history','No list of past cleanups.','Off')+group('Undo settings','Only the previous values are kept temporarily.','5 minutes')+group('On open','Check quick cleanup and privacy once. No changes until approval.','On')+group('Background activity','No schedule or service.','Off')+'</div><p>This preview uses sample data. Nothing is saved when you close it.</p>'+actions(button('Reset samples','reset'),button('Done','home','primary'));
  $('#theme').value=$('#mode').value;break;
  }
+ updateScan();
  if(focus)$('h1').focus({preventScroll:true});
 }
 let reversible=[];
@@ -216,9 +218,9 @@ function go(page){
  if(page==='start')page=selected.size?'run':'apply';
  if(page==='stop'){stopped=true;page='result'}
  else if(page==='result'){stopped=false;didFix=false}
- if(page==='undo'){if(deadline>Date.now())reversible.forEach(i=>changed.delete(i));deadline=0;page='privacy'}
+ if(page==='undo'){if(deadline>Date.now())reversible.forEach(i=>changed.delete(i));deadline=0;reversible=[];page='privacy'}
  if(page==='apply'){apply();page='privacy'}
- if(page==='reset'){changed.clear();deadline=0;stopped=false;rows.forEach((_,i)=>selected.add(i));options.forEach((_,i)=>fixes.add(i));page='home'}
+ if(page==='reset'){changed.clear();deadline=0;reversible=[];stopped=false;rows.forEach((_,i)=>selected.add(i));options.forEach((_,i)=>fixes.add(i));page='home'}
  draw(page)
 }
 const dark=matchMedia('(prefers-color-scheme:dark)');
@@ -227,6 +229,13 @@ dark.addEventListener('change',()=>theme($('#mode').value));
 document.addEventListener('click',e=>{const b=e.target.closest('[data-to]');if(b)go(b.dataset.to)});
 document.addEventListener('change',e=>{const t=e.target;if(t.matches('select'))theme(t.value);if(t.dataset.fix!==undefined){fixes[t.checked?'add':'delete'](+t.dataset.fix);renderReview()}if(t.dataset.row!==undefined){selected[t.checked?'add':'delete'](+t.dataset.row);renderReview()}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')go(({run:'stop'})[current]||'home')});
+function updateScan(){
+ const status=$('#scan');
+ if(!status)return;
+ status.textContent=scanStage===0?'Checking privacy and caches locally...':scanStage===1?fixText(nextFixes().length)+' available. Measuring caches...':size(sum(2))+' selected   /   '+fixText(nextFixes().length)+' available';
+}
 theme('System');draw('home',false);
+setTimeout(()=>{scanStage=1;updateScan()},350);
+setTimeout(()=>{scanStage=2;updateScan()},1150);
 </script>
 </html>

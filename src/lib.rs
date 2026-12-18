@@ -21,6 +21,7 @@ pub mod model;
 pub mod platform;
 pub mod policy;
 mod report;
+mod tidy;
 pub mod ui;
 mod update;
 

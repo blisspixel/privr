@@ -12,6 +12,7 @@ pub(crate) const TOP_LEVEL_HELP: &str = "\
 
 Start here:
   (no command)  Check this machine and suggest the next step
+  tidy          Review quick cleanup and low-impact privacy fixes together
   clean         Preview and clean caches, temp files, and system leftovers  [purge]
 
 Privacy settings:
@@ -438,6 +439,28 @@ pub enum Command {
         /// Exact control ID, cleanup target ID, or topic (overview, score, posture, critical, privacy, residue, storage, shell). Defaults to overview.
         #[arg(value_name = "CONTROL_ID_OR_TOPIC")]
         id: Option<String>,
+    },
+    /// Review quick cleanup and reversible privacy fixes in one step.
+    ///
+    /// Only an interactive terminal can approve. JSON, pipes and --no-input
+    /// always preview. Successful runs keep no history. Undo settings during
+    /// this session for five minutes. File deletion is permanent.
+    Tidy {
+        /// Inspect without prompting or changing anything.
+        #[arg(long)]
+        preview: bool,
+        /// Skip the settings check entirely.
+        #[arg(long, conflicts_with = "settings_only")]
+        files_only: bool,
+        /// Skip cache and temporary file inspection entirely.
+        #[arg(long, conflicts_with = "exclude")]
+        settings_only: bool,
+        /// Skip a quick category or exact cleanup ID before scanning. Repeatable.
+        #[arg(long, value_name = "CATEGORY_OR_ID")]
+        exclude: Vec<String>,
+        /// Show target IDs and tradeoffs.
+        #[arg(long)]
+        details: bool,
     },
     /// Report host facts, compiled adapters, and transaction storage checks.
     #[command(

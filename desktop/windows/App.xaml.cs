@@ -21,6 +21,7 @@ public partial class App : Application
             {
                 var window = new ReviewWindow();
                 await Engine.Test();
+                await Engine.TestUpdates();
                 await window.TestReadiness();
                 window.Close();
                 Shutdown(0);
@@ -39,15 +40,23 @@ public partial class App : Application
     }
 }
 
-// Only preview JSON crosses this boundary. All mutation, validation, progress,
-// consent and undo stay in the foreground Rust terminal process.
+// Cleanup and privacy changes, consent and undo stay in the Rust terminal.
+// Only a separate explicit update action can replace the sibling CLI.
 internal enum Section { Privacy, Caches, Temp }
 
-internal static class Engine
+internal static partial class Engine
 {
     private static readonly string Exe = Path.Combine(AppContext.BaseDirectory, "privr.exe");
 
-    internal static ProcessStartInfo Terminal(bool includeTemp)
+    internal static string Target(string? id)
+    {
+        if (string.IsNullOrEmpty(id) || id.Length > 128 || !char.IsAsciiLetterLower(id[0]) ||
+            id.Any(c => !(char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '.' or '-')))
+            throw new InvalidDataException();
+        return id;
+    }
+
+    internal static ProcessStartInfo Terminal(IEnumerable<string> ids)
     {
         var start = new ProcessStartInfo(Exe)
         {
@@ -55,11 +64,14 @@ internal static class Engine
             WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { "tidy" }
         };
-        if (!includeTemp)
+        var seen = new HashSet<string>();
+        foreach (var id in ids)
         {
-            start.ArgumentList.Add("--exclude");
-            start.ArgumentList.Add("temp");
+            if (!seen.Add(Target(id))) throw new InvalidDataException();
+            start.ArgumentList.Add("--only");
+            start.ArgumentList.Add(id);
         }
+        if (seen.Count == 0) throw new InvalidDataException();
         return start;
     }
 
@@ -118,8 +130,15 @@ internal static class Engine
 
     internal static async Task Test()
     {
-        if (!Terminal(false).ArgumentList.SequenceEqual(new[] { "tidy", "--exclude", "temp" }) ||
-            !Terminal(true).ArgumentList.SequenceEqual(new[] { "tidy" })) throw new InvalidDataException();
+        const string cargo = "dev.residue.cargo-cache", tempId = "windows.residue.temp";
+        if (!Terminal([cargo]).ArgumentList.SequenceEqual(new[] { "tidy", "--only", cargo }) ||
+            !Terminal([cargo, tempId]).ArgumentList.SequenceEqual(new[] { "tidy", "--only", cargo, "--only", tempId }))
+            throw new InvalidDataException();
+        foreach (string[] bad in new string[][] { [], [""], ["--yes"], ["a b"], ["../file"], [cargo, cargo] })
+        {
+            try { Terminal(bad); throw new InvalidOperationException(); }
+            catch (InvalidDataException) { }
+        }
         foreach (var invalid in new[] { """{"schema":2,"preview":true}""", """{"schema":1,"preview":false}""" })
         {
             try { Parse(invalid, true); throw new InvalidOperationException(); }
@@ -161,6 +180,8 @@ public partial class ReviewWindow : Window
     public ReviewWindow()
     {
         InitializeComponent();
+        Appearance.SelectedIndex = Accent.SelectedIndex = 0;
+        RefreshSelection();
         ContentRendered += StartOnce;
         Closed += (_, _) => active?.Cancel();
     }
@@ -199,8 +220,9 @@ public partial class ReviewWindow : Window
                     var skip = item.GetProperty("skipped").GetBoolean();
                     var size = item.GetProperty("bytes").GetInt64();
                     if (skip) skipped++; else bytes = checked(bytes + size);
-                    list.Items.Add(new TextBlock { Text = item.GetProperty("title").GetString() +
-                        "    " + (skip ? "Skipped" : Size(size)) });
+                    if (size < 0) throw new InvalidDataException();
+                    AddOption(list, item.GetProperty("id").GetString(), item.GetProperty("title").GetString() +
+                        "    " + (skip ? "Skipped" : Size(size)), size, skip);
                 }
                 Update(status, $"{Size(bytes)} estimated   /   {skipped} targets skipped");
             }
@@ -210,10 +232,16 @@ public partial class ReviewWindow : Window
                 int Count(string key) => summary.GetProperty(key).GetInt32();
                 var unknown = Count("unknown") + Count("not_checked") + Count("error");
                 foreach (var fix in items)
-                    list.Items.Add(new TextBlock { Text = fix.GetProperty("title").GetString() +
-                        "    " + fix.GetProperty("from").GetString() + " to " + fix.GetProperty("to").GetString() });
-                Update(status, $"{Count("pass")} passing   /   {items.Length} fixes   /   " +
-                    $"{Count("drift") - items.Length} other drift   /   {Count("review")} review   /   {unknown} unknown");
+                    AddOption(list, fix.GetProperty("id").GetString(), fix.GetProperty("title").GetString() +
+                        "    " + fix.GetProperty("from").GetString() + " to " + fix.GetProperty("to").GetString() +
+                        (fix.GetProperty("id").GetString() == "windows.browser.edge.telemetry" ? ". Restart Edge after changing." : ""), 0, false);
+                var counts = new List<string> { $"{Count("pass")} passing" };
+                if (items.Length > 0) counts.Add(items.Length == 1 ? "1 fix" : $"{items.Length} fixes");
+                int other = Count("drift") - items.Length;
+                if (other > 0) counts.Add($"{other} other drift");
+                if (Count("review") > 0) counts.Add($"{Count("review")} review");
+                if (unknown > 0) counts.Add($"{unknown} unknown");
+                Update(status, string.Join("   /   ", counts));
             }
             return true;
         }
@@ -233,26 +261,130 @@ public partial class ReviewWindow : Window
         _ => $"{n} B"
     };
 
+    private sealed record Choice(string Id, long Bytes);
+    private bool ready;
+    private bool installing;
+
+    private void AddOption(ItemsControl list, string? id, string text, long bytes, bool skip)
+    {
+        var box = new CheckBox
+        {
+            Content = new TextBlock { Text = text },
+            IsEnabled = !skip,
+            IsChecked = !skip,
+            Margin = new Thickness(0, 4, 0, 2),
+            Tag = new Choice(Engine.Target(id), bytes)
+        };
+        System.Windows.Automation.AutomationProperties.SetName(box, text);
+        box.Checked += SelectionChanged;
+        box.Unchecked += SelectionChanged;
+        list.Items.Add(box);
+    }
+
+    private static IEnumerable<CheckBox> Available(ItemsControl list) =>
+        list.Items.OfType<CheckBox>().Where(item => item.IsEnabled);
+
+    private static IEnumerable<Choice> Chosen(ItemsControl list) =>
+        Available(list).Where(item => item.IsChecked == true).Select(item => (Choice)item.Tag);
+
+    private IEnumerable<Choice> Selection() =>
+        Chosen(Fixes).Concat(Chosen(Files)).Concat(TempSelected ? Chosen(TempFiles) : []);
+
+    private void SelectGroup(object sender, RoutedEventArgs e)
+    {
+        var group = (CheckBox)sender;
+        bool on = group.IsChecked == true;
+        var list = group == AllCaches ? Files : Fixes;
+        foreach (var item in Available(list)) item.IsChecked = on;
+        RefreshSelection();
+    }
+
+    private static void SyncGroup(ItemsControl list, CheckBox group)
+    {
+        int all = Available(list).Count(), selected = Chosen(list).Count();
+        group.Visibility = all > 0 ? Visibility.Visible : Visibility.Collapsed;
+        group.IsChecked = selected == 0 ? false : selected == all ? true : null;
+    }
+
+    private void RefreshSelection()
+    {
+        SyncGroup(Files, AllCaches);
+        SyncGroup(Fixes, AllFixes);
+        TempFiles.Visibility = TempSelected ? Visibility.Visible : Visibility.Collapsed;
+        var selected = Selection().ToArray();
+        Review.IsEnabled = ready && !installing && selected.Length > 0;
+        Command.Text = "";
+        if (!Review.IsEnabled)
+        {
+            Update(Selected, installing ? "Updating the CLI..." : !ready ? "Waiting for caches and privacy." :
+                selected.Length == 0 && !Available(Files).Any() && !Available(Fixes).Any() && !IncludeTemp.IsEnabled ?
+                "No quick changes available." : "Select a cache or setting to review.");
+            return;
+        }
+        try
+        {
+            var args = Engine.Terminal(selected.Select(item => item.Id)).ArgumentList;
+            Command.Text = "privr tidy --preview " + string.Join(" ", args.Skip(1));
+            int fixes = Chosen(Fixes).Count();
+            var parts = new List<string>();
+            if (selected.Length > fixes) parts.Add(Size(selected.Sum(item => item.Bytes)));
+            if (fixes > 0) parts.Add(fixes == 1 ? "1 privacy fix" : $"{fixes} privacy fixes");
+            Update(Selected, string.Join(" and ", parts) + " selected");
+        }
+        catch (Exception)
+        {
+            Review.IsEnabled = false;
+            Command.Text = "";
+            Update(Selected, "Inconsistent selection. Check again.");
+        }
+    }
+
     internal async Task TestReadiness()
     {
+        foreach (int mode in new[] { 1, 2, 0 }) Appearance.SelectedIndex = mode;
+        foreach (int color in new[] { 1, 2, 3, 4, 0 }) Accent.SelectedIndex = color;
+        const string regular = "privr tidy --preview --only windows.advertising.id --only dev.residue.cargo-cache";
+        void Seed(Section section)
+        {
+            if (section == Section.Caches)
+            {
+                AddOption(Files, "dev.residue.cargo-cache", "Cargo", 3, false);
+                AddOption(Files, "dev.residue.npm-cache", "Skipped", 1, true);
+            }
+            else if (section == Section.Privacy) AddOption(Fixes, "windows.advertising.id", "Ad ID", 0, false);
+            else AddOption(TempFiles, "windows.residue.temp", "Temp", 2, false);
+        }
         var slow = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var scan = Scan((section, _) => section == Section.Temp ? slow.Task : Task.FromResult(true));
-        if (!Review.IsEnabled || IncludeTemp.IsEnabled || TempSelected || scan.IsCompleted)
+        var scan = Scan((section, _) =>
+        {
+            Seed(section);
+            return section == Section.Temp ? slow.Task : Task.FromResult(true);
+        });
+        if (!Review.IsEnabled || IncludeTemp.IsEnabled || TempSelected || scan.IsCompleted || Command.Text != regular)
             throw new InvalidOperationException();
         slow.SetResult(true);
         await scan;
-        if (!IncludeTemp.IsEnabled || TempSelected || !Command.Text.EndsWith("--exclude temp", StringComparison.Ordinal))
+        if (!IncludeTemp.IsEnabled || TempSelected || Command.Text != regular)
             throw new InvalidOperationException();
         IncludeTemp.IsChecked = true;
-        if (!TempSelected || Command.Text != "privr tidy --preview") throw new InvalidOperationException();
-        await Scan((section, _) => Task.FromResult(section != Section.Temp));
-        if (!Review.IsEnabled || IncludeTemp.IsEnabled || TempSelected || !Command.Text.EndsWith("--exclude temp", StringComparison.Ordinal))
+        if (!TempSelected || Command.Text != regular + " --only windows.residue.temp")
+            throw new InvalidOperationException();
+        Available(Files).Single().IsChecked = false;
+        if (Command.Text.Contains("dev.residue") || Selected.Text.Contains("5 B")) throw new InvalidOperationException();
+        IncludeTemp.IsChecked = false;
+        if (Command.Text != "privr tidy --preview --only windows.advertising.id") throw new InvalidOperationException();
+        Available(Fixes).Single().IsChecked = false;
+        if (Review.IsEnabled || Command.Text.Length != 0) throw new InvalidOperationException();
+        await Scan((section, _) => { Seed(section); return Task.FromResult(section != Section.Temp); });
+        if (!Review.IsEnabled || IncludeTemp.IsEnabled || TempSelected || Command.Text != regular)
             throw new InvalidOperationException();
         foreach (var failure in new[] { Section.Privacy, Section.Caches })
         {
-            await Scan((section, _) => Task.FromResult(section != failure));
+            await Scan((section, _) => { Seed(section); return Task.FromResult(section != failure); });
             if (Review.IsEnabled || IncludeTemp.IsEnabled) throw new InvalidOperationException();
         }
+        await Scan((_, _) => Task.FromResult(true));
+        if (Review.IsEnabled || IncludeTemp.IsEnabled) throw new InvalidOperationException();
     }
 
     private Task Scan() => Scan(LoadSection);
@@ -263,16 +395,22 @@ public partial class ReviewWindow : Window
         using var request = new CancellationTokenSource();
         active = request;
         Refresh.Content = "_Stop scan";
-        Review.IsEnabled = false;
+        ready = false;
+        Fixes.Items.Clear();
+        Files.Items.Clear();
+        TempFiles.Items.Clear();
+        RefreshSelection();
         IncludeTemp.IsChecked = false;
         IncludeTemp.IsEnabled = false;
         var privacy = load(Section.Privacy, request.Token);
         var files = load(Section.Caches, request.Token);
         var temp = load(Section.Temp, request.Token);
         var results = await Task.WhenAll(privacy, files);
-        Review.IsEnabled = !request.IsCancellationRequested && results.All(ok => ok);
+        ready = !request.IsCancellationRequested && results.All(ok => ok);
+        RefreshSelection();
         // Never broaden an enabled action when a slower scan finishes.
-        IncludeTemp.IsEnabled = await temp && !request.IsCancellationRequested && Review.IsEnabled;
+        IncludeTemp.IsEnabled = await temp && !request.IsCancellationRequested && ready && Available(TempFiles).Any();
+        RefreshSelection();
         Refresh.Content = "_Check again";
         active = null;
     }
@@ -295,14 +433,15 @@ public partial class ReviewWindow : Window
 
     private void SelectionChanged(object sender, RoutedEventArgs e)
     {
-        Command.Text = TempSelected ? "privr tidy --preview" : "privr tidy --preview --exclude temp";
+        RefreshSelection();
     }
 
     private void OpenTerminal(object sender, RoutedEventArgs e)
     {
         try
         {
-            using var terminal = Process.Start(Engine.Terminal(TempSelected)) ?? throw new InvalidOperationException();
+            if (!ready || installing) return;
+            using var terminal = Process.Start(Engine.Terminal(Selection().Select(item => item.Id))) ?? throw new InvalidOperationException();
             Close();
         }
         catch (Exception)

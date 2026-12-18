@@ -20,6 +20,9 @@ mod windows;
 /// Schema version for compiled control definitions.
 pub const CATALOG_SCHEMA: u8 = 1;
 
+pub(crate) const EDGE_ID: &str = "windows.browser.edge.telemetry";
+pub(crate) const EDGE_RESTART: &str = "Restart Edge after a policy change. The policy check cannot confirm what a running browser loaded.";
+
 use crate::engine::evaluate::{ControlSpec, Resolution};
 use crate::model::host::HostFacts;
 
@@ -121,6 +124,70 @@ pub struct Control {
 impl Control {
     pub fn observe(&self, context: &Context) -> Resolution {
         (self.probe)(context)
+    }
+
+    /// Return only after both the adapter's exact readback and the full
+    /// control probe agree. A matching user value can be shadowed by policy.
+    /// The journal must still be unverified if either step fails.
+    pub(crate) fn apply_verified(
+        &self,
+        context: &Context,
+        prepare: &mut PrepareOperation,
+    ) -> Result<(), String> {
+        use crate::model::outcome::{Exception, Mode, Outcome, Remediation};
+        let write = self.apply.ok_or("No automatic change available")?;
+        let before = self.observe(context);
+        let check = crate::engine::evaluate::evaluate(
+            &self.spec,
+            Mode::Enforce,
+            &before,
+            context.host,
+            Exception::None,
+        );
+        if check.outcome != Outcome::Drift
+            || !check.confident
+            || check.remediation != Remediation::Automatic
+        {
+            return Err("The setting changed or is no longer writable. Review again.".into());
+        }
+        write(context, prepare)?;
+        self.verify_change(context)
+    }
+
+    pub(crate) fn verify_change(&self, context: &Context) -> Result<(), String> {
+        use crate::model::outcome::{Exception, Mode, Outcome, Remediation, Support};
+        let observation = self.observe(context);
+        let result = crate::engine::evaluate::evaluate(
+            &self.spec,
+            Mode::Enforce,
+            &observation,
+            context.host,
+            Exception::None,
+        );
+        // Unknown management permits a per-user store only. A governing
+        // machine policy uses a different guard, even if its value agrees.
+        let user_store = observation.write_guard
+            == Some(crate::engine::evaluate::WriteGuard::PolicyStore(
+                crate::model::host::PolicyStore::User,
+            ));
+        if result.outcome != Outcome::Pass
+            || !result.confident
+            || result.support != Support::Verified
+            || result.ineffective.is_some()
+            || result.remediation != Remediation::Automatic
+            || !matches!(
+                result.management_source,
+                crate::model::host::ManagementSource::User
+                    | crate::model::host::ManagementSource::LocalPolicy
+            ) && !(user_store
+                && result.management_source == crate::model::host::ManagementSource::Unknown)
+        {
+            return Err(
+                "Could not verify the governing setting after writing. Check the recovery record."
+                    .into(),
+            );
+        }
+        Ok(())
     }
 
     pub fn rollback(

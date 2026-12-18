@@ -10,6 +10,24 @@ screens use sample data, kept in memory. No files are inspected. The
 [Windows experiment](../desktop/windows) below uses real read-only CLI
 previews. Neither is bundled in a release.
 
+The preview sets the outer window size from the viewport. Navigation stays
+in place while the middle pane scrolls. The action bar stays visible as
+details expand. Temporary files start unchecked. A delayed estimate never
+selects them. After a simulated run, the next review retains skipped and
+unstarted files. Each settings change has its own five-minute deadline.
+A chipped shield marks work to review. The repaired shield marks completion
+of the selected sample items only. Undo, skipped files and interrupted runs
+do not show success. Try **Settings > Simulate a file in use** for a partial
+result. Use **Reset samples** to restart the demonstration.
+
+Settings also offers System, Light and Dark appearance and five accent
+choices. System uses the browser's paired accent and text colors when
+available, with a blue fallback. The preview neither reads color values into
+script nor stores preferences on disk.
+
+Run `node --test tests/desktop-preview.test.mjs` for the sample state tests.
+Node is only used for these development checks.
+
 ## First run
 
 1. On open, show Home immediately. Start one local quick estimate and
@@ -60,12 +78,22 @@ files (`--exclude caches`). Stop, Escape and window close cancel outstanding
 read-only children. Missing privacy or cache results block review. Missing
 or late Temp results never expand the action.
 
-**Review in terminal** launches `privr tidy --exclude temp` as soon as
-privacy and caches finish. To include temporary files, select the checkbox
-once their estimate is ready. Only then does the button launch `privr tidy`.
-The window closes as the terminal opens. No approval flag, selected path or command supplied by a user
-is forwarded. The terminal owns all changes and undo. This adds a second
+**Review in terminal** becomes available when privacy and caches finish
+and at least one item is selected. Only checked targets reach the sibling
+CLI as repeated `--only` arguments. The CLI resolves exact IDs against its
+compiled catalog. Late Temp results require explicit selection. Skipped or
+unselected targets stay out of the command, even after a fresh scan.
+The window closes as the terminal opens. No approval flag or selected path
+is forwarded for cleanup or settings changes. The terminal owns all changes and undo. This adds a second
 scan. Moving consent into the window requires a tested plan binding first.
+
+**Settings** changes appearance in memory. It shows the preview build,
+sibling CLI version and CLI file modification date. The HTML update control
+simulates a release with no network activity. In Windows, **Check for updates**
+runs the sibling CLI's explicit GitHub release check. A published update
+requires a separate click. Installation binds approval to the reviewed version,
+checks the archive checksum and binary version, and invalidates the old review.
+The desktop preview itself remains a source build.
 
 `--self-test` loads the window without displaying it, checks malformed and
 incompatible responses, tests pre-cancellation, and compares a disposable

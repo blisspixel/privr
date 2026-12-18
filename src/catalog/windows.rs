@@ -553,7 +553,7 @@ impl Toggle {
             preimage,
             postimage: postimage.clone(),
         })?;
-        if let Err(code) = crate::platform::windows::registry::write_raw(&self.target, &postimage) {
+        if let Err(code) = ctx.registry.store(&self.target, Some(&postimage)) {
             if code == 5 {
                 return Err(
                     "Permission denied: applying this control requires administrative privileges"
@@ -562,8 +562,9 @@ impl Toggle {
             }
             return Err(format!("Registry write failed with error code {code}"));
         }
-        let verification = self.probe(ctx);
-        if verification.state != Some(SemanticState::new(self.desired_state)) {
+        if !matches!(ctx.registry.read(&self.target, self.source(ctx.host)),
+            Evidence::Present { value, .. } if value == postimage)
+        {
             return Err("Verification failed after writing setting".to_owned());
         }
         Ok(())
@@ -595,8 +596,7 @@ impl Toggle {
         }
         match preimage {
             Some(raw) => {
-                if let Err(code) = crate::platform::windows::registry::write_raw(&self.target, raw)
-                {
+                if let Err(code) = ctx.registry.store(&self.target, Some(raw)) {
                     if code == 5 {
                         return Err("Permission denied: rolling back this control requires administrative privileges".to_owned());
                     }
@@ -604,7 +604,7 @@ impl Toggle {
                 }
             }
             None => {
-                if let Err(code) = crate::platform::windows::registry::delete_value(&self.target) {
+                if let Err(code) = ctx.registry.store(&self.target, None) {
                     if code == 5 {
                         return Err("Permission denied: rolling back this control requires administrative privileges".to_owned());
                     }
@@ -687,11 +687,12 @@ impl StringToggle {
             preimage,
             postimage: postimage.clone(),
         })?;
-        if let Err(code) = crate::platform::windows::registry::write_raw(&self.target, &postimage) {
+        if let Err(code) = ctx.registry.store(&self.target, Some(&postimage)) {
             return Err(format!("Registry write failed with error code {code}"));
         }
-        let verification = self.probe(ctx);
-        if verification.state != Some(disabled()) {
+        if !matches!(ctx.registry.read(&self.target, ManagementSource::User),
+            Evidence::Present { value, .. } if value == postimage)
+        {
             return Err("Verification failed after writing setting".to_owned());
         }
         Ok(())
@@ -723,13 +724,12 @@ impl StringToggle {
         }
         match preimage {
             Some(raw) => {
-                if let Err(code) = crate::platform::windows::registry::write_raw(&self.target, raw)
-                {
+                if let Err(code) = ctx.registry.store(&self.target, Some(raw)) {
                     return Err(format!("Rollback write failed with code {code}"));
                 }
             }
             None => {
-                if let Err(code) = crate::platform::windows::registry::delete_value(&self.target) {
+                if let Err(code) = ctx.registry.store(&self.target, None) {
                     return Err(format!("Rollback deletion failed with code {code}"));
                 }
             }
@@ -1247,7 +1247,14 @@ fn probe_edge_diagnostic_data(ctx: &Context) -> Resolution {
     };
 
     if honoured {
-        resolution
+        let mut resolution = resolution;
+        resolution.effect = crate::model::outcome::Effect::PendingRestart;
+        let previous = resolution.note.take().unwrap_or_default();
+        resolution.with_note(
+            format!("{previous} {}", super::EDGE_RESTART)
+                .trim()
+                .to_owned(),
+        )
     } else {
         let mut inert = resolution.configured_but_ineffective(
             Ineffective::SupersededBySetting,
@@ -2601,13 +2608,13 @@ pub fn controls() -> Vec<Control> {
         toggle_control(
             "windows.browser.edge.telemetry",
             "browser",
-            "Microsoft Edge optional diagnostic data",
+            "Microsoft Edge optional diagnostic data policy",
             "Microsoft Edge can send optional diagnostic data about browser usage, the websites \
              you visit, and crash reports to Microsoft.",
             "Optional diagnostic data includes the websites visited and crash reports, which can \
              carry page contents. Setting the DiagnosticData policy to required only keeps the \
              data Edge needs to stay secure and up to date and stops the rest.",
-            Some("Microsoft receives less information about how Edge behaves for you."),
+            Some("Restart Edge to use the policy. Required diagnostics stay on."),
             Some(
                 "Web browsing, extensions, and developer tools continue to function normally, \
                  and Edge still sends the required data that keeps it updated.",
@@ -2617,8 +2624,8 @@ pub fn controls() -> Vec<Control> {
                     url: EDGE_POLICY_DOCS,
                     claim: "Documents DiagnosticData (0 off, 1 required, 2 optional), supported \
                             on Windows 10 and later from Edge 122, with the user's preference \
-                            governing when unset.",
-                    reviewed: "2026-12-11",
+                            governing when unset. Changes require a browser restart.",
+                    reviewed: "2026-12-18",
                 },
                 Source {
                     url: EDGE_OBSOLETE_POLICY_DOCS,
@@ -4223,6 +4230,11 @@ mod tests {
             )
         };
         assert_eq!(user(1).outcome, Outcome::Pass);
+        assert_eq!(
+            user(1).effect,
+            crate::model::outcome::Effect::PendingRestart
+        );
+        assert!(user(1).note.unwrap().contains("Restart Edge"));
         assert_eq!(user(0).outcome, Outcome::Pass);
         assert!(
             user(0)
@@ -4232,6 +4244,237 @@ mod tests {
         );
         assert_eq!(user(2).outcome, Outcome::Drift);
         assert_eq!(user(9).outcome, Outcome::Unknown);
+    }
+
+    #[test]
+    fn verification_requires_the_local_policy_to_govern_even_if_machine_policy_matches() {
+        let host = windows_host();
+        let edge = control(super::super::EDGE_ID);
+        for (machine, expected) in [
+            (absent_at(EDGE_DIAGNOSTIC_MACHINE), true),
+            (u32_at(EDGE_DIAGNOSTIC_MACHINE, 1), false),
+            (u32_at(EDGE_DIAGNOSTIC_MACHINE, 2), false),
+            (denied_at(EDGE_DIAGNOSTIC_MACHINE), false),
+        ] {
+            let registry = recording(vec![
+                edge_installed("158.0.0.0"),
+                machine,
+                u32_at(EDGE_DIAGNOSTIC_USER, 1),
+                absent_at(EDGE_METRICS_OBSOLETE),
+            ]);
+            let ctx = recorded(&host, &registry);
+            assert_eq!(edge.verify_change(&ctx).is_ok(), expected);
+            let mut guarded = control(super::super::EDGE_ID);
+            guarded.apply = Some(|_, _| panic!("unchanged or shadowed value reached writer"));
+            assert!(guarded.apply_verified(&ctx, &mut |_| Ok(())).is_err());
+        }
+    }
+
+    #[test]
+    fn all_compiled_writers_prepare_verify_and_restore_in_memory() {
+        let mut host = windows_host();
+        host.elevated = Fact::Known(true);
+        let values = [
+            ("windows.advertising.id", ADVERTISING_USER, 1, 0),
+            ("windows.security.llmnr", LLMNR.target, 1, 0),
+            ("windows.ai.copilot-shell", COPILOT_SHELL.target, 0, 1),
+            ("windows.ai.recall-snapshot", RECALL_SNAPSHOTS.target, 0, 1),
+            (
+                "windows.diagnostics.error-reporting",
+                ERROR_REPORTING.target,
+                0,
+                1,
+            ),
+            (
+                "windows.diagnostics.feedback",
+                FEEDBACK_FREQUENCY.target,
+                1,
+                0,
+            ),
+            (
+                "windows.diagnostics.inventory-collector",
+                INVENTORY_COLLECTOR.target,
+                0,
+                1,
+            ),
+            (
+                "windows.experience.start-suggestions",
+                START_SUGGESTIONS.target,
+                1,
+                0,
+            ),
+            (
+                "windows.experience.suggested-apps",
+                SUGGESTED_APPS.target,
+                1,
+                0,
+            ),
+            (
+                "windows.experience.system-suggestions",
+                SYSTEM_SUGGESTIONS.target,
+                1,
+                0,
+            ),
+            (
+                "windows.experience.tailored",
+                TAILORED_EXPERIENCES.target,
+                1,
+                0,
+            ),
+            (
+                "windows.search.device-history",
+                DEVICE_SEARCH_HISTORY.target,
+                1,
+                0,
+            ),
+            ("windows.search.web", WEB_SEARCH.target, 1, 0),
+            (
+                "windows.delivery-optimization.mode",
+                DELIVERY_OPTIMIZATION.target,
+                1,
+                0,
+            ),
+            ("windows.security.ncsi-probing", NCSI_PROBING.target, 0, 1),
+            ("windows.security.wpad", WPAD.target, 0, 1),
+            ("windows.browser.edge.telemetry", EDGE_DIAGNOSTIC_USER, 2, 1),
+            (
+                "windows.storage.pagefile-clear",
+                PAGEFILE_CLEAR.target,
+                0,
+                1,
+            ),
+            (
+                "windows.storage.thumbnail-cache",
+                THUMBNAIL_CACHE.target,
+                0,
+                1,
+            ),
+            ("windows.storage.trim-notify", TRIM_NOTIFY.target, 1, 0),
+        ];
+        let strings = [
+            (
+                "windows.capability.account-info",
+                ACCOUNT_INFO_ACCESS.target,
+            ),
+            ("windows.capability.activity", APP_ACTIVITY_ACCESS.target),
+            ("windows.capability.wifi-data", WIFI_DATA_ACCESS.target),
+        ];
+        let mut writers: std::collections::BTreeSet<_> = controls()
+            .into_iter()
+            .filter(|c| c.apply.is_some())
+            .map(|c| c.spec.id)
+            .collect();
+        let cases = values
+            .into_iter()
+            .map(|(id, target, from, to)| (id, target, RawValue::u32(from), RawValue::u32(to)))
+            .chain(strings.into_iter().map(|(id, target)| {
+                (
+                    id,
+                    target,
+                    RawValue::string_utf16("Allow"),
+                    RawValue::string_utf16("Deny"),
+                )
+            }));
+        for (id, target, from, to) in cases {
+            let mut host = host.clone();
+            if id == "windows.ai.copilot-shell" {
+                // Only supported before the app replaced the shell pane.
+                host.version = Fact::Known(OsVersion::new(vec![10, 0, 22631, 4169], "23H2"));
+            }
+            assert!(writers.remove(id), "{id}");
+            let source = ManagementSource::User;
+            let before = Evidence::Present {
+                source,
+                value: from.clone(),
+            };
+            let entries = [
+                (target, before.clone()),
+                absent_at(ADVERTISING_POLICY),
+                edge_installed("158.0.0.0"),
+                absent_at(EDGE_DIAGNOSTIC_MACHINE),
+                absent_at(EDGE_METRICS_OBSOLETE),
+            ];
+            let registry = Registry::Sandbox(std::sync::Mutex::new(
+                entries
+                    .into_iter()
+                    .map(|(t, evidence)| (key(&t), evidence))
+                    .collect(),
+            ));
+            let c = control(id);
+            let ctx = recorded(&host, &registry);
+            let mut tx = crate::journal::TransactionJournal {
+                schema: crate::journal::JOURNAL_SCHEMA,
+                transaction_id: "test".into(),
+                timestamp: "2026-12-18".into(),
+                platform: "windows".into(),
+                profile: "strict".into(),
+                operations: vec![],
+                cleanup: None,
+            };
+            assert!(
+                tx.apply_operation(
+                    id,
+                    |_| Err(std::io::ErrorKind::PermissionDenied.into()),
+                    |prepare| c.apply_verified(&ctx, prepare)
+                )
+                .is_err()
+            );
+            assert!(tx.operations.is_empty());
+            assert_eq!(registry.read(&target, source), before);
+            tx.apply_operation(
+                id,
+                |record| {
+                    let op = &record.operations[0];
+                    assert_eq!(op.preimage.as_ref(), Some(&from));
+                    assert_eq!(op.postimage, to);
+                    assert_eq!(op.target_key, key(&target));
+                    if !op.verified {
+                        assert_eq!(registry.read(&target, source), before);
+                    }
+                    Ok(Default::default())
+                },
+                |prepare| c.apply_verified(&ctx, prepare),
+            )
+            .unwrap_or_else(|e| panic!("{id}: {e}"));
+            let op = &tx.operations[0];
+            assert!(op.verified);
+            assert_eq!(
+                registry.read(&target, source),
+                Evidence::Present {
+                    source,
+                    value: to.clone()
+                }
+            );
+            registry.store(&target, None).unwrap();
+            assert!(c.rollback(&ctx, op).unwrap().is_err());
+            registry.store(&target, Some(&to)).unwrap();
+            assert!(c.rollback(&ctx, op).unwrap().unwrap());
+            assert_eq!(registry.read(&target, source), before);
+        }
+        assert!(writers.is_empty(), "{writers:?}");
+    }
+
+    #[test]
+    fn readback_rejects_a_failed_writer_and_an_unobserved_change() {
+        let host = windows_host();
+        let registry = recording(vec![
+            absent_at(ADVERTISING_POLICY),
+            u32_at(ADVERTISING_USER, 1),
+        ]);
+        let ctx = recorded(&host, &registry);
+        let mut control = advertising_id();
+        control.apply = Some(|_, _| Ok(()));
+        assert!(control.apply_verified(&ctx, &mut |_| Ok(())).is_err());
+        control.apply = Some(|_, _| Err("denied".into()));
+        assert_eq!(
+            control.apply_verified(&ctx, &mut |_| Ok(())).unwrap_err(),
+            "denied"
+        );
+        let registry = recording(vec![
+            absent_at(ADVERTISING_POLICY),
+            u32_at(ADVERTISING_USER, 0),
+        ]);
+        assert!(control.verify_change(&recorded(&host, &registry)).is_ok());
     }
 
     #[test]

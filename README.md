@@ -4,7 +4,9 @@
 
 privr is an offline command-line tool for Windows, macOS, and Linux.
 It previews local cleanup, checks privacy settings, and explains the evidence.
-On Windows it can apply supported changes and undo them from a local journal.
+On Windows it can apply supported changes and check which policy wins.
+Mac and Linux settings are read-only. The short check groups available
+manual steps by settings pane.
 Cleanup permanently deletes files.
 
 No telemetry, ads, account, or background service. Installation and updates
@@ -48,7 +50,9 @@ privr undo                    Reverse the last settings change if it still match
 Run `privr tidy --preview` for a read-only estimate, largest first. Add
 `--exclude dev` to keep package caches or `--files-only` to skip settings.
 For a faster review on a machine with a large Temp folder, run
-`privr tidy --exclude temp`.
+`privr tidy --exclude temp`. To review one target, try
+`privr tidy --only dev.residue.cargo-cache`. Repeat `--only` to add another.
+After changing the Edge diagnostics policy, restart Edge.
 In a terminal, `privr tidy` asks once. Successful runs leave no history.
 Only settings can be undone, for five minutes in that window or until exit.
 Interrupted or failed changes can leave recovery records. Regular `apply`
@@ -97,7 +101,8 @@ for selectors, JSON reports and noninteractive use. The optional
 
 Windows is the most complete. privr checks clipboard history and sync without
 reading copied items. When sync is off, both `check` and `explain` show
-that automatic upload is inactive.
+that automatic upload is inactive. The Windows desktop preview is a source
+build. It supports individual selections and manual CLI updates.
 Cleanup reports locked files and denied access separately. Explorer visibility
 is a guided review. Linux and macOS checks and cleanup are
 experimental. See [current coverage and limits](ROADMAP.md#current-state)

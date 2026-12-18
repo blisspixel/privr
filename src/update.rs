@@ -368,6 +368,7 @@ struct UpdateReport<'a> {
 pub(crate) struct Options {
     pub(crate) check: bool,
     pub(crate) yes: bool,
+    pub(crate) expect_release: Option<String>,
     pub(crate) interactive: bool,
     pub(crate) format: OutputFormat,
 }
@@ -790,6 +791,7 @@ pub(crate) fn select_mode(channel: &str, checkout_usable: bool, in_cargo_bin: bo
 pub(crate) fn run(
     check: bool,
     yes: bool,
+    expect_release: Option<String>,
     no_input: bool,
     format: OutputFormat,
     out: &mut dyn Write,
@@ -812,6 +814,7 @@ pub(crate) fn run(
     let options = Options {
         check,
         yes,
+        expect_release,
         interactive: !no_input && io::stdin().is_terminal() && io::stdout().is_terminal(),
         format,
     };
@@ -822,6 +825,13 @@ pub(crate) fn run(
             target: release::release_target(std::env::consts::OS, std::env::consts::ARCH),
         };
         return release::run(&running, &options, out, err);
+    }
+    if options.expect_release.is_some() {
+        let _ = writeln!(
+            err,
+            "privr: a release update cannot change a source installation."
+        );
+        return 5;
     }
     let checkout = redact(&dir);
     let installed_dirty = env!("PRIVR_BUILD_DIRTY").parse::<bool>().ok();
@@ -994,6 +1004,7 @@ mod tests {
         Options {
             check,
             yes,
+            expect_release: None,
             interactive,
             format,
         }

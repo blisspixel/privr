@@ -398,6 +398,15 @@ pub(crate) fn run_with(
         write_status(out, &context);
     }
 
+    if let Some(expected) = &options.expect_release
+        && Version::parse(expected) != Some(latest.version)
+    {
+        let _ = writeln!(
+            err,
+            "privr: release changed. Check again before installing."
+        );
+        return finish(out, options, &context, UpdateResult::Refused, None, 5);
+    }
     if options.check {
         let code = if context.decision == ReleaseDecision::UpdateAvailable {
             if text {
@@ -905,6 +914,7 @@ mod tests {
         Options {
             check,
             yes,
+            expect_release: None,
             interactive,
             format,
         }
@@ -1104,6 +1114,26 @@ mod tests {
         assert_eq!(report["update_available"], true);
         assert_eq!(report["up_to_date"], false);
         assert_eq!(report["result"], "checked");
+    }
+
+    #[test]
+    fn release_must_still_match_the_reviewed_offer() {
+        let mut args = options(false, true, false, OutputFormat::Json);
+        for expected in ["", "0.1.26", "0.2.1", "../0.2.0"] {
+            let mut host = Recorded::default();
+            args.expect_release = Some(expected.to_owned());
+            let (code, stdout, _) = drive(&mut host, &args, "");
+            assert_eq!(code, 5);
+            assert_eq!(json(&stdout)["result"], "refused");
+            assert!(!host.ran("download"));
+            assert!(!host.ran("replace"));
+        }
+        args.expect_release = Some("0.2.0".to_owned());
+        let mut host = Recorded::default();
+        let (code, stdout, stderr) = drive(&mut host, &args, "");
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(json(&stdout)["result"], "installed");
+        assert!(host.ran("replace"));
     }
 
     #[test]

@@ -123,6 +123,32 @@ with `brew cleanup -n` on a trusted disposable installation. Prefer the native
 handoff. Verify installed tools still work. Exclude Xcode archives, simulators,
 user data, snapshots and system logs.
 
+### Settings verification alongside the desktop trials
+
+1. **Windows**. Replay each writer, failed journal, policy shadowing,
+   conflict and rollback with synthetic registry evidence. On disposable
+   Home and Pro accounts repeat applicable changes through a released
+   binary, independently check the governing UI, restart the affected
+   application and check again. For [Edge diagnostics](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/DiagnosticData)
+   compare the policy page after restart with the stored policy.
+   A write or policy read alone cannot establish browser runtime behavior.
+2. **Mac**. Start with [Analytics & Improvements](https://support.apple.com/guide/mac-help/mh27990/mac)
+   and [Apple Advertising](https://support.apple.com/en-us/105131). Compare
+   a personal account and a managed profile on supported OS versions.
+   Capture only typed state, scope, lock status and version. Test refusal on
+   absent or unreadable evidence. Keep manual checks grouped by pane until
+   supported APIs and native fixtures establish effective state. Never use
+   diagnostic history, private defaults keys or UI scripting as proof.
+3. **Linux**. First qualify recent-file history in the signed-in GNOME
+   session. Compare [the user override](https://docs.gtk.org/gio/method.Settings.get_user_value.html),
+   the effective value and [whether changes are allowed](https://docs.gtk.org/gio/method.Settings.is_writable.html).
+   Test locked, unset, SSH, sudo, no session bus, then sign out and back in.
+   Restore a missing override by resetting it. Keep KDE feedback and Ubuntu
+   Insights separate until their own source precedence is verified.
+
+Each wave needs a failed write, a fresh read and a conflicting edit before
+enabling automation. An unchecked item stays unresolved.
+
 ## 3. Prevent scratch buildup before adding a cleaner
 
 ### [#151](https://github.com/blisspixel/privr/issues/151) Owned scratch and build output

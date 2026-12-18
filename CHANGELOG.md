@@ -6,6 +6,14 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-18
+
+- `privr tidy` shows quick cleanup and eligible privacy fixes together with one terminal confirmation. Use `--exclude dev` to keep developer caches. JSON and redirected output only preview.
+- Successful tidy runs remove their own journals. Undo verified settings for up to five minutes before exiting. File deletion is permanent. Failed or interrupted work can leave recovery records.
+- `privr inspect firefox`, `workspace` and `homebrew` report local storage estimates without deleting files or starting other tools. Linux separates host and Flatpak Firefox locations.
+- MCP cleanup approval now checks each target's size, count and skip status again.
+- The local desktop design and experimental Windows source preview start a read-only scan on open. Release archives remain CLI-only.
+
 ## 0.3.3 - 2026-12-18
 
 - Cleanup distinguishes files in use from restricted items and no longer suggests elevation for either.

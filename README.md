@@ -35,6 +35,7 @@ To build from source, verify a download, or uninstall, see
 
 ```text
 privr                         See a short privacy summary and choose an action
+privr tidy                    Review quick cleanup and reversible fixes together
 privr check clipboard         Check history and sharing on Windows
 privr check --details         See evidence for findings and review items
 privr clean --quick           Review caches and eligible user temp files, then confirm
@@ -43,6 +44,17 @@ privr plan                    Review supported privacy changes
 privr apply                   Confirm changes, journal them, and check the result
 privr undo                    Reverse the last settings change if it still matches
 ```
+
+Run `privr tidy --preview` for a read-only estimate, largest first. Add
+`--exclude dev` to keep package caches or `--files-only` to skip settings.
+In a terminal, `privr tidy` asks once. Successful runs leave no history.
+Only settings can be undone, for five minutes in that window or until exit.
+Interrupted or failed changes can leave recovery records. Regular `apply`
+and `clean` still keep their local journals.
+
+For read-only storage estimates, use `privr inspect firefox`, `privr inspect
+workspace` from a Cargo project, or `privr inspect homebrew` on a Mac.
+These commands never invoke a browser or package manager.
 
 ### Choose what to clean
 

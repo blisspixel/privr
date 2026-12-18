@@ -12,6 +12,8 @@ pub(crate) const TOP_LEVEL_HELP: &str = "\
 
 Start here:
   (no command)  Check this machine and suggest the next step
+  inspect       Measure Firefox, workspace or Mac package caches without cleanup
+  tidy          Review quick cleanup and low-impact privacy fixes together
   clean         Preview and clean caches, temp files, and system leftovers  [purge]
 
 Privacy settings:
@@ -439,6 +441,34 @@ pub enum Command {
         #[arg(value_name = "CONTROL_ID_OR_TOPIC")]
         id: Option<String>,
     },
+    /// Read-only storage inventory. No file names, commands or deletion.
+    Inspect {
+        /// Firefox cache locations, the current Cargo workspace, or Homebrew.
+        #[arg(value_enum)]
+        scope: Inspection,
+    },
+    /// Review quick cleanup and reversible privacy fixes in one step.
+    ///
+    /// Only an interactive terminal can approve. JSON, pipes and --no-input
+    /// always preview. Successful runs keep no history. Undo settings during
+    /// this session for five minutes. File deletion is permanent.
+    Tidy {
+        /// Inspect without prompting or changing anything.
+        #[arg(long)]
+        preview: bool,
+        /// Skip the settings check entirely.
+        #[arg(long, conflicts_with = "settings_only")]
+        files_only: bool,
+        /// Skip cache and temporary file inspection entirely.
+        #[arg(long, conflicts_with = "exclude")]
+        settings_only: bool,
+        /// Skip a quick category or exact cleanup ID before scanning. Repeatable.
+        #[arg(long, value_name = "CATEGORY_OR_ID")]
+        exclude: Vec<String>,
+        /// Show target IDs and tradeoffs.
+        #[arg(long)]
+        details: bool,
+    },
     /// Report host facts, compiled adapters, and transaction storage checks.
     #[command(
         about = "Report host facts, compiled adapters, and transaction storage checks",
@@ -586,6 +616,13 @@ impl Platform {
             Self::All => "all",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Inspection {
+    Firefox,
+    Workspace,
+    Homebrew,
 }
 
 #[cfg(test)]

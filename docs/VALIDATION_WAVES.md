@@ -5,6 +5,21 @@ from these acceptance tests. Each wave ends with an observable result. Use a
 disposable profile and synthetic data. Keep only the version, build, package
 type, counts, aggregate bytes, elapsed time and outcome in test records.
 
+## Current evidence
+
+The [Windows experiment](DESKTOP.md) starts two CLI previews when opened.
+Only the CLI can change settings or remove files. Windows and Linux
+disposable fixtures check preview, exclusion and redaction. A Linux
+pseudo-terminal run checked decline, confirmation, a repeat estimate of
+zero, a preserved Downloads sentinel and an untouched preexisting journal.
+
+On Ubuntu a tiny offline Cargo build produced 23 entries. The first estimate
+double-counted one hard-linked executable. After deduplication within each
+Unix location, the 4,598,468-byte estimate matched an independent device and
+inode tally and Cargo's rounded 4.4 MiB dry run. Custom and split output
+overrides were skipped. The trial build took 0.10 seconds on that run.
+These observations qualify neither a live workspace nor agent job ownership.
+
 ## 1. Trust the everyday path
 
 ### [#146](https://github.com/blisspixel/privr/issues/146) Windows without elevation
@@ -140,6 +155,6 @@ Do not extend quick cleanup or accept arbitrary paths as deletion targets.
 [#152](https://github.com/blisspixel/privr/issues/152) covers appearance and
 accessibility and [#153](https://github.com/blisspixel/privr/issues/153)
 requires an independently measured shell. See the [design and trial plan](DESKTOP.md).
-Design can proceed now. A desktop implementation remains behind
+The Windows source experiment tests feasibility. Product distribution remains behind
 [decision 14](DECISIONS.md#14-no-webview-and-no-promise-of-three-native-applications)
 and the CLI 1.0 milestone.

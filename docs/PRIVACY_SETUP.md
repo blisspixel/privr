@@ -1,8 +1,14 @@
 # Privacy setup and everyday cleanup
 
-Reviewed 2026-12-17. Run `privr explain privacy` for the offline checklist on
+Reviewed 2026-12-18. Run `privr explain privacy` for the offline checklist on
 this platform. Settings vary by build, edition and organization. Respect locked
 settings. Keep security updates, encryption, audit logs and malware protection.
+
+For one review, close affected apps and run `privr tidy`. It estimates
+eligible cleanup and checks privacy locally. On eligible Windows hosts it
+offers to turn off the advertising ID and limit Edge diagnostics to required
+data. Use `--exclude dev` to keep packages. File deletion is permanent.
+Only settings can be undone here, for up to five minutes in the same window.
 
 ## A routine you can repeat
 

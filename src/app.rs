@@ -112,6 +112,7 @@ pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
             Command::Version
                 | Command::Completions { .. }
                 | Command::Update { .. }
+                | Command::Inspect { .. }
                 | Command::List { .. }
                 | Command::Explain { .. }
                 | Command::Mcp { .. }
@@ -120,6 +121,16 @@ pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
         return dispatch(cli, out, err, JournalAccess::Unused, None);
     }
 
+    if !cli.strict_journal
+        && matches!(cli.command, Some(Command::Tidy { .. }))
+        && (cli.no_input
+            || cli.format == OutputFormat::Json
+            || matches!(cli.command, Some(Command::Tidy { preview: true, .. }))
+            || !std::io::stdin().is_terminal()
+            || !std::io::stdout().is_terminal())
+    {
+        return dispatch(cli, out, err, JournalAccess::Unused, None);
+    }
     let root = crate::journal::transactions_dir();
     let journal = match &root {
         Ok(root) => JournalAccess::Available(root),
@@ -153,6 +164,15 @@ pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
 
 /// Menu choices only select a scope. The normal CLI still previews and asks.
 fn cleanup_choice(choice: &str) -> Option<Command> {
+    if matches!(choice, "b" | "both") {
+        return Some(Command::Tidy {
+            preview: false,
+            files_only: false,
+            settings_only: false,
+            exclude: vec![],
+            details: false,
+        });
+    }
     let quick = match choice {
         "c" | "caches" | "quick" => true,
         "t" | "thorough" | "clean" | "purge" => false,
@@ -797,7 +817,7 @@ fn dispatch(
                     {
                         if report.summary.drift > 0 {
                             let prompt_text = if can_mutate {
-                                "[y] fixes  [d] plan  [c] quick clean  [t] thorough  [e] details  [Q] quit  "
+                                "[b] both  [y] fixes  [d] plan  [c] quick clean  [t] thorough  [e] details  [Q] quit  "
                             } else {
                                 "[d] plan  [e] details  [Q] quit  "
                             };
@@ -813,7 +833,7 @@ fn dispatch(
                                     let _ = write!(out, "\n{overview}\n");
                                     let _ = out.flush();
                                     let next_prompt = if can_mutate {
-                                        "[y] fixes  [d] plan  [c] quick clean  [t] thorough  [Q] quit  "
+                                        "[b] both  [y] fixes  [d] plan  [c] quick clean  [t] thorough  [Q] quit  "
                                     } else {
                                         "[d] plan  [Q] quit  "
                                     };
@@ -3363,6 +3383,48 @@ fn dispatch(
             }
             0
         }
+        Command::Tidy {
+            preview,
+            files_only,
+            settings_only,
+            exclude,
+            details,
+        } => {
+            let interactive = !preview
+                && format == OutputFormat::Text
+                && !cli.no_input
+                && std::io::stdin().is_terminal()
+                && std::io::stdout().is_terminal();
+            let dir = if interactive || cli.strict_journal {
+                let Some(dir) = journal.require(err) else {
+                    return 5;
+                };
+                interactive.then_some(dir)
+            } else {
+                None
+            };
+            let options = crate::tidy::Options {
+                files_only,
+                settings_only,
+                exclude,
+                details,
+                format,
+            };
+            match crate::tidy::run(options, dir, out, &ui) {
+                Ok(code) => code,
+                Err(message) => {
+                    let _ = writeln!(err, "privr: {message}");
+                    5
+                }
+            }
+        }
+        Command::Inspect { scope } => {
+            let inventory = crate::platform::inventory::inspect(scope);
+            match crate::report::render_inventory(&inventory, format, out) {
+                Ok(()) => 0,
+                Err(_) => 2,
+            }
+        }
         Command::Doctor => {
             let host = crate::platform::discover();
             let report = match journal {
@@ -3724,7 +3786,7 @@ fn elevated_clean_args(mode: crate::model::residue::PurgeMode, ids: &[String]) -
     args
 }
 
-fn cleanup_progress(
+pub(crate) fn cleanup_progress(
     snapshot: &crate::model::residue::CleanupJournal,
     targets: &[crate::model::residue::ResidueSpec],
 ) -> Option<String> {

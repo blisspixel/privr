@@ -8,7 +8,7 @@
 //! `requestState`; a caller-set `"yes": true` never skips it. The clean runs
 //! only on a retry that accepts the form with `confirm: true` and presents a
 //! state this process issued, before its expiry, for the same target set,
-//! filters, and TRIM choice that a fresh selection produces now. Anything else
+//! counts, byte estimates, filters, and TRIM status as a fresh preview. Anything else
 //! removes nothing. Clients that do not declare elicitation keep the
 //! `"yes": true` gate.
 
@@ -247,14 +247,29 @@ pub(super) fn clean_tool(
     let not_run: Vec<String> = machine.into_iter().map(|spec| spec.id).collect();
 
     if elicit {
+        let items: Vec<_> = target_specs
+            .iter()
+            .map(|(spec, selected, reason)| {
+                if *selected && not_run.contains(&spec.id) {
+                    host.inspect(
+                        spec,
+                        false,
+                        Some("needs an elevated server; not run".to_owned()),
+                    )
+                } else {
+                    host.inspect(spec, *selected, reason.clone())
+                }
+            })
+            .collect();
+        let trim_status = trim.then(|| host.trim_status());
         let digest = selection_digest(
             mode,
             &control_filter,
             &category_filter,
             &accept_risks,
-            &runnable,
+            &items,
             &not_run,
-            trim,
+            trim_status.as_ref(),
         );
         let now = unix_now();
         match decide(elicitation, process_key(), consumed_states(), &digest, now) {
@@ -265,21 +280,6 @@ pub(super) fn clean_tool(
                 ));
             }
             Decision::Ask => {
-                let items: Vec<_> = target_specs
-                    .iter()
-                    .map(|(spec, selected, reason)| {
-                        if *selected && not_run.contains(&spec.id) {
-                            host.inspect(
-                                spec,
-                                false,
-                                Some("needs an elevated server; not run".to_owned()),
-                            )
-                        } else {
-                            host.inspect(spec, *selected, reason.clone())
-                        }
-                    })
-                    .collect();
-                let trim_status = trim.then(|| host.trim_status());
                 let message =
                     confirmation_message(mode, &items, &not_run, elevated, trim_status.as_ref());
                 let state = issue_state(process_key(), &digest, now);
@@ -431,6 +431,8 @@ fn confirmation_message(
              its free space. That makes deleted data unrecoverable, including files other \
              programs deleted earlier.\n",
         );
+    } else {
+        message.push_str("TRIM is not requested.\n");
     }
     message.push_str(
         "Files are deleted permanently, not moved to a trash or recycle bin. Files that are \
@@ -447,9 +449,9 @@ fn selection_digest(
     controls: &[String],
     categories: &[String],
     accept_risks: &[String],
-    runnable: &[ResidueSpec],
+    items: &[ResiduePreviewItem],
     not_run: &[String],
-    trim: bool,
+    trim: Option<&TrimStatus>,
 ) -> String {
     fn sorted(values: impl IntoIterator<Item = String>) -> Vec<String> {
         let mut values: Vec<String> = values.into_iter().collect();
@@ -457,13 +459,28 @@ fn selection_digest(
         values.dedup();
         values
     }
+    // Bind the displayed estimates per target. Do not retain filenames or
+    // assume that identical totals establish the identity of individual files.
+    let mut estimates: Vec<_> = items
+        .iter()
+        .filter(|item| item.selected)
+        .map(|item| {
+            (
+                &item.id,
+                item.file_count,
+                item.size_bytes,
+                &item.retained_reason,
+            )
+        })
+        .collect();
+    estimates.sort_unstable();
     let canonical = json!({
         "tool": "privr_clean",
         "mode": mode.as_str(),
         "control": sorted(controls.iter().cloned()),
         "category": sorted(categories.iter().map(|c| c.to_ascii_lowercase())),
         "accept_risk": sorted(accept_risks.iter().cloned()),
-        "run": sorted(runnable.iter().map(|spec| spec.id.clone())),
+        "run": estimates,
         "not_run": sorted(not_run.iter().cloned()),
         "trim": trim,
     });

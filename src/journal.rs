@@ -566,6 +566,21 @@ pub(crate) fn load_transaction_in(
     Ok(journal)
 }
 
+/// Retire only the exact completed record created by this session.
+pub(crate) fn forget_completed(dir: &Path, expected: &TransactionJournal) -> std::io::Result<()> {
+    let id = &expected.transaction_id;
+    if expected.operations.iter().any(|op| !op.verified)
+        || expected
+            .cleanup
+            .as_ref()
+            .is_some_and(|c| c.status != crate::model::residue::CleanupStatus::Completed)
+        || load_transaction_in(dir, id)? != *expected
+    {
+        return Err(std::io::Error::other("Incomplete or changed journal"));
+    }
+    fs::remove_file(dir.join(format!("{id}.json")))
+}
+
 /// List all saved transactions in chronological order.
 pub fn list_transactions() -> Result<Vec<TransactionJournal>, std::io::Error> {
     Ok(list_transactions_in(&transactions_dir()?))
@@ -892,6 +907,28 @@ mod tests {
         let error = initialize_transaction(&dir.0, &other).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(load_transaction_in(&dir.0, &tx.transaction_id).unwrap(), tx);
+    }
+
+    #[test]
+    fn retire_only_unchanged_successful_records() {
+        let dir = TestDirectory::new();
+        let first = empty_transaction("earlier");
+        initialize_transaction(&dir.0, &first).unwrap();
+        let mut tx = empty_transaction("this-run");
+        tx.operations.push(OperationJournal {
+            control_id: "example".into(),
+            target_key: "example".into(),
+            preimage: None,
+            postimage: RawValue::u32(0),
+            verified: false,
+        });
+        initialize_transaction(&dir.0, &tx).unwrap();
+        assert!(forget_completed(&dir.0, &tx).is_err());
+        tx.operations[0].verified = true;
+        assert!(forget_completed(&dir.0, &tx).is_err());
+        save_transaction_in(&dir.0, &tx).unwrap();
+        forget_completed(&dir.0, &tx).unwrap();
+        assert_eq!(list_transactions_in(&dir.0), vec![first]);
     }
 
     fn empty_transaction(id: &str) -> TransactionJournal {

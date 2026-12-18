@@ -7,7 +7,7 @@ existing data sharing.
 
 The product itself collects no usage analytics, crash telemetry, advertising
 identifiers, installation identifiers, or remote audit reports. Normal `check`,
-`explain`, `list`, `plan`, `apply`, `purge`, `rollback`, `history`, `mcp`, and
+`tidy`, `inspect`, `explain`, `list`, `plan`, `apply`, `purge`, `rollback`, `history`, `mcp`, and
 `doctor` workflows require no network access.
 
 `privr` never calls a language model. It contains no model client, no API key
@@ -71,8 +71,15 @@ using a hosted router, select a no-logging data policy.
 
 ## Transaction history
 
-Mutation history is retained locally because exact rollback needs a record of
-the changed state. A transaction contains only:
+`tidy` writes a local recovery journal before changing anything. Once a
+phase succeeds, only its own matching record is removed. The verified
+settings transaction stays in process memory for undo until exit, Enter
+or five minutes, whichever comes first. A failed write, interruption,
+conflict or failed journal removal can leave a recovery record. Removing
+a record does not guarantee secure erasure from storage or backups.
+File cleanup is irreversible. No background process enforces retention.
+
+Ordinary `apply` and `clean` retain local records. A transaction may contain
 
 - transaction ID and timestamps;
 - selected control IDs;

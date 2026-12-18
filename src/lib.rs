@@ -21,6 +21,7 @@ pub mod model;
 pub mod platform;
 pub mod policy;
 mod report;
+mod tidy;
 pub mod ui;
 mod update;
 
@@ -29,4 +30,4 @@ mod test_context;
 
 pub use app::run;
 pub use cli::Cli;
-pub use cli::{Command, OutputFormat, Platform, Profile};
+pub use cli::{Command, Inspection, OutputFormat, Platform, Profile};

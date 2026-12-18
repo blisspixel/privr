@@ -3344,6 +3344,39 @@ expires = "2029-01-01"
     }
 
     #[test]
+    fn confirmation_rechecks_each_estimate_even_when_overall_totals_match() {
+        let host = clean_confirm::tests::DisposableHost::new("estimates", &["test.a", "test.b"]);
+        let call = |retry| {
+            modern_call(
+                &host,
+                true,
+                form_capabilities(),
+                "privr_clean",
+                json!({"dry_run": false}),
+                retry,
+            )
+        };
+        let first = call(json!({}));
+        let state = assert_form(&first);
+        assert!(
+            first["result"]["inputRequests"]["privr_clean_confirm"]["params"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("TRIM is not requested")
+        );
+        // Total bytes and file count unchanged, both per-target estimates changed.
+        std::fs::write(host.root.join("test.a/a.bin"), b"01234567").unwrap();
+        std::fs::write(host.root.join("test.b/b.bin"), b"012345").unwrap();
+        let next = assert_form(&call(accept(&state, true)));
+        std::fs::write(host.root.join("test.a/empty"), b"").unwrap();
+        let final_state = assert_form(&call(accept(&next, true)));
+        assert_eq!(host.executions.get(), 0);
+        assert_eq!(host.files_left(), 5);
+        assert_eq!(call(accept(&final_state, true))["result"]["isError"], false);
+        assert_eq!(host.files_left(), 0);
+    }
+
+    #[test]
     fn a_changed_target_set_or_filter_asks_again_instead_of_cleaning() {
         let mut host = clean_confirm::tests::DisposableHost::new("changed", &["test.a", "test.b"]);
         let first = modern_call(

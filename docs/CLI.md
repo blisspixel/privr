@@ -21,6 +21,8 @@ second call.
 
 ```text
 privr
+privr tidy [--preview] [--details] [--files-only | --settings-only] [--exclude <category-or-id>]...
+privr inspect <firefox|workspace|homebrew>
 privr check [<section>] [--details] [--profile <name> | --policy <path>] [--control <id-or-prefix>]
             [--section <name>] [--all]
 privr explain [<control-id-or-topic>]
@@ -267,6 +269,52 @@ remediation candidates from unautomated drift. Text output displays dimension co
 `c/d/c` (`compliant / drift / could not tell`). Active policy exceptions remain respected
 and are excluded from counterfactual remediation. The projection is a best case: it
 assumes every eligible automatic write succeeds and verifies on re-read.
+
+## `tidy`
+
+Review quick cleanup and the lowest-friction reversible fixes together.
+This command has no unattended approval option. `--preview`, `--no-input`,
+JSON, or a redirected input or output stream always produces a preview.
+The JSON object has `schema: 1`, `preview: true` and `review`. A null
+`files` or `privacy` means that phase was not requested. Skipped rows do
+not count toward the estimate. Use `--details` to see IDs and tradeoffs.
+
+Use `--exclude dev` to keep packages for offline use. Repeat the option
+for additional categories or exact quick IDs. Unknown exclusions refuse
+before scanning. Only nonempty, unskipped targets enter approval.
+The terminal compares the selected IDs, counts, file sizes in aggregate
+per target and skip status a second time. A mismatch stops the operation.
+This is a scope and estimate check. It does not freeze a live filesystem.
+
+On unmanaged Windows, only verified automatic user-level drift in
+`windows.advertising.id` and `windows.browser.edge.telemetry` is eligible.
+Required Edge diagnostics remain. Other platforms check only. A completed
+cleanup precedes any fixes. A failed or interrupted cleanup exits 4 and
+prevents settings changes. A failed recheck or journal refusal exits 5.
+A declined or empty plan exits 0. Success describes the selected work
+and never certifies the whole device.
+
+After successful verification the terminal offers `u` for up to five
+minutes. Press Enter or close to forget. Undo refuses a changed postimage.
+Files are permanent. `privr undo` in another process targets durable history,
+which may be an earlier apply. Never rely on it for a successful tidy.
+
+## `inspect`
+
+Read-only aggregate file counts and logical byte estimates. JSON schema 1
+includes the measurement convention and per-location states. Missing,
+unknown, unsupported, denied, linked, configured and limited locations have
+null totals. These results confer no deletion rights.
+
+- `firefox` measures only `cache2` under expected profile cache roots. Linux
+  reports the host and Flatpak separately. Paths alone cannot identify the
+  active profile, installation, or sync status.
+- `workspace` requires the current directory's Cargo manifest and a tagged
+  local `target`. It does not parse the project or invoke Cargo. Local
+  config files and known environment overrides suppress measurement.
+  Ancestor and global config are not resolved. No job scratch is inspected.
+- `homebrew` measures the default Mac downloads cache. A custom root is
+  skipped. Compare with `brew cleanup -n` on a trusted installation.
 
 ## `clean` (alias: `purge`)
 

@@ -1,0 +1,53 @@
+<Window x:Class="Privr.Preview.ReviewWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="privr | Desktop preview" Width="760" Height="640" MinWidth="380" MinHeight="340"
+    WindowStartupLocation="CenterScreen" FontSize="16" UseLayoutRounding="True"
+    PreviewKeyDown="HandleKey">
+  <Window.Resources>
+    <Style TargetType="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="Heading" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+      <Setter Property="FontSize" Value="21"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Margin" Value="0,24,0,6"/>
+    </Style>
+  </Window.Resources>
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="30,18">
+    <StackPanel>
+      <DockPanel Margin="0,6,0,20">
+        <Viewbox Width="38" Height="38" Margin="0,0,12,0">
+          <Canvas Width="36" Height="36">
+            <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"
+                  StrokeThickness="2.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                  Data="M22,5 L16,2 2,7 V17 Q2,27 16,34 Q30,27 30,17 V15 M9,17 L14,22 22,12"/>
+            <Path Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Window}}"
+                  Data="M28,0 Q28,7 35,7 Q28,7 28,14 Q28,7 21,7 Q28,7 28,0 Z"/>
+          </Canvas>
+        </Viewbox>
+        <TextBlock Text="privr" FontSize="24" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        <TextBlock Text="Local preview" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+      </DockPanel>
+      <TextBlock Text="Clean &amp; protect" FontSize="32" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level1"/>
+      <TextBlock Margin="0,8,0,0" Text="Review quick cleanup and low-impact privacy changes. Nothing changes on this screen."/>
+      <TextBlock Style="{StaticResource Heading}" Text="Privacy" AutomationProperties.HeadingLevel="Level2"/>
+      <TextBlock x:Name="PrivacyStatus" AutomationProperties.LiveSetting="Polite" Text="Checking settings..."/>
+      <ItemsControl x:Name="Fixes" AutomationProperties.Name="Available privacy fixes"/>
+      <TextBlock Style="{StaticResource Heading}" Text="Quick cleanup" AutomationProperties.HeadingLevel="Level2"/>
+      <TextBlock x:Name="FileStatus" AutomationProperties.LiveSetting="Polite" Text="Measuring caches and old temporary files..."/>
+      <Expander Header="View cache estimates" Margin="0,10,0,0">
+        <ItemsControl x:Name="Files" AutomationProperties.Name="Quick cleanup targets"/>
+      </Expander>
+      <TextBlock Text="Logins, downloads and browsing history stay. Some caches will download again." Margin="0,12,0,24"/>
+      <Separator/>
+      <TextBlock Margin="0,16,0,12" Text="The terminal checks again and asks once. Deletion is permanent. You can undo settings there for up to five minutes."/>
+      <WrapPanel>
+        <Button x:Name="Review" Content="_Review in terminal" Click="OpenTerminal" Padding="18,9" Margin="0,0,12,8" IsEnabled="False"/>
+        <Button x:Name="Refresh" Content="_Stop scan" Click="Toggle" Padding="18,9" Margin="0,0,12,8"/>
+        <Button Content="_Close" Click="Dismiss" Padding="18,9" Margin="0,0,0,8"/>
+      </WrapPanel>
+      <TextBlock FontFamily="Consolas" Margin="0,6,0,0" Text="privr tidy --preview"/>
+    </StackPanel>
+  </ScrollViewer>
+</Window>

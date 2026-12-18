@@ -257,7 +257,7 @@ fn diagnostics_level() -> Control {
             desired: SemanticState::new("required"),
             reversibility: Reversibility::Exact,
             maturity: Maturity::Automated,
-            verified_through: Some(OsVersion::new(vec![10, 0, 26300], "10.0.26300")),
+            verified_through: Some(windows_review_ceiling()),
             remediation: Remediation::AuditOnly,
             remediation_reason: None,
             min_profile: Profile::Baseline,
@@ -318,7 +318,7 @@ fn advertising_id() -> Control {
             desired: disabled(),
             reversibility: Reversibility::Exact,
             maturity: Maturity::Automated,
-            verified_through: Some(OsVersion::new(vec![10, 0, 26300], "10.0.26300")),
+            verified_through: Some(windows_review_ceiling()),
             remediation: Remediation::Automatic,
             remediation_reason: None,
             min_profile: Profile::Baseline,
@@ -825,7 +825,7 @@ fn security_llmnr() -> Control {
             desired: disabled(),
             reversibility: Reversibility::Exact,
             maturity: Maturity::Automated,
-            verified_through: Some(OsVersion::new(vec![10, 0, 26300], "10.0.26300")),
+            verified_through: Some(windows_review_ceiling()),
             remediation: Remediation::Automatic,
             remediation_reason: None,
             min_profile: Profile::Baseline,
@@ -870,10 +870,16 @@ const HISTORY_POLICY: Target = Target::new(
 );
 
 const CLIPBOARD_SETTINGS: &str = "Open Settings > System > Clipboard. Check Clipboard history and Sync across devices separately. Leave managed settings to your administrator.";
+const CLIPBOARD_ROAMING: Source = Source {
+    url: "https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.datatransfer.clipboard.isroamingenabled",
+    claim: "IsRoamingEnabled reports whether clipboard data syncs across devices for the current user.",
+    reviewed: "2026-12-18",
+};
+
 const CLIPBOARD_GUIDE: Source = Source {
     url: "https://support.microsoft.com/en-us/windows/apps/using-the-clipboard",
-    claim: "Local history, cross-device sync and automatic upload are distinct choices.",
-    reviewed: "2026-12-17",
+    claim: "Automatic and manual upload are choices when clipboard sync across devices is on.",
+    reviewed: "2026-12-18",
 };
 
 fn probe_clipboard_history(ctx: &Context) -> Resolution {
@@ -908,7 +914,11 @@ fn probe_clipboard_history(ctx: &Context) -> Resolution {
         (true, Ok(false)) => Resolution::determined(disabled(), source)
             .with_note("Device policy blocks history and Windows reports it off. This does not verify that old items were cleared."),
         (false, Ok(on)) => Resolution::determined(if on { enabled() } else { disabled() }, ManagementSource::User)
-            .with_note(format!("No blocking history policy observed in Group Policy. {CLIPBOARD_SETTINGS}")),
+            .with_note(if on {
+                "Local history is on. Turn off Clipboard history in Settings > System > Clipboard."
+            } else {
+                "Local history is off. Ordinary copy and paste still works."
+            }),
         (_, Err(reason)) => Resolution::uncertain(reason, ManagementSource::Unknown)
             .with_note(format!("{} The current user's history status could not be read. {CLIPBOARD_SETTINGS}",
                 if blocked { "Device policy blocks history." } else { "Permission to keep history does not establish use." })),
@@ -917,13 +927,34 @@ fn probe_clipboard_history(ctx: &Context) -> Resolution {
 
 fn probe_clipboard_sync(ctx: &Context) -> Resolution {
     match ctx.clipboard.roaming() {
-        Ok(on) => Resolution::determined(
-            if on { enabled() } else { disabled() },
-            ManagementSource::User,
+        Ok(true) => Resolution::determined(enabled(), ManagementSource::User).with_note(
+            "Sync is on. Turn off Sync across devices in Settings > System > Clipboard.",
         ),
-        Err(reason) => Resolution::uncertain(reason, ManagementSource::Unknown),
+        Ok(false) => Resolution::determined(disabled(), ManagementSource::User)
+            .with_note("Sync across devices is off."),
+        Err(reason) => {
+            Resolution::uncertain(reason, ManagementSource::Unknown).with_note(CLIPBOARD_SETTINGS)
+        }
     }
-    .with_note(CLIPBOARD_SETTINGS)
+}
+
+fn probe_clipboard_upload(ctx: &Context) -> Resolution {
+    // A dormant mode is neither a pass nor a reading of the saved preference.
+    // Do not dismiss the review on a build outside the verified range.
+    match ctx.clipboard.roaming() {
+        Ok(false) if ctx.host.version.known().is_some_and(|v| !v.exceeds_ceiling(&windows_review_ceiling())) => {
+            let mut inactive = Resolution::skipped();
+            inactive.honored = false;
+            inactive.source = ManagementSource::User;
+            inactive.with_note("Sync is off, so automatic upload is inactive. No action needed.")
+        }
+        Ok(true) => Resolution::uncertain(Uncertainty::Unsupported, ManagementSource::User)
+            .with_note("Sync is on. In Settings > System > Clipboard, choose manual sharing if you keep sync enabled. Leave managed settings unchanged."),
+        Ok(false) => Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::Unknown)
+            .with_note("Sync appears off on an unverified Windows build. Check Settings > System > Clipboard."),
+        Err(reason) => Resolution::uncertain(reason, ManagementSource::Unknown)
+            .with_note("Windows could not confirm sync status. In Settings > System > Clipboard, check for manual sharing only if sync is on."),
+    }
 }
 
 // Keep the old value bindings solely for conflict-checked rollback of old journals.
@@ -1437,6 +1468,10 @@ fn requires_elevation_for_control(id: &str, section: &str) -> bool {
     }
 }
 
+fn windows_review_ceiling() -> OsVersion {
+    OsVersion::new(vec![10, 0, 26300], "10.0.26300")
+}
+
 fn version(components: &[u32], display: &str) -> OsVersion {
     OsVersion::new(components.to_vec(), display)
 }
@@ -1571,7 +1606,7 @@ fn toggle_control_with_desired(
             desired,
             reversibility: Reversibility::Exact,
             maturity: Maturity::Automated,
-            verified_through: Some(OsVersion::new(vec![10, 0, 26300], "10.0.26300")),
+            verified_through: Some(windows_review_ceiling()),
             remediation: if apply.is_some() {
                 Remediation::Automatic
             } else {
@@ -2033,7 +2068,7 @@ fn shell_history_persistence() -> Control {
             desired: SemanticState::new("session-only"),
             reversibility: Reversibility::Exact,
             maturity: Maturity::Manual,
-            verified_through: Some(OsVersion::new(vec![10, 0, 26300], "10.0.26300")),
+            verified_through: Some(windows_review_ceiling()),
             remediation: Remediation::Guided,
             remediation_reason: None,
             min_profile: Profile::Baseline,
@@ -2312,14 +2347,7 @@ pub fn controls() -> Vec<Control> {
             Some(
                 "Local clipboard history is separate. Review Sync across devices in Settings > System > Clipboard.",
             ),
-            &[
-                CLIPBOARD_GUIDE,
-                Source {
-                    url: "https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.datatransfer.clipboard.isroamingenabled",
-                    claim: "IsRoamingEnabled reports the current user's cross-device sync setting.",
-                    reviewed: "2026-12-17",
-                },
-            ],
+            &[CLIPBOARD_GUIDE, CLIPBOARD_ROAMING],
             probe_clipboard_sync,
             None,
             Some(|ctx, op| CLOUD_CLIPBOARD_SYNC.rollback(ctx, op)),
@@ -2334,11 +2362,8 @@ pub fn controls() -> Vec<Control> {
             Some(
                 "For local-only use, turn off Sync across devices. If you need sync, choose manual sharing.",
             ),
-            &[CLIPBOARD_GUIDE],
-            |_| {
-                Resolution::uncertain(Uncertainty::Unsupported, ManagementSource::Unknown)
-                .with_note("In Settings > System > Clipboard, leave Sync across devices off. If enabled, check automatic versus manual sharing. Respect managed settings.")
-            },
+            &[CLIPBOARD_GUIDE, CLIPBOARD_ROAMING],
+            probe_clipboard_upload,
             None,
             Some(|ctx, op| CLOUD_CLIPBOARD.rollback(ctx, op)),
         )),
@@ -3707,6 +3732,90 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_section_shows_off_states_without_manual_steps() {
+        let host = windows_host();
+        let registry = recording(vec![absent_at(HISTORY_POLICY)]);
+        let context = Context {
+            host: &host,
+            registry: &registry,
+            clipboard: crate::platform::windows::clipboard::Reader::Recorded {
+                history: Ok(false),
+                roaming: Ok(false),
+            },
+        };
+        let report = crate::report::Report::build_with_context(
+            &context,
+            Some("strict"),
+            None,
+            &[],
+            &["clipboard".into()],
+        );
+        assert_eq!(report.summary.pass, 2);
+        assert_eq!(report.summary.not_applicable, 1);
+        assert_eq!(report.summary.review, 0);
+        assert_eq!(report.exit_code(), 0);
+        let ui = crate::ui::Ui::plain();
+        let text = report.overview(&ui, true);
+        assert!(
+            text.contains("Local history is off") && text.contains("Sync across devices is off")
+        );
+        assert!(text.contains("automatic upload is inactive"));
+        for view in [text, report.overview(&ui, false), report.to_text(&ui, true)] {
+            assert!(!view.contains("Settings > System > Clipboard"));
+            assert!(!view.contains("manual sharing"));
+        }
+    }
+
+    #[test]
+    fn upload_mode_needs_review_only_when_sync_is_on_or_cannot_be_verified() {
+        let upload = "windows.clipboard.cross-device";
+        for mut host in [windows_host(), managed_host(), unknown_management_host()] {
+            for history in [Ok(true), Ok(false), Err(Uncertainty::Denied)] {
+                for (roaming, outcome) in [
+                    (Ok(false), Outcome::NotApplicable),
+                    (Ok(true), Outcome::Review),
+                    (Err(Uncertainty::Denied), Outcome::Unknown),
+                    (Err(Uncertainty::Undetermined), Outcome::Unknown),
+                    (Err(Uncertainty::Unsupported), Outcome::Review),
+                ] {
+                    let r = clipboard_result(
+                        upload,
+                        &host,
+                        absent_at(HISTORY_POLICY),
+                        history,
+                        roaming,
+                    );
+                    assert_eq!(r.outcome, outcome);
+                    assert!(!r.confident && r.observed.is_none());
+                    if roaming == Ok(false) {
+                        assert!(r.note.unwrap().contains("inactive"));
+                        assert_eq!(r.remediation, Remediation::None);
+                        assert_eq!(r.observation_reason, None);
+                        assert_eq!(
+                            r.observation_basis,
+                            crate::model::outcome::ObservationBasis::NotApplicable
+                        );
+                    } else {
+                        assert!(r.note.unwrap().contains("Settings > System > Clipboard"));
+                    }
+                }
+            }
+            host.version = Fact::Known(version(&[10, 0, 28000], "synthetic"));
+            assert_eq!(
+                clipboard_result(
+                    upload,
+                    &host,
+                    absent_at(HISTORY_POLICY),
+                    Ok(false),
+                    Ok(false)
+                )
+                .outcome,
+                Outcome::Unknown
+            );
+        }
+    }
+
+    #[test]
     fn clipboard_status_cannot_pass_on_unreadable_conflicting_or_unsupported_evidence() {
         let id = "windows.clipboard.history";
         for host in [windows_host(), managed_host(), unknown_management_host()] {
@@ -3767,7 +3876,12 @@ mod tests {
             ("windows.shell.history-persistence", "HistorySaveStyle"),
         ] {
             for host in [windows_host(), managed_host()] {
-                let result = run(id, &host, vec![]);
+                let result = if id == "windows.clipboard.cross-device" {
+                    // A mode review is meaningful only with sync enabled.
+                    clipboard_result(id, &host, absent_at(HISTORY_POLICY), Ok(false), Ok(true))
+                } else {
+                    run(id, &host, vec![])
+                };
                 assert_eq!(result.outcome, Outcome::Review);
                 assert_eq!(result.observed, None);
                 assert!(!result.confident);

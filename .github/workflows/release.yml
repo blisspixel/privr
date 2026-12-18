@@ -83,10 +83,10 @@ jobs:
             smoke: false
           # Cross-compiled on the Apple silicon runner with the Xcode SDK.
           - target: x86_64-apple-darwin
-            runner: macos-15
+            runner: macos-26
             smoke: false
           - target: aarch64-apple-darwin
-            runner: macos-15
+            runner: macos-26
             smoke: true
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-26.04
@@ -94,7 +94,7 @@ jobs:
           # Built natively on the hosted Arm runner: no emulation, no
           # container image, and the same steps as x64.
           - target: aarch64-unknown-linux-musl
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             smoke: true
     runs-on: ${{ matrix.runner }}
     defaults:

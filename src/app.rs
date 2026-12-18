@@ -159,6 +159,7 @@ fn cleanup_choice(choice: &str) -> Option<Command> {
         _ => return None,
     };
     Some(Command::Clean {
+        details: false,
         quick,
         polite: false,
         preview: false,
@@ -171,6 +172,37 @@ fn cleanup_choice(choice: &str) -> Option<Command> {
         elevate: false,
         elevated_output: None,
     })
+}
+
+/// Details only expand the already inspected plan. They never approve it.
+fn confirm_cleanup(
+    input: &mut impl std::io::BufRead,
+    out: &mut dyn Write,
+    prompt: &str,
+    mut expanded: bool,
+    render_details: impl Fn() -> String,
+) -> bool {
+    loop {
+        let choices = if expanded { "[y/N]" } else { "[y/N/d details]" };
+        if write!(out, "\n{prompt} {choices} ")
+            .and_then(|_| out.flush())
+            .is_err()
+        {
+            return false;
+        }
+        let mut line = String::new();
+        if input.read_line(&mut line).is_err() {
+            return false;
+        }
+        if !expanded && matches!(line.trim().to_ascii_lowercase().as_str(), "d" | "details") {
+            if write!(out, "{}", render_details()).is_err() {
+                return false;
+            }
+            expanded = true;
+            continue;
+        }
+        return interpret_confirmation(Ok(line)).unwrap_or(false);
+    }
 }
 
 /// Exit code for `check` when the operator chose a follow-up action (such as
@@ -568,6 +600,8 @@ fn dispatch(
     let err = &mut dual_err;
     let is_default_entry = cli.command.is_none();
     match cli.command.unwrap_or(Command::Check {
+        topic: None,
+        details: false,
         profile: Some(Profile::default()),
         policy: None,
         workload: None,
@@ -608,15 +642,35 @@ fn dispatch(
             crate::update::run(check, yes, cli.no_input, format, out, err)
         }
         Command::Check {
+            topic,
+            details,
             profile,
             policy,
             workload,
             controls,
-            sections,
+            mut sections,
             all,
             compare,
         } => {
-            if !validate_control_selectors(&controls, &crate::catalog::all(), err) {
+            let catalog = crate::catalog::all();
+            if let Some(topic) = topic {
+                if !catalog
+                    .iter()
+                    .any(|c| c.spec.section.eq_ignore_ascii_case(&topic))
+                {
+                    let names: std::collections::BTreeSet<_> =
+                        catalog.iter().map(|c| c.spec.section.as_str()).collect();
+                    let _ = writeln!(
+                        err,
+                        "privr: unknown section. Choose one of {}.",
+                        names.into_iter().collect::<Vec<_>>().join(", ")
+                    );
+                    return 2;
+                }
+                sections.push(topic);
+            }
+            let focused = !sections.is_empty() || !controls.is_empty();
+            if !validate_control_selectors(&controls, &catalog, err) {
                 return 2;
             }
             let loaded_policy = match policy {
@@ -641,10 +695,7 @@ fn dispatch(
                 // Progress goes to standard error and only when that is a
                 // terminal, so a pipe, a redirect, and an agent parse stay
                 // clean. The guard clears the line however this scope exits.
-                let total_controls = crate::catalog::all().len();
-                let msg =
-                    format!("Scanning {total_controls} controls across 5 posture dimensions...");
-                let _progress = ui.spinner_for(&msg, format);
+                let _progress = ui.spinner_for("Checking privacy settings...", format);
                 if let Some(custom_policy) = &loaded_policy {
                     if let Some(context) = check_context {
                         crate::report::Report::build_with_policy(
@@ -727,7 +778,12 @@ fn dispatch(
 
             match format {
                 OutputFormat::Text => {
-                    let _ = write!(out, "{}", report.to_text(&ui, all));
+                    let text = if all || details {
+                        report.to_text(&ui, all || focused)
+                    } else {
+                        report.overview(&ui, focused)
+                    };
+                    let _ = write!(out, "{text}");
                     let _ = out.flush();
 
                     // A terminal session can choose a next step. Drift keeps the
@@ -741,9 +797,9 @@ fn dispatch(
                     {
                         if report.summary.drift > 0 {
                             let prompt_text = if can_mutate {
-                                "Action? [y] apply safe fixes, [d] preview diff, [c] caches and temp, [t] thorough clean, [e] explain score & critical items, [q] quit (default: q): "
+                                "[y] fixes  [d] plan  [c] quick clean  [t] thorough  [e] details  [Q] quit  "
                             } else {
-                                "Action? [d] preview diff, [e] explain score & critical items, [q] quit (default: q): "
+                                "[d] plan  [e] details  [Q] quit  "
                             };
                             let _ =
                                 write!(out, "{}", ui.paint(crate::ui::style::HEADING, prompt_text));
@@ -752,14 +808,14 @@ fn dispatch(
                             let mut input = String::new();
                             if std::io::stdin().read_line(&mut input).is_ok() {
                                 let mut trimmed = input.trim().to_lowercase();
-                                if trimmed == "e" || trimmed == "explain" {
-                                    let overview = crate::explain::render_overview(&ui);
+                                if matches!(trimmed.as_str(), "e" | "details" | "explain") {
+                                    let overview = report.to_text(&ui, false);
                                     let _ = write!(out, "\n{overview}\n");
                                     let _ = out.flush();
                                     let next_prompt = if can_mutate {
-                                        "Next action? [y] apply safe fixes, [d] preview diff, [c] caches and temp, [t] thorough clean, [q] quit (default: q): "
+                                        "[y] fixes  [d] plan  [c] quick clean  [t] thorough  [Q] quit  "
                                     } else {
-                                        "Next action? [d] preview diff, [q] quit (default: q): "
+                                        "[d] plan  [Q] quit  "
                                     };
                                     let _ = write!(
                                         out,
@@ -897,9 +953,9 @@ fn dispatch(
                             }
                         } else if !report.complete {
                             let prompt_text = if can_mutate {
-                                "Action? [e] what couldn't be checked and why, [c] caches and temp, [t] thorough clean, [q] quit (default: q): "
+                                "[c] quick clean  [t] thorough  [e] details  [Q] quit  "
                             } else {
-                                "Action? [e] what couldn't be checked and why, [q] quit (default: q): "
+                                "[e] details  [Q] quit  "
                             };
                             let _ =
                                 write!(out, "{}", ui.paint(crate::ui::style::HEADING, prompt_text));
@@ -907,7 +963,7 @@ fn dispatch(
                             let mut input = String::new();
                             if std::io::stdin().read_line(&mut input).is_ok() {
                                 let trimmed = input.trim().to_lowercase();
-                                if trimmed == "e" || trimmed == "explain" {
+                                if matches!(trimmed.as_str(), "e" | "details" | "explain") {
                                     let _ = write!(out, "\n{}", narrate_concealed(&report, &ui));
                                     let _ = out.flush();
                                 } else if can_mutate && let Some(command) = cleanup_choice(&trimmed)
@@ -929,14 +985,18 @@ fn dispatch(
                                 }
                             }
                         } else if can_mutate {
-                            let prompt_text = "Action? [c] caches and temp, [t] thorough clean, [q] quit (default: q): ";
+                            let prompt_text =
+                                "[c] quick clean  [t] thorough  [e] details  [Q] quit  ";
                             let _ =
                                 write!(out, "{}", ui.paint(crate::ui::style::HEADING, prompt_text));
                             let _ = out.flush();
                             let mut input = String::new();
                             if std::io::stdin().read_line(&mut input).is_ok() {
                                 let trimmed = input.trim().to_lowercase();
-                                if can_mutate && let Some(command) = cleanup_choice(&trimmed) {
+                                if matches!(trimmed.as_str(), "e" | "details" | "explain") {
+                                    let _ = write!(out, "{}", report.to_text(&ui, false));
+                                } else if can_mutate && let Some(command) = cleanup_choice(&trimmed)
+                                {
                                     return combine_check_followup_code(
                                         report.exit_code(),
                                         run(
@@ -3328,6 +3388,7 @@ fn dispatch(
             crate::mcp::run_stdio(allow_apply, reader, out, err)
         }
         Command::Clean {
+            details,
             quick,
             polite,
             preview,
@@ -3413,13 +3474,27 @@ fn dispatch(
                 let preview_elevated =
                     crate::platform::discover().elevated == crate::model::host::Fact::Known(true);
                 // Filtered targets need a label only, never a filesystem walk.
+                let mut progress = ui.spinner_for("Checking selected cleanup targets...", format);
                 let mut preview_items = Vec::new();
+                let total = target_specs
+                    .iter()
+                    .filter(|(_, selected, _)| *selected)
+                    .count();
+                let mut scanned = 0;
                 for (spec, selected, reason) in &target_specs {
+                    if *selected {
+                        progress.update(format!(
+                            "Scanned {scanned}/{total} | Checking {}",
+                            spec.title
+                        ));
+                        scanned += 1;
+                    }
                     let preview_item =
                         crate::platform::inspect_residue_target(spec, *selected, reason.clone());
                     preview_items.push(preview_item);
                 }
 
+                progress.finish();
                 if is_preview_mode {
                     match cli.format {
                         OutputFormat::Json => {
@@ -3432,12 +3507,13 @@ fn dispatch(
                             let _ = writeln!(out, "{}", json);
                         }
                         OutputFormat::Text => {
-                            let rendered = crate::report::render_purge_preview(
+                            let rendered = crate::report::render_cleanup_preview(
                                 &ui,
                                 mode,
                                 &preview_items,
                                 trim_status.as_ref(),
                                 preview_elevated,
+                                details,
                             );
                             let _ = write!(out, "{}", rendered);
                         }
@@ -3446,35 +3522,42 @@ fn dispatch(
                 }
 
                 // Interactive confirmation when !yes && is_interactive
-                let rendered = crate::report::render_purge_preview(
-                    &ui,
-                    mode,
-                    &preview_items,
-                    trim_status.as_ref(),
-                    preview_elevated,
-                );
-                let _ = write!(out, "{}", rendered);
+                let render = |expanded| {
+                    crate::report::render_cleanup_preview(
+                        &ui,
+                        mode,
+                        &preview_items,
+                        trim_status.as_ref(),
+                        preview_elevated,
+                        expanded,
+                    )
+                };
+                if write!(out, "{}", render(details)).is_err() {
+                    return 2;
+                }
 
                 let selected_count = preview_items.iter().filter(|i| i.selected).count();
-                if selected_count == 0 && !trim {
-                    let _ = writeln!(out, "Nothing to clean in selected scope.");
+                if !trim
+                    && (selected_count == 0
+                        || (quick
+                            && preview_items
+                                .iter()
+                                .all(|item| item.file_count == 0 && item.size_bytes == 0)))
+                {
+                    let _ = writeln!(out, "No eligible files found. Nothing was deleted.");
                     return 0;
                 }
 
-                let prompt_text = if selected_count == 0 && trim {
-                    "\nIssue hardware TRIM to SSD? [y/N]: "
+                let prompt = if selected_count == 0 && trim {
+                    "Issue hardware TRIM to SSD?"
                 } else if trim {
-                    "\nPermanently clean selected residue and issue hardware TRIM? [y/N]: "
+                    "Permanently clean and issue hardware TRIM?"
                 } else {
-                    "\nPermanently clean selected residue? [y/N]: "
+                    "Permanently clean these targets?"
                 };
-                let _ = write!(out, "{}", prompt_text);
-                let _ = out.flush();
-
-                let mut input = String::new();
-                if std::io::stdin().read_line(&mut input).is_err()
-                    || !interpret_confirmation(Ok(input)).unwrap_or(false)
-                {
+                if !confirm_cleanup(&mut std::io::stdin().lock(), out, prompt, details, || {
+                    render(true)
+                }) {
                     let _ = writeln!(out, "Cleaning cancelled.");
                     return 0;
                 }
@@ -3522,7 +3605,14 @@ fn dispatch(
             let mut report = if local.is_empty() && !trim {
                 empty_purge_report(mode)
             } else {
-                match crate::cleanup::execute(mode, &local, trim, journal_dir) {
+                let progress = ui.spinner_for("Preparing cleanup...", cli.format);
+                match crate::cleanup::execute(mode, &local, trim, journal_dir, |snapshot| {
+                    if progress.is_active()
+                        && let Some(label) = cleanup_progress(snapshot, &local)
+                    {
+                        progress.update(label);
+                    }
+                }) {
                     Ok(report) => report,
                     Err(reason) => {
                         let _ = writeln!(err, "privr: {reason}");
@@ -3530,15 +3620,16 @@ fn dispatch(
                     }
                 }
             };
-            let mut elevation_failed = false;
+
             if !machine.is_empty() {
                 let ids: Vec<String> = machine.iter().map(|spec| spec.id.clone()).collect();
-                if elevate || is_interactive {
-                    let mut progress = ui.spinner_for(
-                        "Running system cleanup as administrator (approve the UAC prompt)...",
-                        cli.format,
-                    );
-                    let result = run_elevated_clean(mode, &ids);
+                if report.status != Some(crate::model::residue::CleanupStatus::Completed) {
+                    // A stopped or failed user phase must not start more cleanup.
+                    report.not_run_requires_elevation = ids;
+                } else if elevate || is_interactive {
+                    let mut progress =
+                        ui.spinner_for("Waiting for administrator approval...", cli.format);
+                    let result = run_elevated_clean(mode, &ids, &progress);
                     progress.finish();
                     match result {
                         Ok(child) => merge_purge_reports(&mut report, child),
@@ -3548,21 +3639,20 @@ fn dispatch(
                         Err(ElevatedCleanError::Failed(reason)) => {
                             let _ = writeln!(err, "privr: system cleanup did not run: {reason}");
                             report.not_run_requires_elevation = ids;
-                            elevation_failed = true;
+
+                            report.status = Some(crate::model::residue::CleanupStatus::Failed);
                         }
                     }
                 } else {
                     report.not_run_requires_elevation = ids;
                 }
             }
-            let exit_code = if report.status
-                == Some(crate::model::residue::CleanupStatus::Completed)
-                && !elevation_failed
-            {
-                0
-            } else {
-                4
-            };
+            let exit_code =
+                if report.status == Some(crate::model::residue::CleanupStatus::Completed) {
+                    0
+                } else {
+                    4
+                };
 
             match cli.format {
                 OutputFormat::Json => {
@@ -3574,6 +3664,7 @@ fn dispatch(
                         &ui,
                         &report,
                         report.transaction_id.as_deref(),
+                        details,
                     );
                     let _ = write!(out, "{}", rendered);
                 }
@@ -3633,9 +3724,34 @@ fn elevated_clean_args(mode: crate::model::residue::PurgeMode, ids: &[String]) -
     args
 }
 
+fn cleanup_progress(
+    snapshot: &crate::model::residue::CleanupJournal,
+    targets: &[crate::model::residue::ResidueSpec],
+) -> Option<String> {
+    use crate::model::residue::CleanupStatus;
+    if snapshot.trim == Some(CleanupStatus::Running) {
+        return Some("Requesting hardware TRIM...".to_owned());
+    }
+    let current = snapshot
+        .targets
+        .iter()
+        .find(|t| t.status == CleanupStatus::Running)?;
+    let title = &targets.iter().find(|t| t.id == current.id)?.title;
+    let done = snapshot
+        .targets
+        .iter()
+        .filter(|t| t.status == CleanupStatus::Completed)
+        .count();
+    Some(format!(
+        "{done}/{} complete | Cleaning {title}",
+        snapshot.targets.len()
+    ))
+}
+
 fn run_elevated_clean(
     mode: crate::model::residue::PurgeMode,
     ids: &[String],
+    progress: &crate::ui::progress::Spinner,
 ) -> Result<crate::model::residue::PurgeReport, ElevatedCleanError> {
     let args = elevated_clean_args(mode, ids);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -3643,7 +3759,25 @@ fn run_elevated_clean(
         .map_err(|e| {
             ElevatedCleanError::Failed(format!("cannot prepare the elevated output location ({e})"))
         })?;
-    let result = crate::platform::elevation::run_elevated(&args, Some(&temp_file));
+    let result = if progress.is_active() {
+        // The child creates its exclusive output file only after elevation.
+        // Its presence changes the label only. Authority and the final verdict
+        // still come from the elevation adapter and the child's report.
+        std::thread::scope(|scope| {
+            let child =
+                scope.spawn(|| crate::platform::elevation::run_elevated(&args, Some(&temp_file)));
+            while !child.is_finished() {
+                if std::fs::symlink_metadata(&temp_file).is_ok_and(|m| m.is_file()) {
+                    progress.update("System cleanup started. Waiting for Windows...".to_owned());
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            child.join().expect("elevation worker")
+        })
+    } else {
+        crate::platform::elevation::run_elevated(&args, Some(&temp_file))
+    };
     let _ = std::fs::remove_file(&temp_file);
     match result {
         crate::platform::elevation::ElevationResult::Success { exit_code, output } => {
@@ -4080,6 +4214,8 @@ mod tests {
         // Silently evaluating the built-in profile would answer a question the
         // operator did not ask, and report it as though they had.
         let (code, stdout, stderr) = run_for_test(Some(Command::Check {
+            topic: None,
+            details: false,
             profile: None,
             policy: Some("laptop.toml".into()),
             workload: None,
@@ -4274,6 +4410,8 @@ mod tests {
             "linux.residue.thumbnails"
         };
         let (code, stdout, stderr) = run_for_test(Some(Command::Check {
+            topic: None,
+            details: false,
             profile: Some(Profile::Baseline),
             policy: None,
             workload: None,
@@ -4309,6 +4447,7 @@ mod tests {
                     no_input: true,
                     strict_journal: false,
                     command: Some(Command::Clean {
+                        details: false,
                         quick: false,
                         polite: false,
                         preview: false,
@@ -4342,6 +4481,8 @@ mod tests {
     #[test]
     fn check_renders_a_report_header() {
         let (_, stdout, _) = run_for_test(Some(Command::Check {
+            topic: None,
+            details: false,
             profile: Some(Profile::Baseline),
             policy: None,
             workload: None,
@@ -4621,6 +4762,8 @@ desired = "disabled"
     #[test]
     fn check_with_sections_filter_limits_scope() {
         let (code, stdout, _) = run_for_test(Some(Command::Check {
+            topic: None,
+            details: false,
             profile: Some(Profile::Baseline),
             policy: None,
             workload: None,
@@ -4638,6 +4781,8 @@ desired = "disabled"
     #[test]
     fn check_with_workload_evaluates_persona() {
         let (code, stdout, stderr) = run_for_test(Some(Command::Check {
+            topic: None,
+            details: false,
             profile: None,
             policy: None,
             workload: Some(WorkloadPersona::Developer),
@@ -5169,6 +5314,98 @@ desired = "disabled"
     }
 
     #[test]
+    fn cleanup_detail_key_never_approves_deletion() {
+        for (keys, approved, expanded) in [
+            ("d\n", false, true),
+            ("D\nn\n", false, true),
+            ("details\ny\n", true, true),
+            ("d\nd\ny\n", false, true),
+            ("\n", false, false),
+            ("yes\n", true, false),
+        ] {
+            let mut output = Vec::new();
+            assert_eq!(
+                confirm_cleanup(&mut keys.as_bytes(), &mut output, "Delete?", false, || {
+                    "expanded".to_owned()
+                }),
+                approved
+            );
+            let text = String::from_utf8(output).unwrap();
+            assert_eq!(text.matches("expanded").count(), usize::from(expanded));
+            assert_eq!(text.matches("Delete?").count(), 1 + usize::from(expanded));
+        }
+    }
+
+    #[test]
+    fn cleanup_progress_and_verdict_preserve_partial_results() {
+        use crate::model::residue::*;
+        let targets = crate::catalog::residue::compiled_residue_targets();
+        let mut snapshot = CleanupJournal {
+            targets: targets
+                .iter()
+                .take(3)
+                .map(|t| CleanupTarget {
+                    id: t.id.clone(),
+                    status: CleanupStatus::Pending,
+                    files_removed: 0,
+                    bytes_removed: 0,
+                    files_retained: 0,
+                    files_denied: 0,
+                })
+                .collect(),
+            status: CleanupStatus::Running,
+            trim: None,
+        };
+        assert!(cleanup_progress(&snapshot, &targets).is_none());
+        snapshot.targets[0].status = CleanupStatus::Completed;
+        snapshot.targets[1].status = CleanupStatus::Running;
+        let label = cleanup_progress(&snapshot, &targets).unwrap();
+        assert!(label.contains("1/3 complete") && label.contains(&targets[1].title));
+        assert!(!label.contains('%'));
+        snapshot.targets[1].status = CleanupStatus::Failed;
+        snapshot.targets[2].status = CleanupStatus::Running;
+        assert!(
+            cleanup_progress(&snapshot, &targets)
+                .unwrap()
+                .contains("1/3 complete")
+        );
+        let mut report = empty_purge_report(PurgeMode::Aggressive);
+        let render = |report: &PurgeReport| {
+            crate::report::render_purge_report(&crate::ui::Ui::plain(), report, None, false)
+        };
+        assert!(render(&report).starts_with("Nothing to clean"));
+        report.total_files_affected = 1;
+        report.total_bytes_affected = 1024;
+        report.items.push(ResiduePurgeItem {
+            title: "cache".into(),
+            id: "cache".into(),
+            category: ResidueCategory::AppCache,
+            trade_off: String::new(),
+            files_removed: 1,
+            bytes_reclaimed: 1024,
+            files_retained: 0,
+            files_denied: 0,
+            error: None,
+            skipped_reason: None,
+        });
+        assert!(render(&report).starts_with("Completed\n"));
+        report.items[0].files_retained = 1;
+        assert!(render(&report).starts_with("Completed with skips"));
+        assert!(render(&report).contains("1 locked"));
+        report.items[0].files_retained = 0;
+        report
+            .not_run_requires_elevation
+            .push("windows.system.temp".into());
+        let declined = render(&report);
+        assert!(declined.starts_with("Completed with skips"));
+        assert!(declined.contains("1.00 KiB") && declined.contains("did not run"));
+        report.status = Some(CleanupStatus::Interrupted);
+        assert!(render(&report).starts_with("Interrupted"));
+        report.status = Some(CleanupStatus::Failed);
+        assert!(render(&report).starts_with("Failed"));
+    }
+
+    #[test]
     fn cleanup_choices_preserve_the_prompt_and_never_request_trim() {
         for (key, expected) in [("c", true), ("quick", true), ("t", false), ("clean", false)] {
             assert!(matches!(cleanup_choice(key), Some(Command::Clean {
@@ -5205,6 +5442,7 @@ desired = "disabled"
         for output in [&planted, &arbitrary] {
             for cmd in [
                 Command::Clean {
+                    details: false,
                     quick: false,
                     polite: false,
                     preview: true,
@@ -5298,6 +5536,8 @@ desired = "disabled"
         let directory = crate::journal::TestDirectory::new();
         for cmd in [
             Command::Check {
+                topic: None,
+                details: false,
                 profile: Some(Profile::Baseline),
                 policy: None,
                 workload: None,
@@ -5336,6 +5576,7 @@ desired = "disabled"
                 sections: Vec::new(),
             },
             Command::Clean {
+                details: false,
                 quick: false,
                 polite: false,
                 preview: true,
@@ -5349,6 +5590,7 @@ desired = "disabled"
                 elevated_output: None,
             },
             Command::Clean {
+                details: false,
                 quick: false,
                 polite: false,
                 preview: false,
@@ -5362,6 +5604,7 @@ desired = "disabled"
                 elevated_output: None,
             },
             Command::Clean {
+                details: false,
                 quick: false,
                 polite: false,
                 preview: false,

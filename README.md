@@ -10,7 +10,7 @@ Cleanup permanently deletes files.
 No telemetry, ads, account, or background service. Installation and updates
 use the network.
 
-![privr check on Windows 11 (synthetic example output)](docs/assets/check.svg)
+![Clipboard status on Windows 11 with history and sync off](docs/assets/check.svg)
 
 ## Install
 
@@ -34,7 +34,9 @@ To build from source, verify a download, or uninstall, see
 ## Start here
 
 ```text
-privr                         Check privacy using the strict profile
+privr                         See a short privacy summary and choose an action
+privr check clipboard         Check history and sharing on Windows
+privr check --details         See evidence for findings and review items
 privr clean --quick           Review caches and eligible user temp files, then confirm
 privr explain privacy         Get the setup checklist for this platform
 privr plan                    Review supported privacy changes
@@ -44,7 +46,9 @@ privr undo                    Reverse the last settings change if it still match
 
 ### Choose what to clean
 
-Close affected apps first. Add `--preview` to any cleanup command to see
+For everyday cleanup, press `c` or run `privr clean --quick`. Review the
+estimate, press `d` for details or `y` to confirm permanent deletion.
+This path needs no administrator prompt. Close affected apps first. Add `--preview` to any cleanup command to see
 the scope without deleting anything. Run `privr explain residue` to list every
 target ID, including empty ones, without scanning files.
 
@@ -60,7 +64,7 @@ and update backups.** Use `--quick` for everyday cleanup. On Windows it limits
 user Temp to files last modified at least a week ago and keeps the folders.
 Caches can return as soon as applications reopen.
 
-![privr clean preview (synthetic example output)](docs/assets/clean.svg)
+![Quick preview on Windows without elevation, synthetic data](docs/assets/clean.svg)
 
 ### Keep optional sharing off
 
@@ -76,7 +80,8 @@ for selectors, JSON reports and noninteractive use. The optional
 
 ## Status
 
-Windows is the most complete. Clipboard history and sync checks are read-only.
+Windows is the most complete. privr checks clipboard history and sync without
+reading copied items. With sync off, there is no upload mode to review.
 Explorer visibility is a guided review. Linux and macOS checks and cleanup are
 experimental. See [current coverage and limits](ROADMAP.md#current-state)
 and [release history](CHANGELOG.md).

@@ -2,13 +2,15 @@
 //! no operation for accessing, enumerating or clearing clipboard contents.
 
 use crate::model::outcome::Uncertainty;
+use std::sync::OnceLock;
 use windows::ApplicationModel::DataTransfer::Clipboard;
 
 type Flag = Result<bool, Uncertainty>;
 
-#[derive(Clone, Copy)]
 pub enum Reader {
-    Live,
+    // One observation per check. Both the sync control and the dependent
+    // upload-mode control must use the same reading, including failures.
+    Live { roaming: OnceLock<Flag> },
     Recorded { history: Flag, roaming: Flag },
 }
 
@@ -18,17 +20,19 @@ impl Reader {
         roaming: Err(Uncertainty::Undetermined),
     };
 
-    pub fn history(self) -> Flag {
+    pub fn history(&self) -> Flag {
         match self {
-            Self::Live => read_status(Clipboard::IsHistoryEnabled),
-            Self::Recorded { history, .. } => history,
+            Self::Live { .. } => read_status(Clipboard::IsHistoryEnabled),
+            Self::Recorded { history, .. } => *history,
         }
     }
 
-    pub fn roaming(self) -> Flag {
+    pub fn roaming(&self) -> Flag {
         match self {
-            Self::Live => read_status(Clipboard::IsRoamingEnabled),
-            Self::Recorded { roaming, .. } => roaming,
+            Self::Live { roaming } => {
+                *roaming.get_or_init(|| read_status(Clipboard::IsRoamingEnabled))
+            }
+            Self::Recorded { roaming, .. } => *roaming,
         }
     }
 }

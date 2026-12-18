@@ -33,9 +33,9 @@ results should not be trusted yet.
 
 | Area | State |
 |---|---|
-| Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 34 controls across 5 posture dimensions. Clipboard history and cross-device sync use separate status APIs. Explorer visibility and automatic clipboard upload require manual review. Default profile `strict`. Detects MDM enrollment and directory Group Policy, warns on a managed device, and never writes a policy store there. |
+| Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 34 controls across 5 posture dimensions. Clipboard history and cross-device sync use separate status APIs. When sync is off, upload mode is inactive. Explorer visibility remains guided. Default profile `strict`. Detects MDM enrollment and directory Group Policy, warns on a managed device, and never writes a policy store there. |
 | Windows `plan`, `apply`, `rollback` | Tested. 23 controls carry apply and rollback with pre/postimage checks, UAC elevation, section approval, and section rollback. |
-| `clean` | `--quick` selects caches and eligible user temp files. Windows user Temp keeps directories and excludes files modified within a week. `explain residue` lists every target offline. Thorough Windows cleanup includes Disk Cleanup except Downloads and File History, plus machine-wide targets. Linux and macOS remain experimental. Synthetic quick cleanup validated on Windows and Ubuntu 26.04. |
+| `clean` | `--quick` groups caches and eligible user temp files. The terminal shows saved cleanup progress, skips and partial outcomes. Windows user Temp keeps directories and excludes files modified within a week. `explain residue` lists every target offline. Thorough Windows cleanup includes Disk Cleanup except Downloads and File History, plus machine-wide targets. Linux and macOS remain experimental. Synthetic quick cleanup validated on Windows and Ubuntu 26.04. |
 | `update` | Release installs: tested (checksum-verified download, in-place replace, no downgrade). Validated a Windows x64 upgrade from v0.2.1 to v0.3.0 against the published binary. Source installs: tested and validated (`git` fast-forward plus rebuild). |
 | Linux `check` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests and an Ubuntu 26.04 SSH smoke run. No full desktop session validation yet. |
 | macOS `check` | Experimental. 6 controls. Compiled and tested in CI; never run on a real Mac. |
@@ -67,16 +67,24 @@ Open defects in code already on `main`. Each blocks the milestone named.
 
 ### Cleanup and privacy waves
 
+The [validation plan](docs/VALIDATION_WAVES.md) covers issues #146 through
+#154. First prove the Windows standard-account path and interruption handling.
+Then qualify a local browser profile, native and sandboxed Linux installs
+and the Mac package. Keep scratch and build output inventory read-only.
+The [desktop design](docs/DESKTOP.md) can be reviewed before toolkit work.
+
 1. **Shipped in 0.3.0.** Discover every target, run a quick cleanup, and
    [review optional sharing and retention](docs/PRIVACY_SETUP.md) offline.
 2. **Shipped in 0.3.0.** Separate clipboard status, Explorer display and
    actual erasure. Recognize GNOME desktop aliases and keep missing evidence
    visible. Accept an effective diagnostic level below Required.
-3. **Next.** Complete the Home and Pro trials above, native cancellation,
+3. **Shipped in 0.3.2.** Show a short overview, expose details on request and
+   skip the clipboard upload review when Windows reports sync off.
+4. **Next.** Complete the Home and Pro trials above, native cancellation,
    full GNOME, Plasma and Mac checks, and a real MCP host confirmation
    [#88](https://github.com/blisspixel/privr/issues/88). Keep the scripted
    and host results distinct.
-4. **After validation.** Expand cleanup one target at a time using the
+5. **After validation.** Expand cleanup one target at a time using the
    [admission criteria and failure matrix](docs/CACHE_PRIVACY_PLAN.md#target-admission-criteria).
    Never automate browser history or site storage with unknown sync scope.
 

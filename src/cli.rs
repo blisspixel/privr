@@ -37,6 +37,7 @@ Options:
 
 Examples:
   privr                     What does this machine share?
+  privr check --details     See evidence for findings and review items
   privr clean --quick       Review caches and eligible user temp files
   privr clean               Include history and system cleanup where supported
   privr apply               Fix low-friction settings, verified and reversible
@@ -156,6 +157,12 @@ pub enum Command {
                         privr check --format json        Emit machine-readable JSON report"
     )]
     Check {
+        /// Focus on one section, for example clipboard on Windows.
+        #[arg(value_name = "SECTION", conflicts_with_all = ["sections", "controls"])]
+        topic: Option<String>,
+        /// Include IDs, evidence and manual steps. Use --all to include every result.
+        #[arg(long)]
+        details: bool,
         /// Privacy policy profile to evaluate.
         #[arg(long, value_enum, conflicts_with = "workload")]
         profile: Option<Profile>,
@@ -461,6 +468,9 @@ pub enum Command {
         long_about = clean_help()
     )]
     Clean {
+        /// Show individual target IDs, sizes and full tradeoffs.
+        #[arg(long)]
+        details: bool,
         /// Limit cleanup to caches and eligible user temp files. Skip history and system cleanup.
         #[arg(long, conflicts_with_all = ["categories", "trim", "elevate"])]
         quick: bool,

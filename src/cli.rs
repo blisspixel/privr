@@ -527,6 +527,14 @@ fn clean_help() -> String {
         let names = filter.names.join(", ");
         let scope = match filter.categories {
             None => "every category in this build".to_owned(),
+            // List each target once, under its specific category. Combined
+            // filters above it describe the scope without duplicating names.
+            Some([category]) => targets
+                .iter()
+                .filter(|target| target.category == *category)
+                .map(|target| target.title.trim_end_matches(" web cache"))
+                .collect::<Vec<_>>()
+                .join(", "),
             Some(categories) => categories
                 .iter()
                 .filter(|category| targets.iter().any(|target| target.category == **category))

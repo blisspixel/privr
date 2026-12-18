@@ -12,8 +12,8 @@
 //! process unwinds, so it can never leave a half-drawn line behind.
 
 use std::io::{IsTerminal, Write};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -35,6 +35,7 @@ pub fn motion_allowed(is_terminal: bool, term: Option<&str>) -> bool {
 
 /// A running spinner. Stops and clears when dropped.
 pub struct Spinner {
+    message: Arc<Mutex<String>>,
     running: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
     start_time: Option<std::time::Instant>,
@@ -96,7 +97,8 @@ impl Spinner {
         let start_time = std::time::Instant::now();
         let running = Arc::new(AtomicBool::new(true));
         let flag = Arc::clone(&running);
-        let msg = message.to_owned();
+        let message = Arc::new(Mutex::new(message.to_owned()));
+        let current = Arc::clone(&message);
 
         let handle = thread::spawn(move || {
             let mut index = 1;
@@ -105,6 +107,7 @@ impl Spinner {
                 if !flag.load(Ordering::Relaxed) {
                     break;
                 }
+                let msg = current.lock().expect("progress message").clone();
                 let mut err = writer_factory();
                 // Carriage return and clear-to-end, so each frame overwrites
                 // the previous one rather than accumulating lines.
@@ -115,6 +118,7 @@ impl Spinner {
         });
 
         Self {
+            message,
             running,
             handle: Some(handle),
             start_time: Some(start_time),
@@ -125,6 +129,7 @@ impl Spinner {
     /// A spinner that draws nothing, for non-interactive use.
     pub fn inert() -> Self {
         Self {
+            message: Arc::default(),
             running: Arc::new(AtomicBool::new(false)),
             handle: None,
             start_time: None,
@@ -135,6 +140,13 @@ impl Spinner {
     /// Whether this spinner is actually drawing.
     pub fn is_active(&self) -> bool {
         self.handle.is_some()
+    }
+
+    /// Replace the label without restarting the animation for each target.
+    pub(crate) fn update(&self, message: String) {
+        if self.is_active() {
+            *self.message.lock().expect("progress message") = message;
+        }
     }
 
     /// Stop and erase the line.

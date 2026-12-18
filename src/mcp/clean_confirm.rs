@@ -108,7 +108,7 @@ impl CleanHost for LiveCleanHost {
         trim: bool,
         journal_root: &Path,
     ) -> Result<PurgeReport, String> {
-        crate::cleanup::execute(mode, targets, trim, journal_root)
+        crate::cleanup::execute(mode, targets, trim, journal_root, |_| {})
     }
 }
 

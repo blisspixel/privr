@@ -1,5 +1,7 @@
 //! Building and rendering a check report.
 
+mod compact;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -1274,6 +1276,18 @@ pub fn render_purge_preview(
     trim: Option<&crate::model::residue::TrimStatus>,
     elevated: bool,
 ) -> String {
+    render_cleanup_preview(ui, mode, items, trim, elevated, true)
+}
+
+pub(crate) fn render_cleanup_preview(
+    ui: &Ui,
+    mode: crate::model::residue::PurgeMode,
+    items: &[crate::model::residue::ResiduePreviewItem],
+    trim: Option<&crate::model::residue::TrimStatus>,
+    elevated: bool,
+    details: bool,
+) -> String {
+    use crate::model::residue::ResidueCategory::*;
     let mut out = String::new();
     let scope = if items
         .iter()
@@ -1317,6 +1331,8 @@ pub fn render_purge_preview(
     let mut linked_only: Vec<&str> = Vec::new();
     let mut kept_polite: Vec<&str> = Vec::new();
     let mut filtered_out = 0usize;
+    let mut caches = false;
+    let mut packages = false;
     for ((_, group_title), group_items) in group_map {
         let size_hidden =
             |item: &crate::model::residue::ResiduePreviewItem| item.requires_elevation && !elevated;
@@ -1324,11 +1340,33 @@ pub fn render_purge_preview(
             item.selected && item.file_count == 0 && item.size_bytes == 0 && !size_hidden(item)
         };
         let mut shown = Vec::new();
+        let mut routine = Vec::new();
         for item in group_items {
-            if is_empty(item) && linked_root_skipped(item) {
+            if !details
+                && item.selected
+                && !item.requires_elevation
+                && !item.requires_risk_ack
+                && !linked_root_skipped(item)
+                && matches!(
+                    item.category,
+                    TemporaryFiles
+                        | BrowserCache
+                        | PackageCache
+                        | AppCache
+                        | ThumbnailCache
+                        | ShaderCache
+                )
+            {
+                selected_count += 1;
+                selected_files += item.file_count;
+                selected_bytes += item.size_bytes;
+                caches |= item.category != TemporaryFiles;
+                packages |= item.category == PackageCache;
+                routine.push(item);
+            } else if is_empty(item) && linked_root_skipped(item) {
                 selected_count += 1;
                 linked_only.push(&item.title);
-            } else if is_empty(item) {
+            } else if is_empty(item) && !item.requires_elevation && !item.requires_risk_ack {
                 selected_count += 1;
                 if item.id == "windows.residue.temp" {
                     no_eligible_temp = true;
@@ -1349,6 +1387,46 @@ pub fn render_purge_preview(
             } else {
                 shown.push(item);
             }
+        }
+        if !routine.is_empty() {
+            routine.sort_by_key(|i| std::cmp::Reverse(i.size_bytes));
+            let size = format_byte_size(routine.iter().map(|i| i.size_bytes).sum());
+            let names = routine
+                .iter()
+                .map(|i| match i.id.as_str() {
+                    "windows.residue.temp" => "user Temp",
+                    "windows.residue.delivery-optimization" => "Delivery Optimization",
+                    "windows.residue.thumbnail-cache" => "thumbnails",
+                    "windows.residue.icon-cache" => "icons",
+                    "windows.residue.directx-shader" => "shaders",
+                    "windows.residue.inetcache" => "temporary internet files",
+                    "browser.residue.chromium-cache" => "Chromium",
+                    "browser.residue.chrome-cache" => "Chrome",
+                    "browser.residue.firefox-cache" => "Firefox",
+                    "browser.residue.edge-cache" => "Edge",
+                    "browser.residue.brave-cache" => "Brave",
+                    "dev.residue.go-cache" => "Go builds",
+                    "dev.residue.cargo-cache" => "Cargo packages",
+                    "dev.residue.nuget-cache" => "NuGet",
+                    "dev.residue.npm-cache" => "npm",
+                    "dev.residue.pip-cache" => "pip",
+                    _ => i.title.trim_end_matches(" cache"),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = match routine[0].category {
+                TemporaryFiles | ThumbnailCache | ShaderCache => "Local",
+                PackageCache => "Developer caches",
+                AppCache => "App caches",
+                BrowserCache => "Browser caches",
+                _ => group_title,
+            };
+            let line = format!("{label} ({names})");
+            out.push_str(&format!(
+                "  {}  {}\n",
+                ui.paint(style::VALUE, &format!("{size:>10}")),
+                ui.wrap_after(&line, 14)
+            ));
         }
         if shown.is_empty() {
             continue;
@@ -1379,7 +1457,9 @@ pub fn render_purge_preview(
                 item.title,
                 width = max_title_len
             ));
-            let detail = if item.trade_off.is_empty() {
+            let detail = if !details && !item.trade_off.is_empty() {
+                item.trade_off.clone()
+            } else if item.trade_off.is_empty() {
                 item.id.clone()
             } else {
                 format!("{}: {}", item.id, item.trade_off)
@@ -1450,7 +1530,7 @@ pub fn render_purge_preview(
         out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(&line, 0)));
         out.push('\n');
     }
-    if filtered_out > 0 {
+    if details && filtered_out > 0 {
         out.push_str(&ui.paint(
             style::MUTED,
             &format!(
@@ -1468,7 +1548,32 @@ pub fn render_purge_preview(
         out.push('\n');
     }
 
-    let mut notes = vec!["Deletion is permanent; cleanup cannot be rolled back.".to_owned()];
+    let mut notes = vec!["Deletion is permanent.".to_owned()];
+    if !details {
+        if items
+            .iter()
+            .any(|i| i.selected && i.id == "windows.residue.temp")
+        {
+            notes.push(
+                "Close apps and finish installs. User Temp files must be at least 7 days old."
+                    .to_owned(),
+            );
+        }
+        if items
+            .iter()
+            .any(|i| i.selected && i.id == "windows.residue.delivery-optimization")
+        {
+            caches = true;
+        }
+        if packages {
+            notes.push(
+                "Caches rebuild. Packages may need downloading again. Use --polite to keep them."
+                    .to_owned(),
+            );
+        } else if caches {
+            notes.push("Caches rebuild and may need downloads.".to_owned());
+        }
+    }
     if items.iter().any(|item| {
         item.selected && item.category == crate::model::residue::ResidueCategory::RecentActivity
     }) {
@@ -1484,19 +1589,17 @@ pub fn render_purge_preview(
             count_label(machine, "target", "targets")
         ));
     }
-    for note in notes {
-        out.push_str(&ui.wrap(&note, 0));
-        out.push('\n');
-    }
+    out.push_str(&ui.wrap(&notes.join(" "), 0));
+    out.push('\n');
     let plan = format!(
-        "Plan: clean {} in {} {} ({} {} found now)",
+        "Plan: clean an estimated {} in {} {} ({} {})",
         format_byte_size(selected_bytes),
         selected_count,
         count_label(selected_count, "target", "targets"),
         selected_files,
         count_label(selected_files, "file", "files"),
     );
-    let retained = if retained_count > 0 {
+    let retained = if details && retained_count > 0 {
         format!(
             ", skip {retained_count} {} without inspection",
             count_label(retained_count, "target", "targets")
@@ -1504,7 +1607,7 @@ pub fn render_purge_preview(
     } else {
         String::new()
     };
-    out.push_str(&ui.paint(style::HEADING, &format!("{plan}{retained}.")));
+    out.push_str(&ui.paint_lines(style::HEADING, &ui.wrap(&format!("{plan}{retained}."), 0)));
     out.push('\n');
 
     out
@@ -1582,25 +1685,49 @@ pub(crate) fn count_label<'a>(count: usize, singular: &'a str, plural: &'a str) 
 }
 
 /// Render the completion report for executed residue purge transactions.
-pub fn render_purge_report(
+pub(crate) fn render_purge_report(
     ui: &Ui,
     report: &crate::model::residue::PurgeReport,
     tx_id: Option<&str>,
+    details: bool,
 ) -> String {
+    use crate::model::residue::CleanupStatus;
     let mut out = String::new();
-    let header = format!("privr clean ({} mode)\n\n", report.mode.display_name());
-    out.push_str(&ui.paint(style::HEADING, &header));
-    if let Some(status) = report.status {
-        out.push_str(&format!("Cleanup status: {}\n\n", status.as_str()));
-    }
+    let skips = !report.not_run_requires_elevation.is_empty()
+        || report
+            .items
+            .iter()
+            .any(|i| i.files_denied > 0 || i.files_retained > 0 || i.skipped_reason.is_some());
+    let verdict = match report.status {
+        Some(CleanupStatus::Interrupted) => "Interrupted",
+        Some(CleanupStatus::Failed) => "Failed",
+        _ if report.journal_error.is_some() || report.items.iter().any(|i| i.error.is_some()) => {
+            "Failed"
+        }
+        Some(CleanupStatus::Completed) if skips => "Completed with skips",
+        Some(CleanupStatus::Completed)
+            if report.total_files_affected == 0
+                && report.total_bytes_affected == 0
+                && report.trim.is_none()
+                && !report
+                    .items
+                    .iter()
+                    .any(|i| i.id == "windows.system.disk-cleanup") =>
+        {
+            "Nothing to clean"
+        }
+        Some(CleanupStatus::Completed) => "Completed",
+        _ => "Completion unverified",
+    };
+    out.push_str(&ui.paint(style::HEADING, verdict));
+    out.push('\n');
 
     let mut group_map: std::collections::BTreeMap<
         (u8, &'static str),
         Vec<&crate::model::residue::ResiduePurgeItem>,
     > = std::collections::BTreeMap::new();
     for item in &report.items {
-        if item.files_removed > 0
-            || item.bytes_reclaimed > 0
+        if (details && (item.files_removed > 0 || item.bytes_reclaimed > 0))
             || item.files_retained > 0
             || item.files_denied > 0
             || item.error.is_some()
@@ -1654,6 +1781,8 @@ pub fn render_purge_report(
                     item.title
                 ));
                 continue;
+            } else if item.id == "windows.system.disk-cleanup" {
+                out.push_str(&format!("    {tag} {}: {} measured free-space gain. Individual removals are unverified.\n", item.title, format_byte_size(item.bytes_reclaimed)));
             } else if item.files_removed == 0 && item.bytes_reclaimed == 0 {
                 out.push_str(&format!("    {tag} {}: nothing to remove\n", item.title));
             } else if item.files_removed == 0 {
@@ -1710,13 +1839,24 @@ pub fn render_purge_report(
         .iter()
         .filter(|item| item.files_removed > 0 || item.bytes_reclaimed > 0)
         .count();
-    out.push_str(&format!(
-        "Summary: {} {} removed across {changed} of {attempted} attempted {}, {} reclaimed.\n",
-        report.total_files_affected,
-        count_label(report.total_files_affected, "file", "files"),
-        count_label(attempted, "target", "targets"),
-        format_byte_size(report.total_bytes_affected)
+    let measured: u64 = report
+        .items
+        .iter()
+        .filter(|i| i.id == "windows.system.disk-cleanup")
+        .map(|i| i.bytes_reclaimed)
+        .sum();
+    let direct = report.total_bytes_affected.saturating_sub(measured);
+    out.push_str(&ui.wrap(
+        &format!(
+            "Removed {} {} ({}) across {changed} of {attempted} attempted {}.",
+            report.total_files_affected,
+            count_label(report.total_files_affected, "file", "files"),
+            format_byte_size(direct),
+            count_label(attempted, "target", "targets"),
+        ),
+        0,
     ));
+    out.push('\n');
     let locked: usize = report.items.iter().map(|item| item.files_retained).sum();
     let denied: usize = report.items.iter().map(|item| item.files_denied).sum();
     if locked > 0 || denied > 0 {
@@ -1730,11 +1870,13 @@ pub fn render_purge_report(
     }
     if !report.not_run_requires_elevation.is_empty() {
         out.push_str(&format!(
-            "Not run (administrator rights required): {}. Approve the UAC prompt, run with --elevate, or run from an Administrator terminal.\n",
+            "System cleanup did not run (administrator rights required): {}.\n",
             report.not_run_requires_elevation.join(", ")
         ));
     }
-    if let Some(tx) = tx_id {
+    if let Some(tx) = tx_id
+        && (details || report.status != Some(CleanupStatus::Completed))
+    {
         out.push_str(&format!("Transaction: {}\n", tx));
     }
     if let Some(tx) = &report.elevated_transaction_id {
@@ -3958,7 +4100,7 @@ mod tests {
             not_run_requires_elevation: Vec::new(),
         };
 
-        let rendered = render_purge_report(&Ui::plain(), &report, None);
+        let rendered = render_purge_report(&Ui::plain(), &report, None, true);
         assert!(
             rendered
                 .contains("In-use target: 1.00 KiB reclaimed (2 files removed, skipped 1 locked)")
@@ -4037,7 +4179,7 @@ mod tests {
             elevated_transaction_id: None,
             not_run_requires_elevation: Vec::new(),
         };
-        let rendered = render_purge_report(&Ui::plain(), &report, None);
+        let rendered = render_purge_report(&Ui::plain(), &report, None, true);
         let flat = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
             flat.contains(&format!(

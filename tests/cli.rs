@@ -703,6 +703,60 @@ fn temp_cleanup_keeps_directories_and_rechecks_age_after_preview() {
 }
 
 #[test]
+fn short_cleanup_has_the_same_totals_and_keeps_destructive_warnings() {
+    let storage = DoctorStorage::new();
+    let dir = storage.0.join(".cargo/registry/cache");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("hidden-canary.crate");
+    std::fs::write(&path, b"test").unwrap();
+    let preview = |flags: &[&str]| {
+        let result = storage
+            .cleanup_command()
+            .args(["clean", "--preview"])
+            .args(flags)
+            .assert()
+            .success()
+            .stderr(predicate::str::is_empty());
+        String::from_utf8(result.get_output().stdout.clone()).unwrap()
+    };
+    let brief = preview(&["--quick"]);
+    let full = preview(&["--quick", "--details"]);
+    assert!(brief.lines().count() < full.lines().count());
+    assert!(brief.contains("4 B") && full.contains("4 B"));
+    assert!(brief.contains("Cargo") && !brief.contains("dev.residue.cargo-cache"));
+    assert!(full.contains("dev.residue.cargo-cache"));
+    assert!(brief.contains("Deletion is permanent") && brief.contains("downloading"));
+    assert!(!brief.contains("hidden-canary") && !brief.contains("administrator"));
+    assert!(path.exists());
+    let other = preview(&[]);
+    assert!(other.contains("History and recent activity will be removed"));
+    if cfg!(windows) {
+        assert!(other.contains("Windows.old") && other.contains("Recycle Bin"));
+    }
+}
+
+#[test]
+fn unknown_section_shorthand_and_conflicting_scope_fail_closed() {
+    for args in [
+        vec!["check", "missing-section"],
+        vec!["check", "clipboard", "--section", "shell"],
+        vec![
+            "check",
+            "clipboard",
+            "--control",
+            "windows.clipboard.history",
+        ],
+    ] {
+        Command::cargo_bin("privr")
+            .unwrap()
+            .args(args)
+            .assert()
+            .code(2)
+            .stdout(predicate::str::is_empty());
+    }
+}
+
+#[test]
 fn quick_scope_cannot_be_broadened_and_target_alias_is_exact() {
     for option in ["--category=all", "--trim", "--elevate"] {
         Command::cargo_bin("privr")

@@ -49,7 +49,9 @@ impl<'a> Context<'a> {
         Self {
             host,
             registry: &LIVE,
-            clipboard: crate::platform::windows::clipboard::Reader::Live,
+            clipboard: crate::platform::windows::clipboard::Reader::Live {
+                roaming: Default::default(),
+            },
         }
     }
 

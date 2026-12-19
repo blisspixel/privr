@@ -6,6 +6,15 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-18
+
+- Keep old read-only files in Windows user Temp. Check the link count before changing a read-only cache attribute. Restore it on failed removal.
+- Limit Windows Firefox web cleanup to `cache2`, matching inspection. Show how to clear a single profile from Firefox.
+- Skip workspace estimates when parent or Cargo home configuration could redirect output. Keep the inventory read-only.
+- Bound release metadata and checksum reads, and set download size limits.
+- Include `privr.1` in Mac and Linux archives, generated from the CLI help.
+- Show the Windows source preview and actual CLI output with synthetic data in the README. Keep the selection visible on resize and refuse inconsistent preview groups. Desktop packaging remains separate.
+
 ## 0.5.0 - 2026-12-18
 
 - Limit `privr tidy` to checked caches and eligible Windows settings with repeatable `--only` IDs. Skipped or unselected targets stay out of the review.

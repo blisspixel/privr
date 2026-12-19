@@ -56,7 +56,7 @@ and [how reclaimed space differs from file size](https://web.daisydiskapp.com/gu
 
 The source-only WPF window uses [Windows desktop controls and the system theme](https://learn.microsoft.com/en-us/dotnet/framework/wpf/controls/control-styles-and-templates).
 It requires the .NET 10 Windows Desktop runtime. There is no webview, server,
-startup entry, installer or new Rust dependency. Build from a trusted checkout
+startup entry or installer. Build from a trusted checkout
 with the .NET 10 SDK on Windows. Place the matching CLI in the same trusted
 directory. The window never searches PATH for it.
 
@@ -70,6 +70,32 @@ Copy-Item -LiteralPath "$target/release/privr.exe" -Destination bin/Release/net1
 ./bin/Release/net10.0-windows/Privr.Preview.exe
 Pop-Location
 ```
+
+At wide sizes, privacy and cleanup sit side by side. At narrow sizes they
+stack above a fixed selection summary and confirmation instructions. The
+system contrast theme takes precedence over accent and theme choices.
+The chipped shield illustrates a review. Only the CLI can report a verified
+change.
+
+### Reproduce the README images
+
+From `desktop/windows` after building the matching CLI as above, run the
+following with a fresh output directory. The documentation build renders
+the real WPF content offscreen with synthetic privacy findings. The CLI
+image typesets the sibling executable's actual text output for the same
+disposable files. No machine privacy settings are queried. The capture
+switch is absent from normal builds.
+
+```powershell
+$out = Join-Path ([System.IO.Directory]::CreateTempSubdirectory()).FullName 'artifacts'
+dotnet build -c Release -p:DefineConstants=DOCUMENTATION --artifacts-path $out
+$bin = Join-Path $out 'bin/Privr.Preview/release'
+Copy-Item -LiteralPath "$target/release/privr.exe" -Destination $bin
+Start-Process -FilePath "$bin/Privr.Preview.exe" -ArgumentList '--capture-docs' -WindowStyle Hidden -Wait
+Get-ChildItem -LiteralPath $bin -Filter '*.png'
+```
+
+### Review and approval
 
 The window refuses elevated launches. Three owned child processes run
 `tidy --preview --format json --no-input`. Privacy uses `--settings-only`.

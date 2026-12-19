@@ -3,6 +3,7 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Controls;
 
 namespace Privr.Preview;
 
@@ -141,17 +142,65 @@ public partial class ReviewWindow
             };
             Resources.MergedDictionaries.Add(appearanceOverride);
         }
-        if (SystemParameters.HighContrast || Accent.SelectedIndex <= 0)
-            Logo.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, SystemColors.HighlightBrushKey);
-        else if (Accent.SelectedIndex == 1)
-            Logo.SetBinding(System.Windows.Shapes.Shape.StrokeProperty, new System.Windows.Data.Binding("Foreground") { Source = this });
-        else
-            Logo.Stroke = Accent.SelectedIndex switch
-            {
-                2 => Brushes.RoyalBlue,
-                3 => Brushes.DarkCyan,
-                _ => Brushes.MediumOrchid
-            };
+        ApplyColors();
+    }
+
+    // The operating system owns contrast and theme changes. The accent
+    // choice is in memory only and does not alter system preferences.
+    private void ApplyColors()
+    {
+        if (SystemParameters.HighContrast)
+        {
+            Resources["Paper"] = Resources["Card"] = SystemColors.WindowBrush;
+            Resources["Ink"] = Resources["Soft"] = Resources["Edge"] = SystemColors.WindowTextBrush;
+            Resources["Action"] = Logo.Stroke = SystemColors.HighlightBrush;
+            Resources["ActionText"] = SystemColors.HighlightTextBrush;
+            return;
+        }
+
+        bool dark = Appearance.SelectedIndex == 2 || (Appearance.SelectedIndex == 0 &&
+            Background is SolidColorBrush background && background.Color.R < 128);
+        static SolidColorBrush Brush(string rgb) =>
+            new((Color)ColorConverter.ConvertFromString(rgb));
+        Resources["Paper"] = Brush(dark ? "#191B1F" : "#F7F8FA");
+        Resources["Card"] = Brush(dark ? "#23262B" : "#FFFFFF");
+        Resources["Edge"] = Brush(dark ? "#3D4149" : "#DDE1E6");
+        Resources["Ink"] = Brush(dark ? "#F6F7F8" : "#151820");
+        Resources["Soft"] = Brush(dark ? "#C3C9D2" : "#515965");
+        var accent = Accent.SelectedIndex switch
+        {
+            1 => Brush(dark ? "#EDF0F4" : "#222733"),
+            2 => Brush(dark ? "#A7C7FF" : "#245BC3"),
+            3 => Brush(dark ? "#72E0CB" : "#006C60"),
+            4 => Brush(dark ? "#D6B3FF" : "#7441AF"),
+            _ => dark ? SystemColors.AccentColorLight2Brush : SystemColors.AccentColorDark1Brush
+        };
+        Resources["Action"] = Logo.Stroke = accent;
+        Resources["ActionText"] = ButtonText(accent.Color);
+    }
+
+    private static SolidColorBrush ButtonText(Color background)
+    {
+        static double Linear(byte component)
+        {
+            double v = component / 255d;
+            return v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+        }
+        double luminance = 0.2126 * Linear(background.R) + 0.7152 * Linear(background.G) + 0.0722 * Linear(background.B);
+        return luminance > 0.179 ? Brushes.Black : Brushes.White;
+    }
+
+    private void LayoutChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!IsInitialized) return;
+        bool wide = e.NewSize.Width >= 720;
+        Grid.SetColumn(CleanupCard, wide ? 1 : 0);
+        Grid.SetRow(CleanupCard, wide ? 0 : 1);
+        Grid.SetColumnSpan(PrivacyCard, wide ? 1 : 2);
+        Grid.SetColumnSpan(CleanupCard, wide ? 1 : 2);
+        PrivacyCard.Margin = wide ? new Thickness(0, 0, 7, 0) : new Thickness(0);
+        CleanupCard.Margin = wide ? new Thickness(7, 0, 0, 0) : new Thickness(0, 12, 0, 0);
+        Artwork.Visibility = e.NewSize.Width >= 505 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void UpdateClicked(object sender, RoutedEventArgs e)

@@ -315,11 +315,16 @@ null totals. These results confer no deletion rights.
 
 - `firefox` measures only `cache2` under expected profile cache roots. Linux
   reports the host and Flatpak separately. Paths alone cannot identify the
-  active profile, installation, or sync status.
+  active profile, installation, or sync status. For a single profile follow
+  [Mozilla's instructions](https://support.mozilla.org/en-US/kb/how-clear-firefox-cache)
+  and select only temporary cached files and pages. The CLI web cache target
+  covers all eligible host profiles. It leaves `startupCache` alone.
 - `workspace` requires the current directory's Cargo manifest and a tagged
-  local `target`. It does not parse the project or invoke Cargo. Local
-  config files and known environment overrides suppress measurement.
-  Ancestor and global config are not resolved. No job scratch is inspected.
+  local `target`. It does not parse the project or invoke Cargo.
+  [Cargo configuration files](https://doc.rust-lang.org/cargo/reference/config.html)
+  in local or ancestor `.cargo` directories or Cargo home suppress the estimate,
+  even if unrelated to build output. Known output overrides also skip it.
+  No job scratch is inspected.
 - `homebrew` measures the default Mac downloads cache. A custom root is
   skipped. Compare with `brew cleanup -n` on a trusted installation.
 

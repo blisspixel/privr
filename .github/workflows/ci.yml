@@ -58,6 +58,9 @@ jobs:
           XDG_DATA_HOME: ${{ runner.temp }}/privr-test-state
           LOCALAPPDATA: ${{ runner.temp }}/privr-test-state
 
+      - name: Check the offline manual
+        run: cargo test --locked --example privr-man
+
       - name: Verify the offline desktop sample
         if: runner.os == 'Linux'
         run: node --test tests/desktop-preview.test.mjs

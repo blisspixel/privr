@@ -143,6 +143,10 @@ jobs:
           bin="target/$TARGET/release/privr"
           [ -f "$bin.exe" ] && bin="$bin.exe"
           cp "$bin" LICENSE README.md "dist/$dir/"
+          if [[ "$TARGET" != *windows* ]]; then
+            cargo run --locked --quiet --example privr-man > "dist/$dir/privr.1"
+            grep -q '^.SS tidy$' "dist/$dir/privr.1"
+          fi
       - name: Archive (zip)
         if: runner.os == 'Windows'
         shell: pwsh

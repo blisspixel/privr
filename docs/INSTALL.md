@@ -20,6 +20,11 @@ irm https://raw.githubusercontent.com/blisspixel/privr/main/install.ps1 | iex
 
 Then run `privr` or `privr check`.
 
+For an offline command reference, extract the matching macOS or Linux release
+archive and run `man ./privr.1` from inside its directory. The installer only
+copies the executable. From a checkout, generate the same page with
+`cargo run --locked --quiet --example privr-man > privr.1`.
+
 Both scripts are short and readable; review them first if you prefer
 ([install.sh](../install.sh), [install.ps1](../install.ps1)). Each one:
 

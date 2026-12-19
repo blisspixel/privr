@@ -12,7 +12,18 @@ Cleanup permanently deletes files.
 No telemetry, ads, account, or background service. Installation and updates
 use the network.
 
-![Clipboard status on Windows 11 with history and sync off](docs/assets/check.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-dark.png">
+  <img src="docs/assets/desktop-light.png" width="820" alt="Windows preview with two privacy fixes and four caches selected. Older temporary files are optional.">
+</picture>
+
+[Windows desktop preview](docs/DESKTOP.md#windows-experiment) with sample
+data. Build it from source. The downloads below install the CLI.
+
+<img src="docs/assets/cli.png" width="820" alt="privr tidy --preview --files-only ranks five sample files by size and changes nothing.">
+
+The CLI preview includes the additional 12 MiB of old temporary files.
+Use `--exclude temp` to match the window's default cleanup selection.
 
 ## Install
 
@@ -80,10 +91,8 @@ anything. Run `privr explain residue` for all target IDs without a scan.
 
 **Windows thorough cleanup can empty the Recycle Bin and remove Windows.old
 and update backups.** Use `--quick` for everyday cleanup. On Windows it limits
-user Temp to files last modified at least a week ago and keeps the folders.
+user Temp to writable files last modified at least a week ago and keeps the folders.
 Caches can return as soon as applications reopen.
-
-![Quick preview on Windows without elevation, synthetic data](docs/assets/clean.svg)
 
 ### Keep optional sharing off
 
@@ -102,7 +111,7 @@ for selectors, JSON reports and noninteractive use. The optional
 Windows is the most complete. privr checks clipboard history and sync without
 reading copied items. When sync is off, both `check` and `explain` show
 that automatic upload is inactive. The Windows desktop preview is a source
-build. It supports individual selections and manual CLI updates.
+build. It checks on open, adapts to narrow windows and offers manual CLI updates.
 Cleanup reports locked files and denied access separately. Explorer visibility
 is a guided review. Linux and macOS checks and cleanup are
 experimental. See [current coverage and limits](ROADMAP.md#current-state)

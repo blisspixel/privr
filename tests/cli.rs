@@ -5,10 +5,13 @@ struct DoctorStorage(std::path::PathBuf);
 
 impl DoctorStorage {
     fn new() -> Self {
+        Self::under(std::env::temp_dir())
+    }
+
+    fn under(parent: std::path::PathBuf) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("privr-cli-doctor-{}-{next}", std::process::id()));
+        let path = parent.join(format!("privr-cli-doctor-{}-{next}", std::process::id()));
         std::fs::create_dir(&path).expect("private doctor storage");
         Self(std::fs::canonicalize(path).expect("canonical private doctor storage"))
     }
@@ -551,12 +554,71 @@ fn residue_index_lists_all_compiled_targets_even_on_an_empty_machine() {
 }
 
 #[test]
-fn inspect_never_counts_history_or_unmarked_workspaces() {
+fn firefox_cleanup_matches_preview_and_preserves_profile_data() {
     let fixture = DoctorStorage::new();
+    let root = &fixture.0;
+    let profile = root
+        .join(if cfg!(windows) {
+            "Mozilla/Firefox/Profiles"
+        } else if cfg!(target_os = "macos") {
+            "Library/Caches/Firefox/Profiles"
+        } else {
+            "mozilla/firefox"
+        })
+        .join("hidden-canary");
+    let cached = profile.join("cache2/entries/cache");
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::write(&cached, b"cache").unwrap();
+    let sentinels = [
+        profile.join("startupCache/state"),
+        profile.join("storage/default/app"),
+        profile.join("places.sqlite"),
+        profile.join("cookies.sqlite"),
+        profile.join("prefs.js"),
+        profile.join("logins.json"),
+        profile.join("extensions/item"),
+        profile.join("key4.db"),
+        root.join("Downloads/download"),
+        root.join(".var/app/org.mozilla.firefox/cache/mozilla/firefox/other/cache2/entry"),
+    ];
+    for path in &sentinels {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"keep").unwrap();
+    }
+    for (flag, expected) in [("--preview", 1), ("--yes", 1), ("--preview", 0)] {
+        let output = fixture
+            .cleanup_command()
+            .args([
+                "clean",
+                "--target",
+                "browser.residue.firefox-cache",
+                "--format",
+                "json",
+                flag,
+            ])
+            .assert()
+            .success();
+        let text = std::str::from_utf8(&output.get_output().stdout).unwrap();
+        assert!(!text.contains("hidden-canary"));
+        let report: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(report["total_files_affected"], expected);
+        assert_eq!(cached.exists(), flag == "--preview" && expected == 1);
+        for path in &sentinels {
+            assert_eq!(std::fs::read(path).unwrap(), b"keep");
+        }
+    }
+}
+
+#[test]
+fn inspect_never_counts_history_or_unmarked_workspaces() {
+    // Windows TEMP can be under the real user profile, inheriting a Cargo
+    // config even when the fixture supplies an isolated CARGO_HOME.
+    let fixture = DoctorStorage::under(env!("CARGO_TARGET_TMPDIR").into());
     let root = &fixture.0;
     let inspect = |scope: &str, custom: bool| {
         let mut cmd = fixture.cleanup_command();
         cmd.current_dir(root)
+            .env("CARGO_HOME", root.join("cargo-home"))
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("CARGO_BUILD_BUILD_DIR")
             .env_remove("CARGO_BUILD_TARGET_DIR")
@@ -632,9 +694,28 @@ fn inspect_never_counts_history_or_unmarked_workspaces() {
         assert_eq!(linked[0]["bytes"], tag.len() + 5);
     }
     assert_eq!(inspect("workspace", true)[0]["state"], "configured");
+    let global = root.join("cargo-home/config");
+    std::fs::create_dir_all(global.parent().unwrap()).unwrap();
+    std::fs::write(&global, b"never parse").unwrap();
+    assert_eq!(inspect("workspace", false)[0]["state"], "configured");
+    std::fs::remove_file(global).unwrap();
     std::fs::create_dir_all(root.join(".cargo")).unwrap();
     std::fs::write(root.join(".cargo/config.toml"), b"never read").unwrap();
     assert_eq!(inspect("workspace", false)[0]["state"], "configured");
+    let nested = root.join("child");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("Cargo.toml"), b"never execute").unwrap();
+    fixture
+        .cleanup_command()
+        .current_dir(&nested)
+        .env("CARGO_HOME", root.join("cargo-home"))
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_TARGET_DIR")
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .args(["inspect", "workspace", "--format", "json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("configured"));
     assert_eq!(
         std::fs::read(target.join("hidden-canary")).unwrap(),
         b"build"
@@ -887,13 +968,18 @@ fn temp_cleanup_keeps_directories_and_rechecks_age_after_preview() {
     std::fs::create_dir_all(&nested).unwrap();
     let active = temp.join("active.tmp");
     let stale = nested.join("old.tmp");
+    let protected = nested.join("keep.tmp");
     let old = std::time::SystemTime::now() - std::time::Duration::from_hours(8 * 24);
-    for file in [&active, &stale] {
+    for file in [&active, &stale, &protected] {
         std::fs::File::create(file)
             .unwrap()
             .set_modified(old)
             .unwrap();
     }
+    let original = std::fs::metadata(&protected).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&protected, readonly).unwrap();
     let run = |flag: &str| {
         let result = storage
             .cleanup_command()
@@ -927,6 +1013,13 @@ fn temp_cleanup_keeps_directories_and_rechecks_age_after_preview() {
     assert_eq!(run("--preview"), 0);
     assert_eq!(run("--yes"), 0);
     assert!(empty.is_dir() && nested.is_dir());
+    assert!(
+        std::fs::metadata(&protected)
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    std::fs::set_permissions(&protected, original).unwrap();
 }
 
 #[test]

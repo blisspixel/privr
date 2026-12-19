@@ -14,6 +14,15 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+#if DOCUMENTATION
+        if (e.Args is ["--capture-docs"])
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            try { await new ReviewWindow().Capture(); Shutdown(0); }
+            catch (Exception error) { Console.Error.WriteLine(error); Shutdown(1); }
+            return;
+        }
+#endif
         if (e.Args is ["--self-test"])
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -75,8 +84,9 @@ internal static partial class Engine
         return start;
     }
 
-    internal static JsonElement Parse(string json, bool files)
+    internal static JsonElement Parse(string json, Section section)
     {
+        bool files = section != Section.Privacy;
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         if (root.GetProperty("schema").GetInt32() != 1 || !root.GetProperty("preview").GetBoolean())
@@ -86,7 +96,25 @@ internal static partial class Engine
             review.GetProperty(files ? "files" : "privacy").ValueKind !=
                 (files ? JsonValueKind.Array : JsonValueKind.Object))
             throw new InvalidDataException();
+        var fixes = review.GetProperty("fixes");
+        if (files && fixes.GetArrayLength() != 0) throw new InvalidDataException();
+        var ids = new HashSet<string>();
+        foreach (var item in (files ? review.GetProperty("files") : fixes).EnumerateArray())
+        {
+            var id = Target(item.GetProperty("id").GetString());
+            if (!ids.Add(id)) throw new InvalidDataException();
+            bool allowed = section switch
+            {
+                Section.Privacy => id is "windows.advertising.id" or "windows.browser.edge.telemetry",
+                Section.Temp => IsTemp(id),
+                Section.Caches => id.Contains(".residue.", StringComparison.Ordinal) && !IsTemp(id),
+                _ => false
+            };
+            if (!allowed) throw new InvalidDataException();
+        }
         return review.Clone();
+
+        static bool IsTemp(string id) => id is "windows.residue.temp" or "windows.residue.delivery-optimization";
     }
 
     internal static async Task<JsonElement> Read(Section section, CancellationToken token, string? fixture = null)
@@ -106,11 +134,7 @@ internal static partial class Engine
             start.ArgumentList.Add("--exclude");
             start.ArgumentList.Add(section == Section.Temp ? "caches" : "temp");
         }
-        if (fixture != null)
-        {
-            foreach (var name in new[] { "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOME", "CARGO_HOME" })
-                start.Environment[name] = fixture;
-        }
+        if (fixture != null) Isolate(start, fixture);
         token.ThrowIfCancellationRequested();
         using var process = Process.Start(start) ?? throw new InvalidOperationException();
         using var registration = token.Register(() =>
@@ -125,7 +149,13 @@ internal static partial class Engine
         await Task.WhenAll(output, errors);
         token.ThrowIfCancellationRequested();
         if (process.ExitCode != 0 || (await errors).Length != 0) throw new InvalidDataException();
-        return Parse(await output, files);
+        return Parse(await output, section);
+    }
+
+    private static void Isolate(ProcessStartInfo start, string fixture)
+    {
+        foreach (var name in new[] { "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOME", "CARGO_HOME" })
+            start.Environment[name] = fixture;
     }
 
     internal static async Task Test()
@@ -141,12 +171,22 @@ internal static partial class Engine
         }
         foreach (var invalid in new[] { """{"schema":2,"preview":true}""", """{"schema":1,"preview":false}""" })
         {
-            try { Parse(invalid, true); throw new InvalidOperationException(); }
+            try { Parse(invalid, Section.Caches); throw new InvalidOperationException(); }
             catch (InvalidDataException) { }
         }
         const string sample = """{"schema":1,"preview":true,"review":{"files":null,"privacy":{"pass":1},"fixes":[]}}""";
-        if (Parse(sample, false).GetProperty("privacy").GetProperty("pass").GetInt32() != 1)
+        if (Parse(sample, Section.Privacy).GetProperty("privacy").GetProperty("pass").GetInt32() != 1)
             throw new InvalidDataException();
+        const string one = """{"schema":1,"preview":true,"review":{"files":[{"id":"windows.residue.temp"}],"privacy":null,"fixes":[]}}""";
+        Parse(one, Section.Temp);
+        foreach (var bad in new[] { one, one.Replace(tempId, "windows.advertising.id"),
+            one.Replace(tempId, "windows.residue.delivery-optimization"),
+            one.Replace(tempId, cargo).Replace("[]", "[{}]"),
+            one.Replace(tempId, cargo).Replace("}]", "},{\"id\":\"dev.residue.cargo-cache\"}]") })
+        {
+            try { Parse(bad, Section.Caches); throw new InvalidOperationException(); }
+            catch (InvalidDataException) { }
+        }
         var root = Directory.CreateTempSubdirectory("privr-preview-");
         try
         {
@@ -182,8 +222,26 @@ public partial class ReviewWindow : Window
         InitializeComponent();
         Appearance.SelectedIndex = Accent.SelectedIndex = 0;
         RefreshSelection();
+        ApplyColors();
         ContentRendered += StartOnce;
-        Closed += (_, _) => active?.Cancel();
+        SystemParameters.StaticPropertyChanged += ThemeChanged;
+        Closed += (_, _) =>
+        {
+            SystemParameters.StaticPropertyChanged -= ThemeChanged;
+            active?.Cancel();
+        };
+    }
+
+    private void ThemeChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(SystemParameters.HighContrast)) StyleChanged(this, new RoutedEventArgs());
+        else ApplyColors();
+    }
+
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.Property == BackgroundProperty && IsInitialized && Appearance != null) ApplyColors();
     }
 
     private async void StartOnce(object? sender, EventArgs e)
@@ -210,39 +268,7 @@ public partial class ReviewWindow : Window
         {
             var data = await Engine.Read(section, token);
             token.ThrowIfCancellationRequested();
-            var items = data.GetProperty(files ? "files" : "fixes").EnumerateArray().ToArray();
-            if (files)
-            {
-                long bytes = 0;
-                int skipped = 0;
-                foreach (var item in items)
-                {
-                    var skip = item.GetProperty("skipped").GetBoolean();
-                    var size = item.GetProperty("bytes").GetInt64();
-                    if (skip) skipped++; else bytes = checked(bytes + size);
-                    if (size < 0) throw new InvalidDataException();
-                    AddOption(list, item.GetProperty("id").GetString(), item.GetProperty("title").GetString() +
-                        "    " + (skip ? "Skipped" : Size(size)), size, skip);
-                }
-                Update(status, $"{Size(bytes)} estimated   /   {skipped} targets skipped");
-            }
-            else
-            {
-                var summary = data.GetProperty("privacy");
-                int Count(string key) => summary.GetProperty(key).GetInt32();
-                var unknown = Count("unknown") + Count("not_checked") + Count("error");
-                foreach (var fix in items)
-                    AddOption(list, fix.GetProperty("id").GetString(), fix.GetProperty("title").GetString() +
-                        "    " + fix.GetProperty("from").GetString() + " to " + fix.GetProperty("to").GetString() +
-                        (fix.GetProperty("id").GetString() == "windows.browser.edge.telemetry" ? ". Restart Edge after changing." : ""), 0, false);
-                var counts = new List<string> { $"{Count("pass")} passing" };
-                if (items.Length > 0) counts.Add(items.Length == 1 ? "1 fix" : $"{items.Length} fixes");
-                int other = Count("drift") - items.Length;
-                if (other > 0) counts.Add($"{other} other drift");
-                if (Count("review") > 0) counts.Add($"{Count("review")} review");
-                if (unknown > 0) counts.Add($"{unknown} unknown");
-                Update(status, string.Join("   /   ", counts));
-            }
+            Present(section, data);
             return true;
         }
         catch (Exception)
@@ -250,6 +276,62 @@ public partial class ReviewWindow : Window
             list.Items.Clear();
             Update(status, token.IsCancellationRequested ? "Scan stopped." : "Preview unavailable. Check the matching privr installation.");
             return false;
+        }
+    }
+
+    private void Present(Section section, JsonElement data)
+    {
+        bool files = section != Section.Privacy;
+        var status = section == Section.Temp ? TempStatus : files ? FileStatus : PrivacyStatus;
+        var list = section == Section.Temp ? TempFiles : files ? Files : Fixes;
+        var items = data.GetProperty(files ? "files" : "fixes").EnumerateArray().ToArray();
+        if (files)
+        {
+            long bytes = 0;
+            int skipped = 0;
+            foreach (var item in items)
+            {
+                var skip = item.GetProperty("skipped").GetBoolean();
+                var size = item.GetProperty("bytes").GetInt64();
+                if (skip) skipped++; else bytes = checked(bytes + size);
+                if (size < 0) throw new InvalidDataException();
+                AddOption(list, item.GetProperty("id").GetString(), item.GetProperty("title").GetString() +
+                    "    " + (skip ? "Skipped" : Size(size)), size, skip);
+            }
+            int count = items.Length - skipped;
+            var label = section == Section.Temp ? $"{Size(bytes)} eligible" :
+                $"{Size(bytes)} in {count} " + (count == 1 ? "cache" : "caches");
+            Update(status, skipped > 0 ? $"{label}   /   {skipped} skipped" : label);
+        }
+        else
+        {
+            var summary = data.GetProperty("privacy");
+            int Count(string key) => summary.GetProperty(key).GetInt32();
+            var unknown = Count("unknown") + Count("not_checked") + Count("error");
+            foreach (var fix in items)
+            {
+                var id = fix.GetProperty("id").GetString();
+                string label = id switch
+                {
+                    "windows.advertising.id" => "Turn off advertising ID",
+                    "windows.browser.edge.telemetry" => "Limit Edge to required diagnostics",
+                    _ => throw new InvalidDataException()
+                };
+                AddOption(list, id, label, 0, false);
+                if (id == "windows.browser.edge.telemetry")
+                {
+                    var note = new TextBlock { Text = "Restart Edge after changing.", Margin = new Thickness(32, 0, 0, 3), FontSize = 13 };
+                    note.SetResourceReference(TextBlock.ForegroundProperty, "Soft");
+                    list.Items.Add(note);
+                }
+            }
+            var counts = new List<string> { $"{Count("pass")} passing" };
+            if (items.Length > 0) counts.Add(items.Length == 1 ? "1 fix" : $"{items.Length} fixes");
+            int other = Count("drift") - items.Length;
+            if (other > 0) counts.Add($"{other} other drift");
+            if (Count("review") > 0) counts.Add($"{Count("review")} review");
+            if (unknown > 0) counts.Add($"{unknown} unknown");
+            Update(status, string.Join("   /   ", counts));
         }
     }
 
@@ -312,6 +394,11 @@ public partial class ReviewWindow : Window
         SyncGroup(Fixes, AllFixes);
         TempFiles.Visibility = TempSelected ? Visibility.Visible : Visibility.Collapsed;
         var selected = Selection().ToArray();
+        // A check is not a verified repair. Show wear only for known work,
+        // never while waiting, after a failed scan or when nothing is offered.
+        bool actionable = ready && (Available(Files).Any() || Available(Fixes).Any() || IncludeTemp.IsEnabled);
+        Worn.Visibility = actionable ? Visibility.Visible : Visibility.Collapsed;
+        Neutral.Visibility = actionable ? Visibility.Collapsed : Visibility.Visible;
         Review.IsEnabled = ready && !installing && selected.Length > 0;
         Command.Text = "";
         if (!Review.IsEnabled)
@@ -341,6 +428,14 @@ public partial class ReviewWindow : Window
 
     internal async Task TestReadiness()
     {
+        foreach (int width in new[] { 870, 375, 870 })
+        {
+            Surface.Measure(new System.Windows.Size(width, 680));
+            Surface.Arrange(new Rect(0, 0, width, 680));
+            Surface.UpdateLayout();
+            if (Grid.GetRow(CleanupCard) != (width == 375 ? 1 : 0) || Review.ActualHeight == 0)
+                throw new InvalidOperationException();
+        }
         foreach (int mode in new[] { 1, 2, 0 }) Appearance.SelectedIndex = mode;
         foreach (int color in new[] { 1, 2, 3, 4, 0 }) Accent.SelectedIndex = color;
         const string regular = "privr tidy --preview --only windows.advertising.id --only dev.residue.cargo-cache";
@@ -360,7 +455,7 @@ public partial class ReviewWindow : Window
             Seed(section);
             return section == Section.Temp ? slow.Task : Task.FromResult(true);
         });
-        if (!Review.IsEnabled || IncludeTemp.IsEnabled || TempSelected || scan.IsCompleted || Command.Text != regular)
+        if (Worn.Visibility != Visibility.Visible || !Review.IsEnabled || IncludeTemp.IsEnabled || TempSelected || scan.IsCompleted || Command.Text != regular)
             throw new InvalidOperationException();
         slow.SetResult(true);
         await scan;
@@ -381,10 +476,12 @@ public partial class ReviewWindow : Window
         foreach (var failure in new[] { Section.Privacy, Section.Caches })
         {
             await Scan((section, _) => { Seed(section); return Task.FromResult(section != failure); });
-            if (Review.IsEnabled || IncludeTemp.IsEnabled) throw new InvalidOperationException();
+            if (Review.IsEnabled || IncludeTemp.IsEnabled || Worn.Visibility == Visibility.Visible ||
+                !Selected.Text.Contains("unavailable")) throw new InvalidOperationException();
         }
         await Scan((_, _) => Task.FromResult(true));
-        if (Review.IsEnabled || IncludeTemp.IsEnabled) throw new InvalidOperationException();
+        if (Review.IsEnabled || IncludeTemp.IsEnabled || Neutral.Visibility != Visibility.Visible)
+            throw new InvalidOperationException();
     }
 
     private Task Scan() => Scan(LoadSection);
@@ -412,6 +509,8 @@ public partial class ReviewWindow : Window
         IncludeTemp.IsEnabled = await temp && !request.IsCancellationRequested && ready && Available(TempFiles).Any();
         RefreshSelection();
         Refresh.Content = "_Check again";
+        if (!ready && !installing)
+            Update(Selected, request.IsCancellationRequested ? "Scan stopped. Check again." : "Review unavailable. Check again.");
         active = null;
     }
 

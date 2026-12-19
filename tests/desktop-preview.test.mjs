@@ -11,12 +11,12 @@ const { Sample, UpdateSample, rows, total } = runInNewContext(source + '\n;({Sam
 test('the update preview requires a check and makes no network requests', () => {
   const sample = new UpdateSample();
   sample.install();
-  assert.equal(sample.version, '0.4.0');
+  assert.equal(sample.version, '0.5.0');
   sample.check();
   assert.equal(sample.available, true);
   sample.install();
   sample.check();
-  assert.equal(sample.version, '0.5.0');
+  assert.equal(sample.version, '0.6.0');
   assert.equal(sample.available, false);
   assert.match(html, /default-src 'none'/);
   assert.doesNotMatch(html, /\b(fetch|XMLHttpRequest|localStorage|sessionStorage|indexedDB|WebSocket)\b/);

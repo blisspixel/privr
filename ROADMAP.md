@@ -35,17 +35,17 @@ results should not be trusted yet.
 |---|---|
 | Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 34 controls across 5 posture dimensions. Clipboard history and cross-device sync use separate status APIs. When sync is off, `check` and `explain` show upload mode as inactive. Explorer visibility remains guided. Default profile `strict`. Detects MDM enrollment and directory Group Policy, warns on a managed device, and never writes a policy store there. |
 | Windows `plan`, `apply`, `rollback` | Tested. 23 controls carry apply and rollback with pre/postimage checks, UAC elevation, section approval, and section rollback. Writes require exact readback and the governing control probe. Restart Edge for policy changes. A policy reading cannot establish browser runtime behavior. |
-| `inspect` | Experimental read-only estimates for Firefox cache locations (including a separate Linux Flatpak location), the current tagged Cargo target and Mac Homebrew downloads. No cleanup authority or ownership inference. |
+| `inspect` | Experimental read-only estimates for Firefox cache locations (including a separate Linux Flatpak location), the current tagged Cargo target without inherited configuration and Mac Homebrew downloads. No cleanup authority or ownership inference. |
 | `tidy` | Combined terminal review. Exact `--only` IDs or quick targets, exclusions before inspection, no elevation, optional advertising ID and Edge fixes on eligible Windows hosts. Successful journals retire after verification. Settings undo lives in memory for at most five minutes. |
-| `clean` | `--quick` groups caches and eligible user temp files. The terminal shows saved cleanup progress, skips and partial outcomes. Locked files and access denials have separate guidance. Windows user Temp keeps directories and excludes files modified within a week. `explain residue` lists every target offline. Thorough Windows cleanup includes Disk Cleanup except Downloads and File History, plus machine-wide targets. Linux and macOS remain experimental. Synthetic quick cleanup validated on Windows and Ubuntu 26.04. |
+| `clean` | `--quick` groups caches and eligible user temp files. The terminal shows saved cleanup progress, skips and partial outcomes. Locked files and access denials have separate guidance. Windows user Temp keeps directories, read-only files and files modified within a week. Firefox web cleanup only targets `cache2`. TRIM requires separate device evidence on Windows and Linux. `explain residue` lists every target offline. Thorough Windows cleanup includes Disk Cleanup except Downloads and File History, plus machine-wide targets. Linux and macOS remain experimental. Synthetic quick cleanup validated on Windows and Ubuntu 26.04. |
 | `update` | Release installs: tested (checksum-verified download, in-place replace, no downgrade). Validated Windows x64 upgrades from v0.2.1 to v0.3.0 and v0.3.1 to v0.3.2 against the published binaries. Source installs: tested and validated (`git` fast-forward plus rebuild). |
 | Linux `check` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests and an Ubuntu 26.04 SSH smoke run. No full desktop session validation yet. |
 | macOS `check` | Experimental. 6 controls. Groups unresolved privacy checks by settings pane. No automated settings writes. Compiled and tested in CI. No physical Mac validation. |
-| Desktop | [Design and Windows experiment](docs/DESKTOP.md). The source-only window starts parallel previews on open. Choose individual caches and fixes without waiting for Temp. Consent and changes still run in the terminal. Settings offers a manual GitHub CLI update. No packaged desktop app. |
+| Desktop | [Design and Windows experiment](docs/DESKTOP.md). The source-only Windows window adapts to width and starts parallel previews on open. Choose individual caches and fixes without waiting for Temp. Consent and changes still run in the terminal. Settings offers a manual GitHub CLI update. No packaged desktop app. |
 | Agent server (`mcp`) | Tested. Read-only tools by default; mutation needs `--allow-apply` and an explicit `yes`. A non-preview `privr_clean` with or without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
 | Policy files | Tested. TOML and JSON, profile inheritance, per-control overrides, dated exceptions. |
 | Fixtures | Synthetic observation fixtures for 10 Windows controls (96 states). Native captures and full coverage are still owed. |
-| Distribution | Tagged releases build unsigned binaries for 6 targets with `SHA256SUMS` and build attestations; `install.sh` and `install.ps1`. No code signing or notarization yet. |
+| Distribution | Tagged releases build unsigned binaries for 6 targets with `SHA256SUMS`, build attestations and a generated Unix manual for macOS and Linux. See `install.sh` and `install.ps1`. No code signing or notarization yet. |
 
 ### Known issues
 
@@ -70,13 +70,10 @@ Open defects in code already on `main`. Each blocks the milestone named.
 
 ### Cleanup and privacy waves
 
-The [validation plan](docs/VALIDATION_WAVES.md) covers issues #146 through
-#154. First prove the Windows standard-account path and interruption handling.
-Measure large Windows Temp trees separately from cache-only previews. Preserve
-fresh files, directories and link checks. Then qualify a local browser profile,
-native and sandboxed Linux installs and the Mac package. Keep scratch and
-build output inventory read-only.
-Use the [desktop experiment](docs/DESKTOP.md) to measure the first scan before choosing a toolkit.
+The [validation plan](docs/VALIDATION_WAVES.md#remaining-work-in-order)
+maps every open issue to evidence needed for closure. Use the
+[desktop experiment](docs/DESKTOP.md) to measure the first scan before
+choosing a toolkit.
 
 1. **Shipped in 0.3.0.** Discover every target, run a quick cleanup, and
    [review optional sharing and retention](docs/PRIVACY_SETUP.md) offline.
@@ -85,11 +82,17 @@ Use the [desktop experiment](docs/DESKTOP.md) to measure the first scan before c
    visible. Accept an effective diagnostic level below Required.
 3. **Shipped in 0.3.2.** Show a short overview, expose details on request and
    skip the clipboard upload review when Windows reports sync off.
-4. **Next.** Complete the Home and Pro trials above, native cancellation,
+4. **Shipped in 0.4 and 0.5.** Combine a reviewed cleanup and reversible
+   fixes, keep undo briefly in memory, accept exact IDs and check policy
+   readback. Start the Windows source experiment.
+5. **0.6.** Protect read-only files and linked attributes, narrow Firefox
+   web cleanup, check inherited Cargo config, bound update responses and
+   include the Unix manual. Test desktop resizing and selection boundaries.
+6. **Next.** Complete the Home and Pro trials above, native cancellation,
    full GNOME, Plasma and Mac checks, and a real MCP host confirmation
    [#88](https://github.com/blisspixel/privr/issues/88). Keep the scripted
    and host results distinct.
-5. **After validation.** Expand cleanup one target at a time using the
+7. **After validation.** Expand cleanup one target at a time using the
    [admission criteria and failure matrix](docs/CACHE_PRIVACY_PLAN.md#target-admission-criteria).
    Never automate browser history or site storage with unknown sync scope.
 
@@ -103,8 +106,8 @@ Use the [desktop experiment](docs/DESKTOP.md) to measure the first scan before c
    decided ([SUPPLY_CHAIN.md](docs/SUPPLY_CHAIN.md#update-ownership)).
 2. **A CLI that is easy and powerful.** One obvious entry point (`privr` shows
    your state and the next step), help grouped by workflow, consistent meters
-   and wording, shell completions, and JSON for everything are in place; next
-   is a man page generated at release time.
+   and wording, shell completions, JSON reports and the release manual
+   are in place. Next test the manual in distribution packages.
 3. **Clean more, everywhere.** Browser cookies, history, and site data as
    explicit targets with sign-out disclosure; Linux parity (distribution package
    caches and selected Flatpak and Snap caches); macOS parity (user and system

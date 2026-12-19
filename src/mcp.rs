@@ -3517,6 +3517,39 @@ expires = "2029-01-01"
     }
 
     #[test]
+    fn a_skipped_trim_cannot_be_applied_after_form_approval() {
+        let mut host = clean_confirm::tests::DisposableHost::new("unsupported-trim", &["test.a"]);
+        host.trim_supported = false;
+        let args = json!({"dry_run": false, "trim": true, "yes": true});
+        let first = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            args.clone(),
+            json!({}),
+        );
+        let state = assert_form(&first);
+        let message = first["result"]["inputRequests"]["privr_clean_confirm"]["params"]["message"]
+            .as_str()
+            .unwrap();
+        assert!(message.contains("will be skipped"));
+        assert!(!message.contains("TRIM is included"));
+        assert_eq!(host.files_left(), 2);
+        let result = modern_call(
+            &host,
+            true,
+            form_capabilities(),
+            "privr_clean",
+            args,
+            accept(&state, true),
+        );
+        assert_eq!(result["result"]["isError"], false);
+        assert_eq!(host.files_left(), 0);
+        assert_eq!(host.trims.get(), 0);
+    }
+
+    #[test]
     fn an_eliciting_client_confirms_a_trim_clean_in_the_form_even_with_yes() {
         let host = clean_confirm::tests::DisposableHost::new("trim", &["test.a"]);
         let trim_clean = json!({"dry_run": false, "trim": true, "yes": true});

@@ -1,6 +1,6 @@
 [package]
 name = "privr"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Privacy-first settings audit, drift detection, remediation, and rollback"
 license = "Apache-2.0"
@@ -35,6 +35,8 @@ strip = true
 windows = { version = "0.101", default-features = false, features = ["ApplicationModel_DataTransfer"] }
 windows-registry = "0.101"
 windows-result = "0.101"
+# Stable Rust lacks a safe Windows link count for an open file handle.
+winapi-util = "0.1.11"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "0.32", features = ["user"] }
+nix = { version = "0.32", features = ["user", "fs"] }

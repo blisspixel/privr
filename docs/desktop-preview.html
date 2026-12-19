@@ -150,11 +150,11 @@ progress{width:100%;accent-color:var(--accent);height:14px;margin:30px 0 8px}.no
 <script id="sample-model">
 'use strict';
 class UpdateSample {
- constructor(){this.version='0.4.0';this.available=false}
- check(){this.available=this.version==='0.4.0'}
+ constructor(){this.version='0.5.0';this.available=false}
+ check(){this.available=this.version==='0.5.0'}
  install(){
    if(!this.available)return;
-   this.version='0.5.0';
+   this.version='0.6.0';
    this.available=false;
  }
 }
@@ -307,9 +307,9 @@ function reviewLink(label,body,dest){
 }
 let updates=new UpdateSample();
 function updateRow(){
- const latest=updates.version==='0.5.0';
- const label=updates.available?'Install 0.5.0':'Check for updates';
- const detail=latest?'Up to date.':updates.available?'Version 0.5.0 available.':'Manual checks only.';
+ const latest=updates.version==='0.6.0';
+ const label=updates.available?'Install 0.6.0':'Check for updates';
+ const detail=latest?'Up to date.':updates.available?'Version 0.6.0 available.':'Manual checks only.';
  return group('Version '+updates.version+' / Updated Dec 18, 2026',detail+' GitHub releases simulated here.',
    '<button class="primary" id="updates">'+label+'</button>');
 }

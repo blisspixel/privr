@@ -5,6 +5,19 @@ from these acceptance tests. Each wave ends with an observable result. Use a
 disposable profile and synthetic data. Keep only the version, build, package
 type, counts, aggregate bytes, elapsed time and outcome in test records.
 
+## Remaining work in order
+
+The first two waves can use separate disposable hosts. Finish each platform's
+own tests before extending its automatic fixes. Keep a failed or unavailable
+observation distinct from an empty result.
+
+| Wave | Open issues | Next evidence required |
+|---|---|---|
+| 1. Windows release | [#146](https://github.com/blisspixel/privr/issues/146), [#142](https://github.com/blisspixel/privr/issues/142), [#143](https://github.com/blisspixel/privr/issues/143) | Run under a true standard account with continuous process observation. Repeat the settings matrix on Home and Pro. |
+| 2. Profile isolation | [#149](https://github.com/blisspixel/privr/issues/149), [#148](https://github.com/blisspixel/privr/issues/148), [#150](https://github.com/blisspixel/privr/issues/150) | Establish one local Firefox profile, replay on GNOME native and Flatpak, then on a stock Mac. Verify through the reopened applications. |
+| 3. Build and job lifetimes | [#151](https://github.com/blisspixel/privr/issues/151) | Compare shared, split and redirected output across two projects. Demonstrate closure with a disposable harness before considering scratch removal. |
+| 4. Consent and desktop | [#88](https://github.com/blisspixel/privr/issues/88), [#154](https://github.com/blisspixel/privr/issues/154), [#152](https://github.com/blisspixel/privr/issues/152), [#153](https://github.com/blisspixel/privr/issues/153) | Check a real client form independently. Test the Windows workflow, accessibility tree and resource use before deciding on packaging or another toolkit. |
+
 ## Current evidence
 
 The [Windows experiment](DESKTOP.md) starts three CLI previews when opened. The caches and privacy results can be reviewed while Temp is still running.
@@ -54,6 +67,20 @@ No approval prompt appeared. Process sampling saw neither Consent nor Disk
 Cleanup. Sampling cannot rule out a short process. A true standard account
 and continuous process-start observation remain open.
 
+### Settings on Windows Home and Pro
+
+Test [Explorer visibility](https://support.microsoft.com/en-us/windows/experience/fileexplorer/file-explorer-in-windows)
+one toggle at a time. Use a synthetic recent document and a pinned folder.
+Reopen Explorer after each change and restoration. Compare pins, the other
+toggle and what reappears. Hiding a row cannot establish deletion or a stop
+to recording. Keep undocumented controls guided.
+
+Test [clipboard history and roaming](https://learn.microsoft.com/en-us/uwp/api/Windows.ApplicationModel.DataTransfer.Clipboard)
+independently. Exercise history off, history on with sync off, sync on,
+policy denial, API failure and a restart. Verify ordinary paste and Win+V
+manually with synthetic text. Never collect clipboard contents. An inactive
+upload choice is meaningful only while sync is known off.
+
 ### [#147](https://github.com/blisspixel/privr/issues/147) Progress and outcomes
 
 The terminal uses saved cleanup transitions. A running target is not counted
@@ -94,6 +121,10 @@ boundary. Keep the native interface for operations the CLI cannot scope.
 | Cached files | Seed cache from the app. Close it, preview, confirm, reopen. Expect only cached resources to reload. |
 | Browsing or download history | Native review only. Explain account propagation. Preserve downloaded files. [Safari history](https://support.apple.com/guide/safari/sfri47acf5d6/mac) may sync through iCloud. |
 | Cookies and site storage | Native review only. Warn about sign-out and unsynced work. No direct database or encrypted-store edits. |
+
+The 0.6 synthetic Firefox test checks preview, deletion and a zero repeat
+against ten protected files. This caught a Windows path outside `cache2`.
+The Linux fixture treats the Flatpak location as a separate sentinel.
 
 Plant a bookmark, a test login, a local cookie, a history entry, a download,
 a profile preference, an extension and offline site data. Check all from the
@@ -176,6 +207,19 @@ from a measured offline rebuild time. Never invoke Cargo on unknown workspaces.
 Do not extend quick cleanup or accept arbitrary paths as deletion targets.
 
 ## 4. Desktop design and qualification
+
+### Host consent
+
+For [#88](https://github.com/blisspixel/privr/issues/88), record the client
+version, protocol revision and [form support](https://modelcontextprotocol.io/specification/draft/client/elicitation).
+With a disposable cache and protected sentinel, verify that dismiss and
+decline keep both files. Fresh approval must remove only the reviewed file.
+Record the visible form and observed disk result separately. Non-preview
+clean requests ask on capable clients with or without TRIM. Test the TRIM
+label using synthetic preview data only. A scripted client or a legacy
+explicit yes cannot qualify this trial.
+
+### Native shell
 
 [#154](https://github.com/blisspixel/privr/issues/154) defines the first run,
 [#152](https://github.com/blisspixel/privr/issues/152) covers appearance and

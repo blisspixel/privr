@@ -53,6 +53,7 @@ type FileFilter = fn(&Path, &str, &fs::Metadata) -> bool;
 // week. Both preview and deletion recheck metadata and fail closed on error.
 fn old_user_temp(_: &Path, _: &str, metadata: &fs::Metadata) -> bool {
     metadata.is_file()
+        && !metadata.permissions().readonly()
         && metadata
             .modified()
             .ok()
@@ -369,7 +370,6 @@ fn firefox_cache_paths() -> Vec<PathBuf> {
                 let path = entry.path();
                 if is_real_dir_no_reparse(&path) {
                     v.push(path.join("cache2"));
-                    v.push(path.join("startupCache"));
                 }
             }
         }
@@ -814,36 +814,37 @@ const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 
-/// Reset the read-only attribute so a disposable cache file can be deleted.
-///
-/// The file is opened without following a reparse point and the attribute is
-/// changed through that handle, so a leaf swapped for a link after it was
-/// listed never has the link target's attributes changed.
-/// Stated reason: on Windows NTFS, `set_readonly(false)` directly toggles the
-/// `FILE_ATTRIBUTE_READONLY` flag without Unix world-writable side effects.
+/// Delete writable files directly. Only clear a read-only cache attribute through
+/// a checked handle to a single-link file. Other names can live outside the
+/// selected cache. Restore the original attributes if deletion fails.
+/// On Windows set_readonly(false) only changes FILE_ATTRIBUTE_READONLY.
 #[allow(clippy::permissions_set_readonly_false)]
-fn clear_readonly_if_set(meta: &fs::Metadata, path: &Path) {
+fn remove_leaf(meta: &fs::Metadata, path: &Path) -> std::io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     if !meta.permissions().readonly() {
-        return;
+        return fs::remove_file(path);
     }
-    let Ok(file) = fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-    else {
-        return;
-    };
-    let Ok(handle_meta) = file.metadata() else {
-        return;
-    };
-    if !handle_meta.is_file() || is_reparse_point_or_symlink(&handle_meta) {
-        return;
+        .open(path)?;
+    let current = file.metadata()?;
+    if !current.is_file()
+        || is_reparse_point_or_symlink(&current)
+        || !current.permissions().readonly()
+        || winapi_util::file::information(&file)?.number_of_links() != 1
+    {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
     }
-    let mut perms = handle_meta.permissions();
+    let mut perms = current.permissions();
     perms.set_readonly(false);
-    let _ = file.set_permissions(perms);
+    file.set_permissions(perms)?;
+    if let Err(error) = fs::remove_file(path) {
+        file.set_permissions(current.permissions())?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Opens a directory so that it cannot be renamed, moved, or deleted while
@@ -1182,12 +1183,7 @@ fn purge_path_under(
             }
         }
         let len = meta.len();
-        if fs::remove_file(path).is_ok() {
-            return (1, len, 0, 0);
-        }
-        // Attempt resetting readonly attribute before declaring locked/retained
-        clear_readonly_if_set(&meta, path);
-        match fs::remove_file(path) {
+        match remove_leaf(&meta, path) {
             Ok(()) => return (1, len, 0, 0),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return (0, 0, 0, 1),
             Err(_) => return (0, 0, 1, 0),
@@ -1267,24 +1263,13 @@ fn purge_path_under(
                     }
                 }
                 let len = entry_meta.len();
-                if fs::remove_file(&entry_path).is_ok() {
-                    removed += 1;
-                    bytes += len;
-                } else {
-                    clear_readonly_if_set(&entry_meta, &entry_path);
-                    match fs::remove_file(&entry_path) {
-                        Ok(()) => {
-                            removed += 1;
-                            bytes += len;
-                            continue;
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                            denied += 1;
-                        }
-                        Err(_) => {
-                            retained += 1;
-                        }
+                match remove_leaf(&entry_meta, &entry_path) {
+                    Ok(()) => {
+                        removed += 1;
+                        bytes += len;
                     }
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => denied += 1,
+                    Err(_) => retained += 1,
                 }
             } else if entry_meta.is_dir() {
                 let rel_entry = entry_path.strip_prefix(target_root).unwrap_or(&entry_path);
@@ -1395,6 +1380,62 @@ pub fn system_drive_letter() -> char {
     'C'
 }
 
+// Compare storage identifiers without returning them to privr. A disk
+// number alone does not identify a physical device on a virtual volume.
+fn volume_media(letter: char) -> Option<&'static str> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    let tool =
+        crate::platform::self_update::system_tool("WindowsPowerShell/v1.0/powershell").ok()?;
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         $part = @(Get-Partition -DriveLetter '{letter}'); \
+         if ($part.Count -ne 1) {{exit 1}}; \
+         $disk = @(Get-Disk -Number $part[0].DiskNumber); \
+         if ($disk.Count -ne 1 -or [string]::IsNullOrWhiteSpace($disk[0].UniqueId)) {{exit 1}}; \
+         $match = @(Get-PhysicalDisk | Where-Object UniqueId -eq $disk[0].UniqueId); \
+         if ($match.Count -ne 1) {{exit 1}}; \
+         [Console]::Write($match[0].MediaType.ToString())"
+    );
+    let mut child = Command::new(&tool)
+        .env("PSModuleAnalysisCachePath", "nul")
+        .env("PSModulePath", tool.with_file_name("Modules"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                return exact_media(&child.wait_with_output().ok()?.stdout);
+            }
+            Ok(Some(_)) => return None,
+            Ok(None) if start.elapsed() < Duration::from_secs(8) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+fn exact_media(output: &[u8]) -> Option<&'static str> {
+    match output {
+        b"SSD" => Some("SSD"),
+        b"HDD" => Some("HDD"),
+        _ => None,
+    }
+}
+
 /// Check whether the volume containing user data supports hardware TRIM.
 pub fn check_volume_trim_support(drive_letter: char) -> TrimStatus {
     let drive_letter = drive_letter.to_ascii_uppercase();
@@ -1408,56 +1449,20 @@ pub fn check_volume_trim_support(drive_letter: char) -> TrimStatus {
         };
     }
     let drive_str = format!("{drive_letter}:");
-    let script = format!(
-        "$ErrorActionPreference = 'SilentlyContinue'; \
-         (Get-PhysicalDisk | Where-Object DeviceId -eq (Get-Partition -DriveLetter '{drive_letter}').DiskNumber).MediaType"
-    );
-    let output = crate::platform::self_update::system_tool("WindowsPowerShell/v1.0/powershell")
-        .and_then(|tool| {
-            std::process::Command::new(tool)
-                .env("PSModuleAnalysisCachePath", "nul")
-                .args(["-NoProfile", "-Command", &script])
-                .output()
-        });
-
-    let (media, supported, msg) = match output {
-        Ok(out) if out.status.success() => {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_uppercase();
-            if s.contains("SSD") {
-                (
-                    "SSD".to_owned(),
-                    true,
-                    "Solid-state drive eligible for hardware TRIM / Deallocate (0 B flash wear)"
-                        .to_owned(),
-                )
-            } else if s.contains("HDD") {
-                (
-                    "HDD".to_owned(),
-                    false,
-                    "Rotational magnetic media detected; hardware TRIM not applicable".to_owned(),
-                )
-            } else {
-                (
-                    "Unknown".to_owned(),
-                    false,
-                    "Storage media type could not be verified; hardware TRIM skipped for safety"
-                        .to_owned(),
-                )
-            }
-        }
-        _ => (
-            "Unknown".to_owned(),
-            false,
-            "Could not query physical disk media type; hardware TRIM skipped for safety".to_owned(),
-        ),
+    let media = volume_media(drive_letter);
+    let supported = media == Some("SSD");
+    let msg = match media {
+        Some("SSD") => "Solid-state drive detected. A retrim request may still be refused.",
+        Some("HDD") => "Rotational media detected. Skipping TRIM.",
+        _ => "Storage media type unverified. Skipping TRIM.",
     };
 
     TrimStatus {
         volume: drive_str,
-        media_type: media,
+        media_type: media.unwrap_or("Unknown").to_owned(),
         supported,
         executed: false,
-        message: msg,
+        message: msg.to_owned(),
     }
 }
 
@@ -1469,39 +1474,23 @@ pub fn execute_volume_trim(drive_letter: char) -> TrimStatus {
     }
 
     let drive_arg = format!("{drive_letter}:");
-    let output = crate::platform::self_update::system_tool("defrag").and_then(|tool| {
-        std::process::Command::new(tool)
-            .args([&drive_arg, "/L"])
-            .output()
-    });
-
-    match output {
-        Ok(out) if out.status.success() => {
-            status.executed = true;
-            status.message = format!(
-                "Hardware TRIM / Deallocate completed on {} (0 B flash wear, active DZAT)",
-                status.volume
-            );
-        }
-        Ok(out) => {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let msg = if !stderr.is_empty() {
-                stderr
-            } else {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                stdout
-                    .lines()
-                    .map(str::trim)
-                    .find(|line| !line.is_empty())
-                    .unwrap_or("defrag reported failure")
-                    .to_string()
-            };
-            status.message = format!("Hardware TRIM failed: {msg}");
-        }
-        Err(e) => {
-            status.message = format!("Failed to launch defrag for TRIM: {e}");
-        }
+    use std::process::Stdio;
+    status.executed = crate::platform::self_update::system_tool("defrag")
+        .and_then(|tool| {
+            std::process::Command::new(tool)
+                .args([&drive_arg, "/L"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+        })
+        .is_ok_and(|result| result.success());
+    status.message = if status.executed {
+        "Windows completed the retrim request. Data erasure cannot be verified."
+    } else {
+        "Windows retrim failed. Check volume support and permissions."
     }
+    .to_owned();
     status
 }
 
@@ -1598,6 +1587,22 @@ mod tests {
         let drive = system_drive_letter();
         assert!(drive.is_ascii_alphabetic());
         assert!(drive.is_ascii_uppercase());
+    }
+
+    #[test]
+    fn trim_rejects_inconsistent_or_unexpected_media_output() {
+        assert_eq!(exact_media(b"SSD"), Some("SSD"));
+        assert_eq!(exact_media(b"HDD"), Some("HDD"));
+        for value in [
+            "",
+            "Not SSD",
+            "unknown",
+            "SSD\nHDD",
+            "SSD\nSSD",
+            "SSD error",
+        ] {
+            assert_eq!(exact_media(value.as_bytes()), None);
+        }
     }
 
     #[test]
@@ -2075,6 +2080,59 @@ mod tests {
         assert!(sub.exists(), "a folder holding a locked file is kept");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_only_link_outside_the_selection_stays_protected() {
+        let base = fresh_base("linked-readonly");
+        let root = base.join("cache");
+        fs::create_dir_all(&root).expect("cache");
+        let outside = base.join("keep");
+        fs::write(&outside, b"protected").expect("fixture");
+        let inside = root.join("cached");
+        fs::hard_link(&outside, &inside).expect("second name");
+        let original = fs::metadata(&outside).expect("metadata").permissions();
+        let mut protected = original.clone();
+        protected.set_readonly(true);
+        fs::set_permissions(&outside, protected).expect("protect");
+        let (removed, bytes, ..) = purge_path(&root, None, None, true, 8, &no_cancel());
+        assert_eq!((removed, bytes), (0, 0));
+        assert!(inside.exists());
+        assert!(
+            fs::metadata(&outside)
+                .expect("survivor")
+                .permissions()
+                .readonly()
+        );
+        fs::set_permissions(&outside, original).expect("restore");
+        fs::remove_dir_all(base).expect("fixture cleanup");
+    }
+
+    #[test]
+    fn a_failed_delete_restores_the_read_only_attribute() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = fresh_base("protected-locked");
+        let path = base.join("locked");
+        fs::write(&path, b"locked").expect("fixture");
+        let original = fs::metadata(&path).expect("metadata").permissions();
+        let mut protected = original.clone();
+        protected.set_readonly(true);
+        fs::set_permissions(&path, protected).expect("protect");
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .expect("hold file");
+        assert!(remove_leaf(&lock.metadata().expect("metadata"), &path).is_err());
+        assert!(
+            lock.metadata()
+                .expect("still locked")
+                .permissions()
+                .readonly()
+        );
+        drop(lock);
+        fs::set_permissions(&path, original).expect("restore");
+        fs::remove_dir_all(base).expect("fixture cleanup");
     }
 
     #[test]

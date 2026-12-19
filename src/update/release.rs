@@ -507,10 +507,7 @@ pub(crate) fn run_with(
         );
         finish(out, options, &context, UpdateResult::Refused, None, 4)
     };
-    let sums = match fs::read(&sums_path) {
-        Ok(bytes) if bytes.len() <= TEXT_LIMIT => String::from_utf8(bytes).ok(),
-        _ => None,
-    };
+    let sums = fs::File::open(&sums_path).and_then(bounded_text).ok();
     let Some(sums) = sums else {
         return verify_failed(err, out, "SHA256SUMS could not be read");
     };
@@ -669,6 +666,19 @@ fn curl() -> io::Result<Command> {
     Ok(command)
 }
 
+/// Enforce the limit even without Content-Length and on older curl builds.
+fn bounded_text(reader: impl io::Read) -> io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    reader
+        .take(TEXT_LIMIT as u64 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > TEXT_LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(text)
+}
+
 /// Real `curl`, `tar`, and file replacement for the running executable.
 struct SystemReleaseHost {
     exe: PathBuf,
@@ -676,7 +686,9 @@ struct SystemReleaseHost {
 
 impl ReleaseHost for SystemReleaseHost {
     fn fetch_latest(&mut self) -> io::Result<String> {
-        let output = curl()?
+        let mut child = curl()?
+            .arg("--max-filesize")
+            .arg(TEXT_LIMIT.to_string())
             .args([
                 "--max-time",
                 "60",
@@ -686,15 +698,31 @@ impl ReleaseHost for SystemReleaseHost {
                 "X-GitHub-Api-Version: 2022-11-28",
                 LATEST_API,
             ])
-            .output()?;
-        if !output.status.success() {
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let body = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("missing response"))
+            .and_then(bounded_text);
+        if body.is_err() {
+            let _ = child.kill();
+        }
+        if !child.wait()?.success() {
             return Err(io::Error::other("curl failed"));
         }
-        String::from_utf8(output.stdout).map_err(io::Error::other)
+        body
     }
 
     fn download(&mut self, url: &str, dest: &Path) -> io::Result<()> {
+        let limit = if dest.ends_with(SUMS) {
+            TEXT_LIMIT as u64
+        } else {
+            MAX_ARCHIVE_BYTES - 1
+        };
         let status = curl()?
+            .arg("--max-filesize")
+            .arg(limit.to_string())
             .args(["--max-time", "900", "--output"])
             .arg(dest)
             .arg(url)
@@ -1487,6 +1515,20 @@ mod tests {
         assert!(!archive_matches(&path, &expected));
         fs::remove_file(&path).expect("remove");
         assert!(!archive_matches(&path, &expected));
+    }
+
+    #[test]
+    fn text_limits_apply_before_buffering_a_whole_response() {
+        let mut bytes = vec![b'x'; TEXT_LIMIT];
+        assert_eq!(
+            bounded_text(bytes.as_slice()).expect("at limit").len(),
+            TEXT_LIMIT
+        );
+        bytes.extend_from_slice(b"xx");
+        let mut source = bytes.as_slice();
+        assert!(bounded_text(&mut source).is_err());
+        assert_eq!(source, b"x");
+        assert!(bounded_text(&[0xff][..]).is_err());
     }
 
     #[test]

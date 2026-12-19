@@ -45,7 +45,7 @@ fn windows_targets() -> Vec<ResidueSpec> {
             id: "windows.residue.temp".to_owned(),
             title: "User temporary files".to_owned(),
             category: ResidueCategory::TemporaryFiles,
-            description: "Files last modified at least seven days ago in the standard user Temp folder. Custom TEMP and TMP locations are excluded.".to_owned(),
+            description: "Writable files last modified at least seven days ago in the standard user Temp folder. Custom TEMP and TMP locations are excluded.".to_owned(),
             trade_off: "Close applications and finish installations first. All folders stay in place, as do files modified within the last week.".to_owned(),
             polite_retained: false,
             requires_risk_ack: false,

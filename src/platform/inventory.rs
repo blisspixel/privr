@@ -174,6 +174,32 @@ fn browser_locations() -> Vec<Location> {
     vec![local]
 }
 
+// Cargo reads both spellings from every ancestor and from Cargo home.
+// A config could redirect outputs. Do not parse it or try to resolve it.
+fn check_config(base: &Path) -> Check<()> {
+    match directory(base) {
+        Err(State::Missing) => return Ok(()),
+        result => result?,
+    }
+    for name in ["config", "config.toml"] {
+        match metadata(&base.join(name)) {
+            Err(State::Missing) => (),
+            Err(e) => return Err(e),
+            Ok(_) => return Err(State::Configured),
+        }
+    }
+    Ok(())
+}
+
+fn cargo_home() -> Check<PathBuf> {
+    if let Some(home) = std::env::var_os("CARGO_HOME") {
+        return Ok(PathBuf::from(home));
+    }
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(|home| PathBuf::from(home).join(".cargo"))
+        .ok_or(State::Unknown)
+}
+
 fn workspace(root: &Path, custom: bool) -> Check<Count> {
     directory(root)?;
     if !metadata(&root.join("Cargo.toml"))?.is_file() {
@@ -182,17 +208,10 @@ fn workspace(root: &Path, custom: bool) -> Check<Count> {
     if custom {
         return Err(State::Configured);
     }
-    for config in [".cargo/config", ".cargo/config.toml"] {
-        match directory(&root.join(".cargo")) {
-            Err(State::Missing) => break,
-            result => result?,
-        }
-        match metadata(&root.join(config)) {
-            Err(State::Missing) => (),
-            Err(e) => return Err(e),
-            Ok(_) => return Err(State::Configured),
-        }
+    for parent in root.ancestors() {
+        check_config(&parent.join(".cargo"))?;
     }
+    check_config(&cargo_home()?)?;
     let target = root.join("target");
     directory(&target)?;
     let tag = target.join("CACHEDIR.TAG");
@@ -234,7 +253,7 @@ pub(crate) fn inspect(scope: Inspection) -> Inventory {
     let (locations, guidance) = match scope {
         Inspection::Firefox => (
             browser_locations(),
-            "Cache only. Locations cannot prove active profiles or sync. Use Firefox to review history separately. Synced changes may propagate. Clearing cookies or site data can sign you out and erase offline work.",
+            "Cache only. For one profile use Firefox Settings > Privacy & Security > Cookies and Site Data > Clear Data. Select only temporary cached files and pages. History may sync. Cookies and site data can sign you out or erase offline work.",
         ),
         Inspection::Workspace => {
             let custom = [

@@ -246,6 +246,7 @@ pub(super) fn clean_tool(
         .partition(|spec| spec.requires_elevation && !elevated);
     let not_run: Vec<String> = machine.into_iter().map(|spec| spec.id).collect();
 
+    let mut trim = trim;
     if elicit {
         let items: Vec<_> = target_specs
             .iter()
@@ -273,7 +274,9 @@ pub(super) fn clean_tool(
         );
         let now = unix_now();
         match decide(elicitation, process_key(), consumed_states(), &digest, now) {
-            Decision::Proceed => {}
+            Decision::Proceed => {
+                trim = trim_status.as_ref().is_some_and(|status| status.supported);
+            }
             Decision::Refused(what) => {
                 return tool_error(format!(
                     "The clean was {what} in the confirmation form. Nothing was removed."
@@ -425,12 +428,12 @@ fn confirmation_message(
             not_run.join(", ")
         ));
     }
-    if trim.is_some() {
-        message.push_str(
-            "TRIM is included: after the clean, privr asks the solid-state drive to discard \
-             its free space. That makes deleted data unrecoverable, including files other \
-             programs deleted earlier.\n",
-        );
+    if let Some(status) = trim {
+        message.push_str(if status.supported {
+            "TRIM is included. A discard request can make previously deleted files unrecoverable, including files deleted by other programs. Erasure is not guaranteed.\n"
+        } else {
+            "TRIM was requested but is unavailable and will be skipped.\n"
+        });
     } else {
         message.push_str("TRIM is not requested.\n");
     }
@@ -700,6 +703,7 @@ pub(super) mod tests {
         pub executions: Cell<usize>,
         /// Executions that asked for TRIM. Recorded, never performed.
         pub trims: Cell<usize>,
+        pub trim_supported: bool,
     }
 
     impl DisposableHost {
@@ -734,6 +738,7 @@ pub(super) mod tests {
                 specs,
                 executions: Cell::new(0),
                 trims: Cell::new(0),
+                trim_supported: true,
             }
         }
 
@@ -797,7 +802,7 @@ pub(super) mod tests {
             TrimStatus {
                 volume: "<disposable>".to_owned(),
                 media_type: "SSD".to_owned(),
-                supported: true,
+                supported: self.trim_supported,
                 executed: false,
                 message: "Disposable TRIM check; nothing is sent to a drive.".to_owned(),
             }

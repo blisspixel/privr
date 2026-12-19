@@ -822,29 +822,31 @@ pub fn purge_target(
     }
 }
 
-/// Check whether hardware TRIM is active on macOS.
+/// No supported manual operation or media probe on macOS.
 pub fn check_volume_trim_support() -> TrimStatus {
     TrimStatus {
         volume: "/".to_owned(),
-        media_type: "SSD".to_owned(),
+        media_type: "Unknown".to_owned(),
         supported: false,
         executed: false,
-        message: "APFS natively executes continuous background TRIM; manual invocation not required on macOS"
-            .to_owned(),
+        message: "Manual TRIM is unavailable on macOS. Drive status is unknown.".to_owned(),
     }
 }
 
-/// Execute volume trim on macOS.
 pub fn execute_volume_trim() -> TrimStatus {
-    let mut status = check_volume_trim_support();
-    status.message =
-        "APFS automatically reclaims and discards unallocated flash blocks on macOS".to_owned();
-    status
+    check_volume_trim_support()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_trim_does_not_claim_a_drive_type_or_success() {
+        let result = execute_volume_trim();
+        assert_eq!(result.media_type, "Unknown");
+        assert!(!result.supported && !result.executed);
+    }
 
     #[test]
     fn macos_rules_have_valid_path_display() {

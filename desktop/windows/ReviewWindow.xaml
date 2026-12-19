@@ -27,7 +27,7 @@
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="2,0,6,6">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="2,0,6,6">
     <StackPanel>
       <DockPanel Margin="0,0,0,14">
         <Viewbox Width="38" Height="38" Margin="0,0,12,0">
@@ -76,7 +76,16 @@
           <TextBlock Text="Choose what to clear and which settings to change." Margin="0,5,0,0" FontSize="16" Foreground="{DynamicResource Soft}"/>
         </StackPanel>
         <Viewbox x:Name="Artwork" Grid.Column="1" Width="126" Height="96" Margin="12,0,14,0">
-          <Canvas Width="180" Height="168">
+          <Grid Width="180" Height="168">
+          <Canvas x:Name="Neutral">
+            <Path Stroke="{DynamicResource Ink}" Fill="{DynamicResource Card}" StrokeThickness="3" StrokeLineJoin="Round"
+                  Data="M89,9 Q119,26 151,29 V73 Q151,122 89,153 Q27,122 27,73 V29 Q59,25 89,9Z"/>
+            <Path Stroke="{DynamicResource Ink}" Fill="{DynamicResource Paper}" StrokeThickness="1.6"
+                  Data="M89,23 Q114,36 139,39 V75 Q139,115 89,141 Q39,115 39,75 V39 Q65,36 89,23Z"/>
+            <Path Fill="{Binding Stroke, ElementName=Logo}" Opacity="0.2"
+                  Data="M89,23 Q114,36 139,39 V75 Q139,115 89,141 Z"/>
+          </Canvas>
+          <Canvas x:Name="Worn" Visibility="Collapsed">
             <Path Stroke="{DynamicResource Ink}" Fill="{DynamicResource Ink}" StrokeThickness="3" StrokeLineJoin="Round"
                   Data="M93,13 Q114,27 134,31 L124,46 138,59 155,50 V77 Q155,126 93,157 Q31,126 31,77 V33 Q63,29 93,13Z"/>
             <Path Stroke="{DynamicResource Ink}" Fill="{DynamicResource Card}" StrokeThickness="3" StrokeLineJoin="Round"
@@ -90,6 +99,7 @@
             <Path Stroke="{DynamicResource Ink}" StrokeThickness="2.2" StrokeLineJoin="Round" Fill="{DynamicResource Card}"
                   Data="M151,15 L164,22 150,33 142,27 Z M168,46 L173,39 179,45 173,51Z M13,110 L19,117 10,121 7,114Z M26,14 L16,5 M18,24 L6,22 M153,113 L164,118 M148,122 L154,132"/>
           </Canvas>
+          </Grid>
         </Viewbox>
       </Grid>
       <Grid x:Name="Panels">

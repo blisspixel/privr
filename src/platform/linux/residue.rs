@@ -945,88 +945,78 @@ pub fn purge_target(
     }
 }
 
-/// Check whether the root mount supports hardware TRIM on Linux.
-pub fn check_volume_trim_support() -> TrimStatus {
-    // Check if fstrim is available in PATH
-    let fstrim_exists = std::process::Command::new("fstrim")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+// A successful fstrim dry run skips the discard ioctl. Require independent
+// block queue evidence before offering a request. Do not infer an SSD model.
+fn queue_allows_discard(rotational: &str, limit: &str) -> bool {
+    rotational.trim() == "0" && limit.trim().parse::<u64>().is_ok_and(|n| n > 0)
+}
 
-    if !fstrim_exists {
-        return TrimStatus {
-            volume: "/".to_owned(),
-            media_type: "Unknown".to_owned(),
-            supported: false,
-            executed: false,
-            message: "fstrim utility not found in PATH; hardware TRIM not available".to_owned(),
-        };
+fn root_discard_capable() -> std::io::Result<bool> {
+    use nix::sys::stat::{major, minor};
+    use std::os::unix::fs::MetadataExt;
+
+    let dev = fs::metadata("/")?.dev();
+    let mut block = fs::canonicalize(format!("/sys/dev/block/{}:{}", major(dev), minor(dev)))?;
+    if !block.starts_with("/sys/devices") {
+        return Ok(false);
     }
+    if block.join("partition").try_exists()? {
+        block.pop();
+    }
+    let queue = block.join("queue");
+    Ok(queue_allows_discard(
+        &fs::read_to_string(queue.join("rotational"))?,
+        &fs::read_to_string(queue.join("discard_max_bytes"))?,
+    ))
+}
 
-    // Run fstrim dry-run on /
-    let dry_run = std::process::Command::new("fstrim")
-        .args(["--dry-run", "-v", "/"])
-        .output();
+fn fstrim(dry_run: bool) -> bool {
+    use std::process::{Command, Stdio};
+    let Some(tool) = ["/usr/sbin/fstrim", "/sbin/fstrim", "/usr/bin/fstrim"]
+        .into_iter()
+        .find(|p| Path::new(p).is_file())
+    else {
+        return false;
+    };
+    let mut cmd = Command::new(tool);
+    if dry_run {
+        cmd.arg("--dry-run");
+    }
+    cmd.arg("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
 
-    match dry_run {
-        Ok(out) if out.status.success() => TrimStatus {
-            volume: "/".to_owned(),
-            media_type: "SSD".to_owned(),
-            supported: true,
-            executed: false,
-            message: "Root filesystem eligible for fstrim cluster deallocation (0 B flash wear)"
-                .to_owned(),
-        },
-        Ok(out) => {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            TrimStatus {
-                volume: "/".to_owned(),
-                media_type: "Unknown".to_owned(),
-                supported: false,
-                executed: false,
-                message: if !stderr.is_empty() {
-                    format!("fstrim check reported: {stderr}")
-                } else {
-                    "Underlying block device does not support discard or requires elevated privilege".to_owned()
-                },
-            }
+pub fn check_volume_trim_support() -> TrimStatus {
+    let capable = root_discard_capable().unwrap_or(false);
+    let supported = capable && fstrim(true);
+    TrimStatus {
+        volume: "/".to_owned(),
+        media_type: if capable { "Non-rotational" } else { "Unknown" }.to_owned(),
+        supported,
+        executed: false,
+        message: if supported {
+            "The root device advertises discard. The filesystem may still refuse a TRIM request."
+        } else {
+            "Root device or fstrim eligibility unverified. Skipping TRIM."
         }
-        Err(e) => TrimStatus {
-            volume: "/".to_owned(),
-            media_type: "Unknown".to_owned(),
-            supported: false,
-            executed: false,
-            message: format!("Failed to check fstrim support: {e}"),
-        },
+        .to_owned(),
     }
 }
 
-/// Execute fstrim across the root filesystem.
 pub fn execute_volume_trim() -> TrimStatus {
     let mut status = check_volume_trim_support();
-    if !status.supported {
-        return status;
-    }
-
-    let output = std::process::Command::new("fstrim")
-        .args(["-v", "/"])
-        .output();
-
-    match output {
-        Ok(out) if out.status.success() => {
-            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-            status.executed = true;
-            status.message =
-                format!("Hardware TRIM / fstrim completed on / (0 B flash wear): {stdout}");
+    if status.supported {
+        status.executed = fstrim(false);
+        status.message = if status.executed {
+            "fstrim completed on /. Data erasure cannot be verified."
+        } else {
+            "fstrim failed on /. Check filesystem support and permissions."
         }
-        Ok(out) => {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            status.message = format!("fstrim failed: {stderr}");
-        }
-        Err(e) => {
-            status.message = format!("Failed to launch fstrim: {e}");
-        }
+        .to_owned();
     }
     status
 }
@@ -1034,6 +1024,20 @@ pub fn execute_volume_trim() -> TrimStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discard_needs_nonrotational_media_and_a_positive_kernel_limit() {
+        assert!(queue_allows_discard("0\n", "4096\n"));
+        for (media, limit) in [
+            ("1", "4096"),
+            ("0", "0"),
+            ("", "4096"),
+            ("0", "-1"),
+            ("0", "?"),
+        ] {
+            assert!(!queue_allows_discard(media, limit));
+        }
+    }
 
     #[test]
     fn linux_rules_have_valid_path_display() {

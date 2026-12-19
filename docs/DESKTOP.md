@@ -74,7 +74,7 @@ Pop-Location
 At wide sizes, privacy and cleanup sit side by side. At narrow sizes they
 stack above a fixed selection summary and confirmation instructions. The
 system contrast theme takes precedence over accent and theme choices.
-The chipped shield illustrates a review. Only the CLI can report a verified
+The shield is neutral until the review offers an action. Only the CLI can report a verified
 change.
 
 ### Reproduce the README images

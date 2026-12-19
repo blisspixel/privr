@@ -1317,7 +1317,7 @@ pub(crate) fn render_cleanup_preview(
     let max_title_len = items
         .iter()
         .map(|i| i.title.len())
-        .chain(trim.map(|t| format!("Solid-state drive free space TRIM ({})", t.volume).len()))
+        .chain(trim.map(|t| format!("Free space TRIM ({})", t.volume).len()))
         .max()
         .unwrap_or(42)
         .max(42);
@@ -1483,8 +1483,8 @@ pub(crate) fn render_cleanup_preview(
             let tag = ui.paint(style::outcome_style(Outcome::Drift), bullet);
             out.push_str(&format!(
                 "    {tag} {:<width$} {}\n\n",
-                format!("Solid-state drive free space TRIM ({})", trim.volume),
-                ui.paint(style::VALUE, "[eligible: SSD/NVMe volume, 0 B wear]"),
+                format!("Free space TRIM ({})", trim.volume),
+                ui.paint(style::VALUE, "[eligible to request, erasure unverified]"),
                 width = max_title_len
             ));
         } else {
@@ -1497,7 +1497,7 @@ pub(crate) fn render_cleanup_preview(
             };
             out.push_str(&format!(
                 "    {tag} {:<width$} {}\n\n",
-                format!("Solid-state drive free space TRIM ({})", trim.volume),
+                format!("Free space TRIM ({})", trim.volume),
                 ui.paint(style::MUTED, skip_desc),
                 width = max_title_len
             ));
@@ -1818,14 +1818,14 @@ pub(crate) fn render_purge_report(
         if trim.executed {
             let tag = ui.paint(style::outcome_style(Outcome::Pass), bullet);
             out.push_str(&format!(
-                "    {tag} Solid-state drive free space TRIM ({}): {}\n\n",
+                "    {tag} Free space TRIM ({}): {}\n\n",
                 trim.volume, trim.message
             ));
         } else {
             let bullet_muted = if ui.unicode() { "•" } else { "-" };
             let tag = ui.paint(style::MUTED, bullet_muted);
             out.push_str(&format!(
-                "    {tag} Solid-state drive free space TRIM ({}): {}\n\n",
+                "    {tag} Free space TRIM ({}): {}\n\n",
                 trim.volume, trim.message
             ));
         }

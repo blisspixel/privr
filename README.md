@@ -92,7 +92,7 @@ anything. Run `privr explain residue` for all target IDs without a scan.
 **Windows thorough cleanup can empty the Recycle Bin and remove Windows.old
 and update backups.** Use `--quick` for everyday cleanup. On Windows it limits
 user Temp to writable files last modified at least a week ago and keeps the folders.
-Caches can return as soon as applications reopen.
+Caches can return as soon as applications reopen. Optional `--trim` maintenance cannot prove erasure.
 
 ### Keep optional sharing off
 

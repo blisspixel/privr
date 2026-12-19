@@ -425,8 +425,16 @@ remain outside routine cleanup. Do not kill applications or bypass locks. On
 Unix, XDG overrides and HOME fallbacks must resolve to absolute roots; selected
 cleanup and journal access are refused when the required root is unavailable.
 
-`--trim` requests separate hardware free-space maintenance. It is not evidence
-that privacy traces were erased. Cleanup journals record selected target IDs,
+`--trim` requests separate free-space maintenance. A discard request can
+prevent recovery of previously deleted data. It cannot prove erasure or
+measure flash wear. Windows requires one matching SSD before requesting
+[retrim](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/defrag).
+Linux requires a non-rotational device advertising discard in its
+[block queue](https://docs.kernel.org/5.16/block/queue-sysfs.html) and a
+successful [fstrim dry run](https://man7.org/linux/man-pages/man8/fstrim.8.html).
+The filesystem can still reject the request. Manual TRIM is unavailable
+on macOS. A skipped terminal or client form preview never grants permission
+for a later TRIM. Cleanup journals record selected target IDs,
 per-target aggregate counts, and explicit progress states. They cannot restore
 deleted files.
 

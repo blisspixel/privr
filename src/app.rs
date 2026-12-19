@@ -3539,6 +3539,7 @@ fn dispatch(
 
             let ui = crate::ui::Ui::for_stdout(cli.color.into());
 
+            let mut trim = trim;
             if is_preview_mode || !yes {
                 let trim_status = if trim {
                     Some(crate::platform::check_volume_trim_support())
@@ -3595,6 +3596,8 @@ fn dispatch(
                     return 0;
                 }
 
+                // A skipped preview must never become a maintenance request.
+                trim = trim_status.as_ref().is_some_and(|status| status.supported);
                 // Interactive confirmation when !yes && is_interactive
                 let render = |expanded| {
                     crate::report::render_cleanup_preview(
@@ -3623,7 +3626,7 @@ fn dispatch(
                 }
 
                 let prompt = if selected_count == 0 && trim {
-                    "Issue hardware TRIM to SSD?"
+                    "Request free space TRIM?"
                 } else if trim {
                     "Permanently clean and issue hardware TRIM?"
                 } else {

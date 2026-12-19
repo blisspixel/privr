@@ -394,6 +394,11 @@ public partial class ReviewWindow : Window
         SyncGroup(Fixes, AllFixes);
         TempFiles.Visibility = TempSelected ? Visibility.Visible : Visibility.Collapsed;
         var selected = Selection().ToArray();
+        // A check is not a verified repair. Show wear only for known work,
+        // never while waiting, after a failed scan or when nothing is offered.
+        bool actionable = ready && (Available(Files).Any() || Available(Fixes).Any() || IncludeTemp.IsEnabled);
+        Worn.Visibility = actionable ? Visibility.Visible : Visibility.Collapsed;
+        Neutral.Visibility = actionable ? Visibility.Collapsed : Visibility.Visible;
         Review.IsEnabled = ready && !installing && selected.Length > 0;
         Command.Text = "";
         if (!Review.IsEnabled)
@@ -450,7 +455,7 @@ public partial class ReviewWindow : Window
             Seed(section);
             return section == Section.Temp ? slow.Task : Task.FromResult(true);
         });
-        if (!Review.IsEnabled || IncludeTemp.IsEnabled || TempSelected || scan.IsCompleted || Command.Text != regular)
+        if (Worn.Visibility != Visibility.Visible || !Review.IsEnabled || IncludeTemp.IsEnabled || TempSelected || scan.IsCompleted || Command.Text != regular)
             throw new InvalidOperationException();
         slow.SetResult(true);
         await scan;
@@ -471,10 +476,12 @@ public partial class ReviewWindow : Window
         foreach (var failure in new[] { Section.Privacy, Section.Caches })
         {
             await Scan((section, _) => { Seed(section); return Task.FromResult(section != failure); });
-            if (Review.IsEnabled || IncludeTemp.IsEnabled) throw new InvalidOperationException();
+            if (Review.IsEnabled || IncludeTemp.IsEnabled || Worn.Visibility == Visibility.Visible ||
+                !Selected.Text.Contains("unavailable")) throw new InvalidOperationException();
         }
         await Scan((_, _) => Task.FromResult(true));
-        if (Review.IsEnabled || IncludeTemp.IsEnabled) throw new InvalidOperationException();
+        if (Review.IsEnabled || IncludeTemp.IsEnabled || Neutral.Visibility != Visibility.Visible)
+            throw new InvalidOperationException();
     }
 
     private Task Scan() => Scan(LoadSection);
@@ -502,6 +509,8 @@ public partial class ReviewWindow : Window
         IncludeTemp.IsEnabled = await temp && !request.IsCancellationRequested && ready && Available(TempFiles).Any();
         RefreshSelection();
         Refresh.Content = "_Check again";
+        if (!ready && !installing)
+            Update(Selected, request.IsCancellationRequested ? "Scan stopped. Check again." : "Review unavailable. Check again.");
         active = null;
     }
 

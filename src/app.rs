@@ -114,6 +114,7 @@ pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
                 | Command::Update { .. }
                 | Command::Inspect { .. }
                 | Command::List { .. }
+                | Command::Profiles { .. }
                 | Command::Explain { .. }
                 | Command::Mcp { .. }
         )
@@ -3450,6 +3451,7 @@ fn dispatch(
                 Err(_) => 2,
             }
         }
+        Command::Profiles { action } => handle_profiles(action, format, &ui, out, err),
         Command::Doctor => {
             let host = crate::platform::discover();
             let report = match journal {
@@ -3756,6 +3758,244 @@ fn dispatch(
 
             exit_code
         }
+    }
+}
+
+fn profile_description(profile: crate::model::profile::Profile) -> &'static str {
+    use crate::model::profile::Profile;
+    match profile {
+        Profile::Baseline => {
+            "Disable passive optional collection while retaining features and security protections."
+        }
+        Profile::Strict => {
+            "Default. Add controls with disclosed functionality tradeoffs to refuse optional telemetry."
+        }
+        Profile::Restrictive => "Add controls with substantial convenience or functionality cost.",
+    }
+}
+
+fn handle_profiles(
+    action: crate::cli::ProfileAction,
+    format: OutputFormat,
+    ui: &crate::ui::Ui,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    use crate::cli::ProfileAction;
+    use crate::model::profile::Profile;
+
+    match action {
+        ProfileAction::List => {
+            let controls = crate::catalog::all();
+            let profiles = [Profile::Baseline, Profile::Strict, Profile::Restrictive];
+            match format {
+                OutputFormat::Text => {
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        ui.paint(crate::ui::style::HEADING, "Built-in privacy profiles")
+                    );
+                    let _ = writeln!(out);
+                    for profile in profiles {
+                        let count = controls
+                            .iter()
+                            .filter(|c| c.spec.min_profile <= profile)
+                            .count();
+                        let marker = if profile == Profile::Strict {
+                            " (default)"
+                        } else {
+                            ""
+                        };
+                        let _ = writeln!(
+                            out,
+                            "  {:12} {:>2} controls{}",
+                            profile.as_str(),
+                            count,
+                            marker
+                        );
+                        let _ = writeln!(out, "    {}", profile_description(profile));
+                    }
+                    let _ = writeln!(
+                        out,
+                        "\nInspect one profile with 'privr profiles show <name>' or check a local policy with 'privr profiles validate <path>'."
+                    );
+                }
+                OutputFormat::Json => {
+                    let items: Vec<_> = profiles
+                        .iter()
+                        .map(|&profile| {
+                            let count = controls
+                                .iter()
+                                .filter(|c| c.spec.min_profile <= profile)
+                                .count();
+                            serde_json::json!({
+                                "name": profile.as_str(),
+                                "default": profile == Profile::Strict,
+                                "description": profile_description(profile),
+                                "controls": count,
+                            })
+                        })
+                        .collect();
+                    let payload = serde_json::json!({
+                        "schema": 1,
+                        "default": Profile::Strict.as_str(),
+                        "profiles": items,
+                    });
+                    if serde_json::to_writer_pretty(&mut *out, &payload).is_ok() {
+                        let _ = writeln!(out);
+                    }
+                }
+            }
+            0
+        }
+        ProfileAction::Show { name } => {
+            let profile = match Profile::parse(&name) {
+                Ok(profile) => profile,
+                Err(message) => {
+                    let _ = writeln!(err, "privr: {message}");
+                    return 2;
+                }
+            };
+            let controls: Vec<_> = crate::catalog::all()
+                .into_iter()
+                .filter(|c| c.spec.min_profile <= profile)
+                .collect();
+            match format {
+                OutputFormat::Text => {
+                    let _ = writeln!(
+                        out,
+                        "{} ({} controls)",
+                        ui.paint(
+                            crate::ui::style::HEADING,
+                            &format!("Profile: {}", profile.as_str())
+                        ),
+                        controls.len()
+                    );
+                    let _ = writeln!(out, "{}\n", profile_description(profile));
+                    let mut current_section = "";
+                    for c in &controls {
+                        if c.spec.section != current_section {
+                            if !current_section.is_empty() {
+                                let _ = writeln!(out);
+                            }
+                            current_section = &c.spec.section;
+                            let _ = writeln!(
+                                out,
+                                "{}",
+                                ui.paint(crate::ui::style::HEADING, current_section)
+                            );
+                        }
+                        let remediation = match c.spec.remediation {
+                            crate::model::outcome::Remediation::Automatic => "automatic",
+                            crate::model::outcome::Remediation::Guided => "guided",
+                            crate::model::outcome::Remediation::AuditOnly => "audit_only",
+                            crate::model::outcome::Remediation::None => "none",
+                        };
+                        let _ = writeln!(
+                            out,
+                            "  {}  (desired: {}, {}, {})",
+                            c.spec.id,
+                            c.spec.desired.0,
+                            c.spec.friction.as_str(),
+                            remediation
+                        );
+                    }
+                }
+                OutputFormat::Json => {
+                    let items: Vec<_> = controls
+                        .iter()
+                        .map(|c| {
+                            serde_json::json!({
+                                "id": c.spec.id,
+                                "title": c.title,
+                                "section": c.spec.section,
+                                "desired": c.spec.desired.0,
+                                "friction": c.spec.friction.as_str(),
+                                "remediation": c.spec.remediation,
+                                "min_profile": c.spec.min_profile.as_str(),
+                            })
+                        })
+                        .collect();
+                    let payload = serde_json::json!({
+                        "schema": 1,
+                        "profile": profile.as_str(),
+                        "description": profile_description(profile),
+                        "controls": items,
+                    });
+                    if serde_json::to_writer_pretty(&mut *out, &payload).is_ok() {
+                        let _ = writeln!(out);
+                    }
+                }
+            }
+            0
+        }
+        ProfileAction::Validate { path } => match crate::policy::CustomPolicy::from_file(&path) {
+            Ok(policy) => {
+                let today = crate::report::format_rfc3339_utc(std::time::SystemTime::now());
+                let today_date = today.split('T').next().unwrap_or("");
+                let expired = policy
+                    .exceptions
+                    .iter()
+                    .filter(|ex| ex.is_expired(today_date))
+                    .count();
+                match format {
+                    OutputFormat::Text => {
+                        let _ = writeln!(
+                            out,
+                            "Valid policy (schema {}, extends {}, {} {}, {} {}, {} expired).",
+                            policy.schema,
+                            policy.extends.as_str(),
+                            policy.controls.len(),
+                            crate::report::count_label(
+                                policy.controls.len(),
+                                "override",
+                                "overrides"
+                            ),
+                            policy.exceptions.len(),
+                            crate::report::count_label(
+                                policy.exceptions.len(),
+                                "exception",
+                                "exceptions"
+                            ),
+                            expired
+                        );
+                    }
+                    OutputFormat::Json => {
+                        let payload = serde_json::json!({
+                            "schema": 1,
+                            "valid": true,
+                            "policy_schema": policy.schema,
+                            "extends": policy.extends.as_str(),
+                            "overrides": policy.controls.len(),
+                            "exceptions": policy.exceptions.len(),
+                            "expired_exceptions": expired,
+                        });
+                        if serde_json::to_writer_pretty(&mut *out, &payload).is_ok() {
+                            let _ = writeln!(out);
+                        }
+                    }
+                }
+                0
+            }
+            Err(error) => {
+                match format {
+                    OutputFormat::Text => {
+                        let _ = writeln!(err, "privr: invalid policy: {error}");
+                    }
+                    OutputFormat::Json => {
+                        let payload = serde_json::json!({
+                            "schema": 1,
+                            "valid": false,
+                            "error": error,
+                        });
+                        if serde_json::to_writer_pretty(&mut *out, &payload).is_ok() {
+                            let _ = writeln!(out);
+                        }
+                    }
+                }
+                2
+            }
+        },
     }
 }
 

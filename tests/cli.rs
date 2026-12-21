@@ -333,6 +333,72 @@ fn check_profile_ladder_escalation() {
 }
 
 #[test]
+fn profiles_list_show_and_validate_work_offline_in_text_and_json() {
+    let fixture = DoctorStorage::new();
+    let list = fixture
+        .command()
+        .args(["profiles", "list", "--format", "json"])
+        .assert()
+        .success();
+    let list_json: serde_json::Value = serde_json::from_slice(&list.get_output().stdout).unwrap();
+    assert_eq!(list_json["schema"], 1);
+    assert_eq!(list_json["default"], "strict");
+    assert_eq!(list_json["profiles"].as_array().unwrap().len(), 3);
+
+    let show = fixture
+        .command()
+        .args(["profiles", "show", "baseline", "--format", "json"])
+        .assert()
+        .success();
+    let show_json: serde_json::Value = serde_json::from_slice(&show.get_output().stdout).unwrap();
+    assert_eq!(show_json["profile"], "baseline");
+    assert!(!show_json["controls"].as_array().unwrap().is_empty());
+
+    fixture
+        .command()
+        .args(["profiles", "show", "nonexistent"])
+        .assert()
+        .code(2);
+
+    let good = fixture.0.join("good.toml");
+    std::fs::write(&good, "schema = 1\nextends = \"strict\"\n").unwrap();
+    let ok = fixture
+        .command()
+        .args([
+            "profiles",
+            "validate",
+            good.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success();
+    let ok_json: serde_json::Value = serde_json::from_slice(&ok.get_output().stdout).unwrap();
+    assert_eq!(ok_json["valid"], true);
+    assert_eq!(ok_json["extends"], "strict");
+
+    let bad = fixture.0.join("bad.json");
+    std::fs::write(
+        &bad,
+        r#"{"schema":1,"extends":"strict","unknown_key":true}"#,
+    )
+    .unwrap();
+    let err = fixture
+        .command()
+        .args([
+            "profiles",
+            "validate",
+            bad.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .assert()
+        .code(2);
+    let err_json: serde_json::Value = serde_json::from_slice(&err.get_output().stdout).unwrap();
+    assert_eq!(err_json["valid"], false);
+}
+
+#[test]
 fn list_exposes_profile_tiers() {
     let mut command = Command::cargo_bin("privr").expect("binary");
     command

@@ -611,105 +611,26 @@ fn purge_path_under(
     }
 
     if meta.is_dir() {
-        let mut removed = 0;
-        let mut bytes = 0;
-        let mut retained = 0;
-        let mut denied = 0;
-
-        let entries = match fs::read_dir(path) {
-            Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return (0, 0, 0, 1),
-            Err(_) => return (0, 0, 1, 0),
+        // Pin the directory itself. O_NOFOLLOW refuses a symlink swapped in
+        // after the check above; everything below is resolved relative to
+        // pinned descriptors, never by full path.
+        let dir = match nix::dir::Dir::open(path, pinned_dir_flags(), nix::sys::stat::Mode::empty())
+        {
+            Ok(dir) => dir,
+            Err(error) => return open_error_counts(error),
         };
-
-        let rel_dir = path.strip_prefix(target_root).unwrap_or(Path::new(""));
-        for entry in entries {
-            if cancellation.requested() {
-                break;
-            }
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    denied += 1;
-                    continue;
-                }
-                Err(_) => {
-                    retained += 1;
-                    continue;
-                }
-            };
-            let entry_path = entry.path();
-            let entry_meta = match fs::symlink_metadata(&entry_path) {
-                Ok(m) => m,
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    denied += 1;
-                    continue;
-                }
-                Err(_) => {
-                    retained += 1;
-                    continue;
-                }
-            };
-
-            if entry_meta.file_type().is_symlink() {
-                continue;
-            }
-
-            if entry_meta.is_file() {
-                if let Some(f) = filter {
-                    let name = entry.file_name();
-                    let name_str = name.to_str().unwrap_or("");
-                    if !f(rel_dir, name_str) {
-                        continue;
-                    }
-                }
-                // A file with other hard links frees no space when this link goes.
-                let len = if entry_meta.nlink() == 1 {
-                    entry_meta.len()
-                } else {
-                    0
-                };
-                match fs::remove_file(&entry_path) {
-                    Ok(()) => {
-                        removed += 1;
-                        bytes += len;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                        denied += 1;
-                    }
-                    Err(_) => {
-                        retained += 1;
-                    }
-                }
-            } else if entry_meta.is_dir() {
-                let rel_entry = entry_path.strip_prefix(target_root).unwrap_or(&entry_path);
-                let allow_recurse = match recurse_filter {
-                    Some(rf) => rf(rel_entry),
-                    None => filter.is_none(),
-                };
-                if allow_recurse {
-                    let (sub_rem, sub_bytes, sub_ret, sub_den) = purge_path_under(
-                        target_root,
-                        &entry_path,
-                        filter,
-                        recurse_filter,
-                        false,
-                        max_depth - 1,
-                        cancellation,
-                    );
-                    removed += sub_rem;
-                    bytes += sub_bytes;
-                    retained += sub_ret;
-                    denied += sub_den;
-                    // Keep subdirectories under file-filtered rules, as the
-                    // preview never lists them for removal.
-                    if !cancellation.requested() && filter.is_none() && sub_ret == 0 && sub_den == 0
-                    {
-                        let _ = fs::remove_dir(&entry_path);
-                    }
-                }
-            }
-        }
+        let rel_dir = path
+            .strip_prefix(target_root)
+            .unwrap_or(Path::new(""))
+            .to_path_buf();
+        let (removed, bytes, retained, denied) = purge_pinned_dir(
+            dir,
+            &rel_dir,
+            filter,
+            recurse_filter,
+            max_depth,
+            cancellation,
+        );
 
         if !cancellation.requested()
             && !is_target_root
@@ -724,6 +645,144 @@ fn purge_path_under(
     }
 
     (0, 0, 0, 0)
+}
+
+/// Flags for opening a directory that must not be reached through a link.
+fn pinned_dir_flags() -> nix::fcntl::OFlag {
+    use nix::fcntl::OFlag;
+    OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC
+}
+
+/// Counters for a directory that could not be opened as pinned.
+fn open_error_counts(error: nix::errno::Errno) -> (usize, u64, usize, usize) {
+    use nix::errno::Errno;
+    match error {
+        Errno::ENOENT | Errno::ELOOP | Errno::ENOTDIR => (0, 0, 0, 0),
+        Errno::EACCES | Errno::EPERM => (0, 0, 0, 1),
+        _ => (0, 0, 1, 0),
+    }
+}
+
+/// Purge the contents of a pinned directory using `fstatat(AT_SYMLINK_NOFOLLOW)`
+/// and `unlinkat` relative to the open descriptor.
+fn purge_pinned_dir(
+    mut dir: nix::dir::Dir,
+    rel_dir: &Path,
+    filter: Option<fn(&Path, &str) -> bool>,
+    recurse_filter: Option<fn(&Path) -> bool>,
+    max_depth: usize,
+    cancellation: &crate::platform::cancellation::Cancellation,
+) -> (usize, u64, usize, usize) {
+    use nix::errno::Errno;
+    use nix::fcntl::AtFlags;
+    use nix::sys::stat::{Mode, SFlag, fstatat};
+    use nix::unistd::{UnlinkatFlags, unlinkat};
+    use std::ffi::{CString, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut removed = 0;
+    let mut bytes = 0;
+    let mut retained = 0;
+    let mut denied = 0;
+
+    let mut names: Vec<CString> = Vec::new();
+    for entry in dir.iter() {
+        match entry {
+            Ok(entry) => {
+                let name = entry.file_name();
+                let raw = name.to_bytes();
+                if raw == b"." || raw == b".." {
+                    continue;
+                }
+                names.push(name.to_owned());
+            }
+            Err(Errno::EACCES | Errno::EPERM) => denied += 1,
+            Err(_) => retained += 1,
+        }
+    }
+
+    for name in names {
+        if cancellation.requested() {
+            break;
+        }
+        let os_name = OsStr::from_bytes(name.to_bytes());
+        let stat = match fstatat(&dir, name.as_c_str(), AtFlags::AT_SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::ENOENT) => continue,
+            Err(Errno::EACCES | Errno::EPERM) => {
+                denied += 1;
+                continue;
+            }
+            Err(_) => {
+                retained += 1;
+                continue;
+            }
+        };
+        let kind = SFlag::from_bits_truncate(stat.st_mode & SFlag::S_IFMT.bits());
+
+        if kind == SFlag::S_IFREG {
+            if let Some(f) = filter
+                && !f(rel_dir, os_name.to_str().unwrap_or(""))
+            {
+                continue;
+            }
+            let len = if stat.st_nlink == 1 {
+                u64::try_from(stat.st_size).unwrap_or(0)
+            } else {
+                0
+            };
+            match unlinkat(&dir, name.as_c_str(), UnlinkatFlags::NoRemoveDir) {
+                Ok(()) => {
+                    removed += 1;
+                    bytes += len;
+                }
+                Err(Errno::ENOENT) => {}
+                Err(Errno::EACCES | Errno::EPERM) => denied += 1,
+                Err(_) => retained += 1,
+            }
+        } else if kind == SFlag::S_IFDIR {
+            let rel_entry = rel_dir.join(os_name);
+            let allow_recurse = match recurse_filter {
+                Some(rf) => rf(&rel_entry),
+                None => filter.is_none(),
+            };
+            if !allow_recurse {
+                continue;
+            }
+            if cancellation.requested() {
+                break;
+            }
+            if max_depth == 1 {
+                retained += 1;
+                continue;
+            }
+            let (sub_rem, sub_bytes, sub_ret, sub_den) = match nix::dir::Dir::openat(
+                &dir,
+                name.as_c_str(),
+                pinned_dir_flags(),
+                Mode::empty(),
+            ) {
+                Ok(child) => purge_pinned_dir(
+                    child,
+                    &rel_entry,
+                    filter,
+                    recurse_filter,
+                    max_depth - 1,
+                    cancellation,
+                ),
+                Err(error) => open_error_counts(error),
+            };
+            removed += sub_rem;
+            bytes += sub_bytes;
+            retained += sub_ret;
+            denied += sub_den;
+            if !cancellation.requested() && filter.is_none() && sub_ret == 0 && sub_den == 0 {
+                let _ = unlinkat(&dir, name.as_c_str(), UnlinkatFlags::RemoveDir);
+            }
+        }
+    }
+
+    (removed, bytes, retained, denied)
 }
 
 /// Inspects a residue target and returns its preview.

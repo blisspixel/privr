@@ -187,6 +187,11 @@ impl Resolution {
     /// Precedence is per control. There is no universal ordering across policy,
     /// management, and preference sources, so the control declares which
     /// authorities it consults and in what order.
+    ///
+    /// A source that was read and holds no value defers to the next source.
+    /// A source with no evidence entry at all was never read, so it could hold
+    /// the value in effect and the result is undetermined, never the value of
+    /// a lower source.
     pub fn from_observation(
         observation: &Observation,
         precedence: &[ManagementSource],
@@ -195,13 +200,17 @@ impl Resolution {
     ) -> Self {
         use crate::model::evidence::Evidence;
 
+        let mut absent_from = None;
         for wanted in precedence {
             let Some(evidence) = observation
                 .evidence
                 .iter()
                 .find(|item| item.source() == *wanted)
             else {
-                continue;
+                return Self {
+                    honored: observation.honored_by_platform,
+                    ..Self::uncertain(Uncertainty::Undetermined, *wanted)
+                };
             };
 
             let resolved = match evidence {
@@ -221,17 +230,10 @@ impl Resolution {
                     // a fallback to the documented default.
                     None => Self::uncertain(Uncertainty::Malformed, *source),
                 },
-                Evidence::Absent { source } => Self {
-                    state: Some(absent_means.clone()),
-                    source: *source,
-                    uncertainty: None,
-                    honored: observation.honored_by_platform,
-                    effect: Effect::Active,
-                    note: None,
-                    ineffective: None,
-                    probed: true,
-                    write_guard: None,
-                },
+                Evidence::Absent { source } => {
+                    absent_from = Some(*source);
+                    continue;
+                }
                 Evidence::Denied { source, .. } => Self::uncertain(Uncertainty::Denied, *source),
                 Evidence::Malformed { source, .. } => {
                     Self::uncertain(Uncertainty::Malformed, *source)
@@ -250,7 +252,22 @@ impl Resolution {
             };
         }
 
-        Self::uncertain(Uncertainty::Undetermined, ManagementSource::Unknown)
+        // Every consulted source was read and holds nothing, so the documented
+        // default is in effect.
+        match absent_from {
+            Some(source) => Self {
+                state: Some(absent_means.clone()),
+                source,
+                uncertainty: None,
+                honored: observation.honored_by_platform,
+                effect: Effect::Active,
+                note: None,
+                ineffective: None,
+                probed: true,
+                write_guard: None,
+            },
+            None => Self::uncertain(Uncertainty::Undetermined, ManagementSource::Unknown),
+        }
     }
 }
 
@@ -1002,6 +1019,85 @@ mod tests {
             &observation,
             &[ManagementSource::GroupPolicy],
             |_| None,
+            &SemanticState::new("disabled"),
+        );
+        assert_eq!(resolution.state, None);
+        assert_eq!(resolution.uncertainty, Some(Uncertainty::Undetermined));
+    }
+
+    #[test]
+    fn a_missing_higher_precedence_source_never_falls_through_to_a_lower_one() {
+        let observation = Observation::new(vec![Evidence::Present {
+            source: ManagementSource::User,
+            value: RawValue::u32(0),
+        }]);
+
+        let resolution = Resolution::from_observation(
+            &observation,
+            &[ManagementSource::GroupPolicy, ManagementSource::User],
+            |value| {
+                value
+                    .as_u32()
+                    .map(|raw| SemanticState::new(if raw == 0 { "disabled" } else { "enabled" }))
+            },
+            &SemanticState::new("enabled"),
+        );
+        assert_eq!(resolution.state, None);
+        assert_eq!(resolution.uncertainty, Some(Uncertainty::Undetermined));
+        assert_eq!(resolution.source, ManagementSource::GroupPolicy);
+    }
+
+    #[test]
+    fn an_absent_higher_precedence_source_defers_to_the_next_one() {
+        let decode = |value: &RawValue| {
+            value
+                .as_u32()
+                .map(|raw| SemanticState::new(if raw == 0 { "disabled" } else { "enabled" }))
+        };
+        let precedence = [ManagementSource::GroupPolicy, ManagementSource::User];
+        let observation = Observation::new(vec![
+            Evidence::Absent {
+                source: ManagementSource::GroupPolicy,
+            },
+            Evidence::Present {
+                source: ManagementSource::User,
+                value: RawValue::u32(1),
+            },
+        ]);
+        let resolution = Resolution::from_observation(
+            &observation,
+            &precedence,
+            decode,
+            &SemanticState::new("disabled"),
+        );
+        assert_eq!(resolution.state, Some(SemanticState::new("enabled")));
+        assert_eq!(resolution.source, ManagementSource::User);
+
+        let observation = Observation::new(vec![
+            Evidence::Absent {
+                source: ManagementSource::GroupPolicy,
+            },
+            Evidence::Absent {
+                source: ManagementSource::User,
+            },
+        ]);
+        let resolution = Resolution::from_observation(
+            &observation,
+            &precedence,
+            decode,
+            &SemanticState::new("enabled"),
+        );
+        assert_eq!(resolution.state, Some(SemanticState::new("enabled")));
+        assert!(resolution.uncertainty.is_none());
+
+        // An absent policy followed by an unread user source stays unknown.
+        let observation = Observation::new(vec![Evidence::Absent {
+            source: ManagementSource::GroupPolicy,
+        }]);
+        let resolution = Resolution::from_observation(
+            &observation,
+            &precedence,
+            decode,
             &SemanticState::new("disabled"),
         );
         assert_eq!(resolution.state, None);

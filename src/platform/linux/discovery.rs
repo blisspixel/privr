@@ -228,14 +228,23 @@ fn session_from(get: impl Fn(&str) -> Option<String>) -> SessionFacts {
     );
     // A desktop label alone can survive SSH, sudo, or a terminated session.
     // Do not infer desktop access from it or from display forwarding.
-    let live_session =
-        if present("SSH_CONNECTION") || present("SSH_TTY") || present("SUDO_USER") || !display {
-            Fact::Known(false)
-        } else if graphical && present("DBUS_SESSION_BUS_ADDRESS") {
-            Fact::Known(true)
-        } else {
-            Fact::Unknown
-        };
+    //
+    // Under SSH or sudo the environment does not describe the intended user's
+    // desktop, and sudo usually strips the desktop label as well, so whether
+    // a session exists cannot be told. A desktop label without a display is a
+    // stale or detached session, equally unconfirmable. Only an environment
+    // with no desktop label, no display, and no remote or elevated hop is
+    // read as having no live session. Calling an unconfirmed session absent
+    // would make desktop controls not applicable and hide their drift.
+    let live_session = if present("SSH_CONNECTION") || present("SSH_TTY") || present("SUDO_USER") {
+        Fact::Unknown
+    } else if display && graphical && present("DBUS_SESSION_BUS_ADDRESS") {
+        Fact::Known(true)
+    } else if !display && desktop.is_unknown() && !present("XDG_CURRENT_DESKTOP") {
+        Fact::Known(false)
+    } else {
+        Fact::Unknown
+    };
     SessionFacts {
         live_session,
         desktop,
@@ -323,19 +332,53 @@ mod tests {
                 _ => None,
             })
         };
-        assert_eq!(session("", "bus", "").live_session, Fact::Known(false));
+        assert_eq!(session("", "bus", "").live_session, Fact::Unknown);
         assert_eq!(session("display", "", "").live_session, Fact::Unknown);
         for extra in ["SSH_CONNECTION", "SSH_TTY", "SUDO_USER"] {
-            assert_eq!(
-                session("display", "bus", extra).live_session,
-                Fact::Known(false)
-            );
+            assert_eq!(session("display", "bus", extra).live_session, Fact::Unknown);
+            assert_eq!(session("", "", extra).live_session, Fact::Unknown);
         }
         assert_eq!(
             session("display", "bus", "").live_session,
             Fact::Known(true)
         );
         assert_eq!(session("display", "bus", "").can_act_as_user, Fact::Unknown);
+        // No desktop label, no display, and no remote or elevated hop.
+        assert_eq!(session_from(|_| None).live_session, Fact::Known(false));
+        // An unrecognized label is still a label, so absence is not confirmed.
+        let labelled =
+            session_from(|key| (key == "XDG_CURRENT_DESKTOP").then(|| "private-canary".to_owned()));
+        assert_eq!(labelled.live_session, Fact::Unknown);
+        // sudo strips the label, but the hop still leaves the session unknown.
+        let sudo = session_from(|key| (key == "SUDO_USER").then(|| "synthetic".to_owned()));
+        assert_eq!(sudo.live_session, Fact::Unknown);
+    }
+
+    #[test]
+    fn sudo_on_a_gnome_desktop_reports_gnome_controls_unknown_not_skipped() {
+        use crate::model::outcome::Outcome;
+        use crate::report::Report;
+
+        let mut host = crate::test_context::host("debian", "gnome");
+        host.session = session_from(|key| match key {
+            "XDG_CURRENT_DESKTOP" => Some("GNOME".to_owned()),
+            "XDG_SESSION_TYPE" => Some("wayland".to_owned()),
+            "WAYLAND_DISPLAY" => Some("wayland-0".to_owned()),
+            "DBUS_SESSION_BUS_ADDRESS" => Some("synthetic".to_owned()),
+            "SUDO_USER" => Some("synthetic".to_owned()),
+            _ => None,
+        });
+        let reader = crate::test_context::reader([]);
+        let context = crate::test_context::context(&host, &reader);
+        let report =
+            Report::build_with_context(&context, Some("strict"), None, &[], &["gnome".to_owned()]);
+        assert!(!report.results.is_empty());
+        for result in &report.results {
+            assert!(result.id.starts_with("gnome."), "{}", result.id);
+            assert_eq!(result.outcome, Outcome::Unknown, "{}", result.id);
+        }
+        assert!(!report.complete);
+        assert_eq!(report.exit_code(), 3);
     }
 
     #[test]

@@ -1336,17 +1336,25 @@ fn busctl(binary: &str, args: &[&str]) -> Result<BusReply, Uncertainty> {
         let text = String::from_utf8(output.stdout).map_err(|_| Uncertainty::Malformed)?;
         return Ok(BusReply::Text(text));
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    classify_busctl_failure(&String::from_utf8_lossy(&output.stderr))
+}
+
+/// Classify a failed busctl call from its error text.
+///
+/// A bus that cannot be reached says nothing about whether the service runs.
+/// "Failed to connect to bus: No such file or directory" names a missing bus
+/// socket, so the connection failure is tested before any absence phrase.
+fn classify_busctl_failure(stderr: &str) -> Result<BusReply, Uncertainty> {
     let lower = stderr.to_ascii_lowercase();
+    if lower.contains("failed to connect") {
+        return Err(Uncertainty::Undetermined);
+    }
     if lower.contains("not provided by any")
         || lower.contains("name has no owner")
         || lower.contains("service unknown")
         || lower.contains("no such file")
     {
         return Ok(BusReply::NotPresent);
-    }
-    if lower.contains("failed to connect") {
-        return Err(Uncertainty::Undetermined);
     }
     Err(Uncertainty::Undetermined)
 }
@@ -1481,6 +1489,38 @@ mod tests {
         assert_eq!(report.results.len(), 1, "{id}");
         let result = &report.results[0];
         (result.outcome, result.note.clone())
+    }
+
+    #[test]
+    fn an_unreachable_bus_is_undetermined_never_a_missing_service() {
+        for stderr in [
+            "Failed to connect to bus: No such file or directory\n",
+            "Failed to connect to system scope bus via local transport: No such file or directory\n",
+            "Failed to connect to bus: Permission denied\n",
+        ] {
+            assert!(
+                matches!(
+                    classify_busctl_failure(stderr),
+                    Err(Uncertainty::Undetermined)
+                ),
+                "{stderr}"
+            );
+        }
+        assert!(matches!(
+            classify_busctl_failure(
+                "Failed to get property: The name org.freedesktop.resolve1 was not provided by any .service files\n"
+            ),
+            Ok(BusReply::NotPresent)
+        ));
+        assert!(matches!(
+            classify_busctl_failure("unexpected failure\n"),
+            Err(Uncertainty::Undetermined)
+        ));
+        // A busctl binary that cannot be started is never a missing service.
+        assert!(matches!(
+            busctl("/nonexistent/privr-synthetic-busctl", &["status"]),
+            Err(Uncertainty::Undetermined)
+        ));
     }
 
     #[test]

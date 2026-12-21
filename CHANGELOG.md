@@ -6,6 +6,22 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-21
+
+### Security
+
+- **Elevation:** Require private (`0o700`) Unix parent directories under `temp_dir()` for `--elevated-output` and write output files as `0o644` so the unprivileged parent can read them; resolve Unix `sudo` only from fixed system paths (`/usr/bin/sudo`, `/bin/sudo`); reject symlinked ancestor directories and open `read_elevated_output` with `O_NOFOLLOW` / `FILE_FLAG_OPEN_REPARSE_POINT`; fail closed when PowerShell `Start-Process -PassThru` returns `$null`.
+- **Self-update and source update:** Resolve Windows `SystemRoot` from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRoot` instead of the mutable `SystemRoot` environment variable; stage binary replacements at unique sibling paths with `create_new` + `O_NOFOLLOW` and preserve restrictive Unix permissions; pass `--no-show-signature` to `git log`; merge the exact reviewed commit SHA and re-verify `HEAD` and clean tracked status before `cargo install`.
+- **Redaction and consent:** Enforce path-component boundaries in `privr doctor` storage path redaction and redact custom roots outside `$HOME`; enforce split consent so `apply --yes`, `--force`, and `--accept-risk all` never authorize Tier 2/3 controls without their exact control IDs; check mixed user/machine explicit `--control` elevation requirements before mutating any control.
+
+### Reliability and polish
+
+- Bound `privr check --compare` reads to 1 MiB and validate the report schema version before probing the host.
+- Prevent `--format json` from prompting interactively in `apply`, `rollback`, and `history --purge` (exiting `2` with empty stdout).
+- Exit `4` (not `5`) and report already-restored changes when `rollback` fails partway.
+- Fix `privr doctor` reparse-point diagnostics on unavailable storage and dangling symlinks.
+- Render `Other Changes` in `privr check --compare` text output, label all-unknown posture dimensions as `unverified` instead of `not in profile`, clean up the bare `privr` plan-to-apply prompt, and make `inspect` top-level help platform-neutral.
+
 ## 0.9.0 - 2026-12-21
 
 ### Linux

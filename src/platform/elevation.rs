@@ -105,6 +105,7 @@ fn is_lower_word(word: &str) -> bool {
 /// Whether a parent directory name matches the elevated output directory
 /// pattern `privr-elevated-<32 lowercase hex>`.
 #[cfg(any(unix, test))]
+#[cfg(unix)]
 fn is_expected_parent_dir_name(name: &str) -> bool {
     let Some(hex) = name.strip_prefix(ELEVATED_OUTPUT_DIR_PREFIX) else {
         return false;

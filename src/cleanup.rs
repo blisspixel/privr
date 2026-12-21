@@ -29,9 +29,22 @@ pub(crate) fn execute_recorded(
     targets: &[ResidueSpec],
     trim: bool,
     journal_dir: &Path,
-    mut saved: impl FnMut(&TransactionJournal),
+    saved: impl FnMut(&TransactionJournal),
 ) -> Result<PurgeReport, String> {
     let (_signals, cancellation) = SignalGuard::begin()?;
+    execute_recorded_until(&cancellation, mode, targets, trim, journal_dir, saved)
+}
+
+/// Run a recorded cleanup under a caller's interruption state, for callers
+/// that must observe Ctrl-C before cleanup starts.
+pub(crate) fn execute_recorded_until(
+    cancellation: &Cancellation,
+    mode: PurgeMode,
+    targets: &[ResidueSpec],
+    trim: bool,
+    journal_dir: &Path,
+    mut saved: impl FnMut(&TransactionJournal),
+) -> Result<PurgeReport, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -63,7 +76,7 @@ pub(crate) fn execute_recorded(
         journal,
         mode,
         targets,
-        &cancellation,
+        cancellation,
         |journal| {
             if first {
                 first = false;
@@ -151,6 +164,14 @@ fn run_with(
         {
             break;
         }
+    }
+    if items.is_empty() && journal_error.is_some() {
+        // The record of the first target could not be saved, so no target ran.
+        // Report a refusal rather than a partial cleanup.
+        return Err(
+            "Cannot record cleanup progress; nothing was cleaned. The unfinished record may remain in history."
+                .to_owned(),
+        );
     }
     let mut trim_result = None;
     if cancellation.requested() && progress(&mut journal).status == CleanupStatus::Running {
@@ -410,6 +431,9 @@ mod tests {
             if fail_at == 1 {
                 assert!(result.is_err());
                 assert!(persisted.is_none());
+            } else if fail_at == 2 {
+                // No target ran, so this is a refusal and never exit 4.
+                assert!(result.unwrap_err().contains("nothing was cleaned"));
             } else {
                 let report = result.unwrap();
                 assert_eq!(report.status, Some(CleanupStatus::Failed));

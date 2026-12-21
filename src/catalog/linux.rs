@@ -164,10 +164,26 @@ fn autoreporting_enabled(content: &str) -> Option<bool> {
     None
 }
 
-/// Probe GNOME desktop settings.
+/// Probe GNOME desktop settings via GSettings (including dconf lock state).
 ///
-/// In headless or non-GNOME environments without a live session bus,
-/// reports undetermined rather than guessing the state.
+/// Never runs as root or without a confirmed live desktop session.
+fn probe_gnome_key(
+    ctx: &Context,
+    key: crate::platform::linux::exposure::GSettingsKey,
+) -> Resolution {
+    if ctx
+        .host
+        .session
+        .desktop
+        .known()
+        .is_some_and(|desktop| !desktop.contains("gnome"))
+    {
+        return Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::User);
+    }
+    crate::platform::linux::exposure::gsettings(ctx.linux, ctx.host, key)
+}
+
+/// Probe GNOME desktop settings without a single verified boolean GSettings key.
 fn probe_gnome_desktop_setting(ctx: &Context) -> Resolution {
     if ctx
         .host
@@ -181,13 +197,14 @@ fn probe_gnome_desktop_setting(ctx: &Context) -> Resolution {
     Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::User)
 }
 
-/// Plasma's feedback level and the administrator force-off are different files.
+/// Probe KDE Plasma global user feedback (`PlasmaUserFeedback` and Kiosk policy).
 ///
-/// The file this target names is neither `PlasmaUserFeedback` nor
-/// `/etc/xdg/KDE/UserFeedback.conf`. A missing file, and `FeedbackLevel=0` in
-/// the wrong file, used to pass. Telemetry is off by default, and a user can
-/// still enable it inside applications, so this reading stays unknown.
+/// When only the legacy `kuserfeedbackrc` target is recorded, stays unknown
+/// because that file is neither `PlasmaUserFeedback` nor the Kiosk force-off.
 fn probe_kde_feedback(ctx: &Context) -> Resolution {
+    if let Some(files) = ctx.linux.kde_feedback() {
+        return crate::platform::linux::exposure::kde_feedback(&files);
+    }
     // Keep the typed read so a denied or malformed access stays that reason.
     // The bytes are not a consent state, including an explicit level of 0.
     match ctx.linux.text(Target::KdeFeedback) {
@@ -334,10 +351,27 @@ fn fstrim_runnable(ctx: &Context) -> Resolution {
             Resolution::determined(disabled(), ManagementSource::Default),
             "The timer is enabled, but no fstrim.service unit file was found, so the timer has nothing to start.",
         ),
-        Ok(FstrimFragment::Loadable) => {
-            Resolution::determined(enabled(), ManagementSource::LocalPolicy)
+        Ok(FstrimFragment::Loadable) => match timer_dropins(ctx) {
+            Ok(false) => Resolution::determined(enabled(), ManagementSource::LocalPolicy),
+            Ok(true) => noted(
+                Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::LocalPolicy),
+                "The timer is enabled, but a drop-in directory for it exists. A drop-in can clear or replace the schedule, and drop-in contents are not read, so periodic TRIM is not established.",
+            ),
+            Err(reason) => Resolution::uncertain(reason, ManagementSource::LocalPolicy),
+        },
+    }
+}
+
+/// Whether any timer drop-in directory exists. A drop-in can set
+/// `OnCalendar=` to empty and leave an enabled timer with no schedule, so its
+/// presence alone stops an enabled conclusion. An unread path does too.
+fn timer_dropins(ctx: &Context) -> Result<bool, Uncertainty> {
+    for target in Target::TIMER_DROPINS {
+        if ctx.linux.exists(target)? {
+            return Ok(true);
         }
     }
+    Ok(false)
 }
 
 fn noted(mut resolution: Resolution, note: &str) -> Resolution {
@@ -514,7 +548,12 @@ pub fn controls() -> Vec<Control> {
                 claim: "Documents technical problems reporting schema.",
                 reviewed: "2026-09-21",
             }],
-            probe: probe_gnome_desktop_setting,
+            probe: |ctx| {
+                probe_gnome_key(
+                    ctx,
+                    crate::platform::linux::exposure::GSettingsKey::ReportTechnicalProblems,
+                )
+            },
             apply: None,
             rollback: None,
         },
@@ -551,7 +590,12 @@ pub fn controls() -> Vec<Control> {
                 claim: "Documents application usage tracking schema.",
                 reviewed: "2026-09-21",
             }],
-            probe: probe_gnome_desktop_setting,
+            probe: |ctx| {
+                probe_gnome_key(
+                    ctx,
+                    crate::platform::linux::exposure::GSettingsKey::RememberAppUsage,
+                )
+            },
             apply: None,
             rollback: None,
         },
@@ -598,7 +642,15 @@ pub fn controls() -> Vec<Control> {
                 },
             ],
             probe: |ctx| {
-                probe_gnome_desktop_setting(ctx).with_note("Open Settings > Privacy & Security > File History & Trash. Turn File History off to stop future tracking. Check existing records separately.")
+                let res = probe_gnome_key(
+                    ctx,
+                    crate::platform::linux::exposure::GSettingsKey::RememberRecentFiles,
+                );
+                if res.state.is_none() {
+                    res.with_note("Open Settings > Privacy & Security > File History & Trash. Turn File History off to stop future tracking. Check existing records separately.")
+                } else {
+                    res
+                }
             },
             apply: None,
             rollback: None,

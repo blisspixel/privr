@@ -17,6 +17,7 @@ mod explain;
 pub mod journal;
 mod manifest;
 pub mod mcp;
+mod menu;
 pub mod model;
 pub mod platform;
 pub mod policy;

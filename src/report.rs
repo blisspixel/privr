@@ -1025,7 +1025,15 @@ impl Report {
             ));
         } else if self.summary.drift > 0 {
             out.push('\n');
-            let next = "Next: 'privr apply' shows the fixes and applies the ones you approve, with one admin prompt for those that need it (undo with 'privr undo'). 'privr clean --quick' previews caches and user temp files. For manual settings, run 'privr explain privacy'.";
+            let has_auto = self.results.iter().any(|r| {
+                r.outcome == Outcome::Drift
+                    && r.remediation == crate::model::outcome::Remediation::Automatic
+            });
+            let next = if has_auto {
+                "Next: 'privr apply' shows the fixes and applies the ones you approve, with one admin prompt for those that need it (undo with 'privr undo'). 'privr clean --quick' previews caches and user temp files. For manual settings, run 'privr explain privacy'."
+            } else {
+                "Next: these findings are read-only on this platform; run 'privr explain <id>' for details or 'privr explain privacy' for manual steps. 'privr clean --quick' previews caches."
+            };
             out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(next, 0)));
             out.push('\n');
         } else if self.complete {
@@ -2508,6 +2516,16 @@ mod tests {
                     Target::FstrimServiceRun,
                     Target::FstrimServiceLocal,
                     Target::FstrimServiceUsr,
+                    Target::FstrimDropinEtc,
+                    Target::FstrimDropinRun,
+                    Target::FstrimDropinLocal,
+                    Target::FstrimDropinUsr,
+                    Target::FstrimDropinLib,
+                    Target::TimerDropinEtc,
+                    Target::TimerDropinRun,
+                    Target::TimerDropinLocal,
+                    Target::TimerDropinUsr,
+                    Target::TimerDropinLib,
                 ],
             ),
             (
@@ -2807,6 +2825,16 @@ mod tests {
                     Target::FstrimServiceRun,
                     Target::FstrimServiceLocal,
                     Target::FstrimServiceUsr,
+                    Target::FstrimDropinEtc,
+                    Target::FstrimDropinRun,
+                    Target::FstrimDropinLocal,
+                    Target::FstrimDropinUsr,
+                    Target::FstrimDropinLib,
+                    Target::TimerDropinEtc,
+                    Target::TimerDropinRun,
+                    Target::TimerDropinLocal,
+                    Target::TimerDropinUsr,
+                    Target::TimerDropinLib,
                 ],
             ),
         ] {
@@ -3333,6 +3361,34 @@ mod tests {
         assert_eq!(report.results[0].outcome, Outcome::Pass);
         let json = serde_json::to_string(&report).expect("json");
         assert!(!json.contains("secret-user"));
+
+        // Any timer drop-in directory could clear OnCalendar, so the same
+        // otherwise passing recording is never a pass with one present.
+        for dropin in Target::TIMER_DROPINS {
+            let (_, report) = check(with_entries(
+                fstrim_enabled(),
+                [(dropin, crate::test_context::present_flag())],
+            ));
+            let result = &report.results[0];
+            assert_eq!(result.outcome, Outcome::Unknown, "{dropin:?}");
+            assert_eq!(report.summary.pass, 0);
+            let note = result.note.as_deref().expect("note");
+            assert!(note.contains("drop-in"));
+            assert!(!note.contains('/'));
+        }
+        // An unreadable drop-in directory stops the conclusion as well.
+        let (_, report) = check(with_entries(
+            fstrim_enabled(),
+            [(
+                Target::FstrimDropinEtc,
+                Evidence::Denied {
+                    source: ManagementSource::LocalPolicy,
+                    reason: DenialReason::Permission,
+                },
+            )],
+        ));
+        assert_eq!(report.results[0].outcome, Outcome::Unknown);
+        assert_eq!(report.summary.pass, 0);
     }
 
     fn host_with(managed: Fact<crate::model::host::Management>) -> HostFacts {

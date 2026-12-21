@@ -311,6 +311,12 @@ pub struct HostFacts {
     pub edition: Fact<String>,
     /// Distribution or product identifier where it differs from the platform.
     pub distribution: Fact<String>,
+    /// Distributions this one derives from, most closely related first, as
+    /// declared by os-release `ID_LIKE`. Empty when none was declared or the
+    /// declaration could not be read. A distribution predicate matches the
+    /// identifier or any of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub distribution_like: Vec<String>,
     /// Whether an external management authority is present at all, and which
     /// kinds of authority were found. Never carries an identifier.
     pub managed: Fact<Management>,
@@ -342,6 +348,7 @@ impl HostFacts {
             architecture: Fact::Unknown,
             edition: Fact::Unknown,
             distribution: Fact::Unknown,
+            distribution_like: Vec::new(),
             managed: Fact::Unknown,
             write_model: Fact::Unknown,
             container: Fact::Unknown,

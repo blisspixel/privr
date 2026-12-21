@@ -259,7 +259,10 @@ Local privacy residue presents four distinct threat vectors:
   link to `/dev/null`, is masked and cannot start. An enabled timer passes only
   when systemd is the running init system (`/run/systemd/system` exists) and
   `fstrim.service` has a loadable, unmasked unit file. In a container, a
-  chroot, or WSL without systemd the check is unknown.
+  chroot, or WSL without systemd the check is unknown. It is also unknown when
+  an `fstrim.timer.d` or `timer.d` drop-in directory exists in any unit
+  directory, because a drop-in can clear the schedule and its contents are not
+  read.
 - **Documented vendor mechanism:** `systemctl enable --now fstrim.timer` and `fstrim -av`.
 - **Primary source:** [fstrim manual](https://manpages.debian.org/testing/util-linux/fstrim.8.en.html),
   [systemd.unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html),

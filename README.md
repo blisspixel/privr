@@ -49,6 +49,7 @@ To build from source, verify a download, or uninstall, see
 ```text
 privr                         See a short privacy summary and choose an action
 privr tidy                    Review quick cleanup and reversible fixes together
+privr tidy --yes              Approve that same review without a prompt
 privr check clipboard         Check history and sharing on Windows
 privr check --details         See evidence for findings and review items
 privr clean --quick           Review caches and eligible user temp files, then confirm
@@ -64,10 +65,12 @@ For a faster review on a machine with a large Temp folder, run
 `privr tidy --exclude temp`. To review one target, try
 `privr tidy --only dev.residue.cargo-cache`. Repeat `--only` to add another.
 After changing the Edge diagnostics policy, restart Edge.
-In a terminal, `privr tidy` asks once. Successful runs leave no history.
-Only settings can be undone, for five minutes in that window or until exit.
-Interrupted or failed changes can leave recovery records. Regular `apply`
-and `clean` still keep their local journals.
+In a terminal, `privr tidy` asks once; `--yes` approves the same review
+without asking. If a run stops before changing anything, it says so.
+Successful interactive runs leave no history. Only settings can be undone,
+for five minutes in that window or until exit, or with `privr undo` after an
+unattended `--yes` run. Interrupted or failed changes can leave recovery
+records. Regular `apply` and `clean` still keep their local journals.
 
 For read-only storage estimates, use `privr inspect firefox`, `privr inspect
 workspace` from a Cargo project, or `privr inspect homebrew` on a Mac.
@@ -75,7 +78,8 @@ These commands never invoke a browser or package manager.
 
 ### Choose what to clean
 
-For everyday cleanup, press `c` or run `privr clean --quick`. Review the
+For everyday cleanup, choose it from the numbered `privr` menu or run
+`privr clean --quick`. Review the
 estimate, press `d` for details or `y` to confirm permanent deletion.
 This path needs no administrator prompt. To skip a long Temp scan, use
 `privr clean -c caches`. Close affected apps first. If a file is in use,
@@ -112,8 +116,9 @@ Windows is the most complete. privr checks clipboard history and sync without
 reading copied items. When sync is off, both `check` and `explain` show
 that automatic upload is inactive. The Windows desktop preview is a source
 build. It checks on open, adapts to narrow windows and offers manual CLI updates.
-Cleanup reports locked files and denied access separately. Explorer visibility
-is a guided review. Linux and macOS checks and cleanup are
+Cleanup reports locked files and denied access separately. `privr tidy`
+deletes without a second scan after approval and says plainly when a run
+stopped before changing anything. Explorer visibility is a guided review. Linux and macOS checks and cleanup are
 experimental. See [current coverage and limits](ROADMAP.md#current-state)
 and [release history](CHANGELOG.md).
 

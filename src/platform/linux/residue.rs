@@ -71,7 +71,10 @@ fn thumbnail_cache_paths() -> Vec<PathBuf> {
 fn mesa_shader_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(cache) = xdg_cache_home() {
+        // Legacy Mesa directory, Mesa 24+ single-file fossilize DB, and RADV.
         v.push(cache.join("mesa_shader_cache"));
+        v.push(cache.join("mesa_shader_cache_db"));
+        v.push(cache.join("radv_builtin_shaders"));
     }
     v
 }
@@ -691,6 +694,8 @@ fn purge_path_under(
     max_depth: usize,
     cancellation: &crate::platform::cancellation::Cancellation,
 ) -> (usize, u64, usize, usize) {
+    use std::os::unix::fs::MetadataExt;
+
     if cancellation.requested() {
         return (0, 0, 0, 0);
     }
@@ -718,7 +723,8 @@ fn purge_path_under(
                 return (0, 0, 0, 0);
             }
         }
-        let len = meta.len();
+        // A file with other hard links frees no space when this link goes.
+        let len = if meta.nlink() == 1 { meta.len() } else { 0 };
         match fs::remove_file(path) {
             Ok(()) => return (1, len, 0, 0),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return (0, 0, 0, 1),
@@ -727,97 +733,26 @@ fn purge_path_under(
     }
 
     if meta.is_dir() {
-        let mut removed = 0;
-        let mut bytes = 0;
-        let mut retained = 0;
-        let mut denied = 0;
-
-        let entries = match fs::read_dir(path) {
-            Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return (0, 0, 0, 1),
-            Err(_) => return (0, 0, 1, 0),
+        // Pin the directory itself. O_NOFOLLOW refuses a symlink swapped in
+        // after the check above; everything below is resolved relative to
+        // pinned descriptors, never by full path.
+        let dir = match nix::dir::Dir::open(path, pinned_dir_flags(), nix::sys::stat::Mode::empty())
+        {
+            Ok(dir) => dir,
+            Err(error) => return open_error_counts(error),
         };
-
-        let rel_dir = path.strip_prefix(target_root).unwrap_or(Path::new(""));
-        for entry in entries {
-            if cancellation.requested() {
-                break;
-            }
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    denied += 1;
-                    continue;
-                }
-                Err(_) => {
-                    retained += 1;
-                    continue;
-                }
-            };
-            let entry_path = entry.path();
-            let entry_meta = match fs::symlink_metadata(&entry_path) {
-                Ok(m) => m,
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    denied += 1;
-                    continue;
-                }
-                Err(_) => {
-                    retained += 1;
-                    continue;
-                }
-            };
-
-            if entry_meta.file_type().is_symlink() {
-                continue;
-            }
-
-            if entry_meta.is_file() {
-                if let Some(f) = filter {
-                    let name = entry.file_name();
-                    let name_str = name.to_str().unwrap_or("");
-                    if !f(rel_dir, name_str) {
-                        continue;
-                    }
-                }
-                let len = entry_meta.len();
-                match fs::remove_file(&entry_path) {
-                    Ok(()) => {
-                        removed += 1;
-                        bytes += len;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                        denied += 1;
-                    }
-                    Err(_) => {
-                        retained += 1;
-                    }
-                }
-            } else if entry_meta.is_dir() {
-                let rel_entry = entry_path.strip_prefix(target_root).unwrap_or(&entry_path);
-                let allow_recurse = match recurse_filter {
-                    Some(rf) => rf(rel_entry),
-                    None => filter.is_none(),
-                };
-                if allow_recurse {
-                    let (sub_rem, sub_bytes, sub_ret, sub_den) = purge_path_under(
-                        target_root,
-                        &entry_path,
-                        filter,
-                        recurse_filter,
-                        false,
-                        max_depth - 1,
-                        cancellation,
-                    );
-                    removed += sub_rem;
-                    bytes += sub_bytes;
-                    retained += sub_ret;
-                    denied += sub_den;
-                    if !cancellation.requested() {
-                        let _ = fs::remove_dir(&entry_path);
-                    }
-                }
-            }
-        }
+        let rel_dir = path
+            .strip_prefix(target_root)
+            .unwrap_or(Path::new(""))
+            .to_path_buf();
+        let (removed, bytes, retained, denied) = purge_pinned_dir(
+            dir,
+            &rel_dir,
+            filter,
+            recurse_filter,
+            max_depth,
+            cancellation,
+        );
 
         if !cancellation.requested()
             && !is_target_root
@@ -832,6 +767,155 @@ fn purge_path_under(
     }
 
     (0, 0, 0, 0)
+}
+
+/// Flags for opening a directory that must not be reached through a link.
+fn pinned_dir_flags() -> nix::fcntl::OFlag {
+    use nix::fcntl::OFlag;
+    OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC
+}
+
+/// Counters for a directory that could not be opened as pinned.
+///
+/// A symlink (`ELOOP`) or a non-directory (`ENOTDIR`) in place of the
+/// directory is skipped like any other link, and a vanished entry is ignored.
+fn open_error_counts(error: nix::errno::Errno) -> (usize, u64, usize, usize) {
+    use nix::errno::Errno;
+    match error {
+        Errno::ENOENT | Errno::ELOOP | Errno::ENOTDIR => (0, 0, 0, 0),
+        Errno::EACCES | Errno::EPERM => (0, 0, 0, 1),
+        _ => (0, 0, 1, 0),
+    }
+}
+
+/// Purge the contents of a pinned directory.
+///
+/// `rel_dir` is the directory relative to the target root, as the filters
+/// expect. Entries are classified with `fstatat(AT_SYMLINK_NOFOLLOW)` and
+/// removed with `unlinkat` relative to `dir`, so a component swapped for a
+/// symlink cannot redirect deletion outside the tree. Emptied subdirectories
+/// are removed only when the rule has no file filter, matching the preview.
+fn purge_pinned_dir(
+    mut dir: nix::dir::Dir,
+    rel_dir: &Path,
+    filter: Option<fn(&Path, &str) -> bool>,
+    recurse_filter: Option<fn(&Path) -> bool>,
+    max_depth: usize,
+    cancellation: &crate::platform::cancellation::Cancellation,
+) -> (usize, u64, usize, usize) {
+    use nix::errno::Errno;
+    use nix::fcntl::AtFlags;
+    use nix::sys::stat::{Mode, SFlag, fstatat};
+    use nix::unistd::{UnlinkatFlags, unlinkat};
+    use std::ffi::{CString, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut removed = 0;
+    let mut bytes = 0;
+    let mut retained = 0;
+    let mut denied = 0;
+
+    // Collect names first so the directory stream borrow ends before the
+    // descriptor is used for the *at calls below.
+    let mut names: Vec<CString> = Vec::new();
+    for entry in dir.iter() {
+        match entry {
+            Ok(entry) => {
+                let name = entry.file_name();
+                let raw = name.to_bytes();
+                if raw == b"." || raw == b".." {
+                    continue;
+                }
+                names.push(name.to_owned());
+            }
+            Err(Errno::EACCES | Errno::EPERM) => denied += 1,
+            Err(_) => retained += 1,
+        }
+    }
+
+    for name in names {
+        if cancellation.requested() {
+            break;
+        }
+        let os_name = OsStr::from_bytes(name.to_bytes());
+        let stat = match fstatat(&dir, name.as_c_str(), AtFlags::AT_SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::ENOENT) => continue,
+            Err(Errno::EACCES | Errno::EPERM) => {
+                denied += 1;
+                continue;
+            }
+            Err(_) => {
+                retained += 1;
+                continue;
+            }
+        };
+        let kind = SFlag::from_bits_truncate(stat.st_mode & SFlag::S_IFMT.bits());
+
+        if kind == SFlag::S_IFREG {
+            if let Some(f) = filter
+                && !f(rel_dir, os_name.to_str().unwrap_or(""))
+            {
+                continue;
+            }
+            // A file with other hard links frees no space when this link goes.
+            let len = if stat.st_nlink == 1 {
+                u64::try_from(stat.st_size).unwrap_or(0)
+            } else {
+                0
+            };
+            match unlinkat(&dir, name.as_c_str(), UnlinkatFlags::NoRemoveDir) {
+                Ok(()) => {
+                    removed += 1;
+                    bytes += len;
+                }
+                Err(Errno::ENOENT) => {}
+                Err(Errno::EACCES | Errno::EPERM) => denied += 1,
+                Err(_) => retained += 1,
+            }
+        } else if kind == SFlag::S_IFDIR {
+            let rel_entry = rel_dir.join(os_name);
+            let allow_recurse = match recurse_filter {
+                Some(rf) => rf(&rel_entry),
+                None => filter.is_none(),
+            };
+            if !allow_recurse {
+                continue;
+            }
+            if cancellation.requested() {
+                break;
+            }
+            if max_depth == 1 {
+                retained += 1;
+                continue;
+            }
+            let (sub_rem, sub_bytes, sub_ret, sub_den) = match nix::dir::Dir::openat(
+                &dir,
+                name.as_c_str(),
+                pinned_dir_flags(),
+                Mode::empty(),
+            ) {
+                Ok(child) => purge_pinned_dir(
+                    child,
+                    &rel_entry,
+                    filter,
+                    recurse_filter,
+                    max_depth - 1,
+                    cancellation,
+                ),
+                Err(error) => open_error_counts(error),
+            };
+            removed += sub_rem;
+            bytes += sub_bytes;
+            retained += sub_ret;
+            denied += sub_den;
+            if !cancellation.requested() && filter.is_none() && sub_ret == 0 && sub_den == 0 {
+                let _ = unlinkat(&dir, name.as_c_str(), UnlinkatFlags::RemoveDir);
+            }
+        }
+    }
+
+    (removed, bytes, retained, denied)
 }
 
 /// Inspects a residue target and returns its preview.
@@ -1247,6 +1331,236 @@ mod tests {
         assert!(outside.join("pip").join("keep.bin").exists());
         assert!(outside.join("_cacache").join("keep.bin").exists());
         assert!(outside.join("secret.txt").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn unique_temp_base(label: &str) -> PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp = fs::canonicalize(std::env::temp_dir()).expect("canonical temp");
+        let base = temp.join(format!(
+            "privr-linux-{label}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        base
+    }
+
+    #[test]
+    fn purge_never_follows_a_symlinked_subdirectory() {
+        use std::os::unix::fs::symlink;
+        let base = unique_temp_base("purge-link-dir");
+        let root = base.join("root");
+        let outside = base.join("outside");
+        fs::create_dir_all(outside.join("deep")).expect("create outside");
+        fs::write(outside.join("keep.bin"), b"keep").expect("write keep");
+        fs::write(outside.join("deep").join("keep.bin"), b"keep").expect("write keep");
+        fs::create_dir_all(root.join("sub")).expect("create root");
+        fs::write(root.join("sub").join("cache.bin"), b"cache").expect("write cache");
+        symlink(&outside, root.join("linked")).expect("link dir");
+        symlink(&outside, root.join("sub").join("linked")).expect("link nested dir");
+
+        let result = purge_path(
+            &root,
+            None,
+            None,
+            true,
+            MAX_DEPTH,
+            &crate::platform::cancellation::Cancellation::default(),
+        );
+        assert_eq!(result, (1, 5, 0, 0));
+        assert!(outside.join("keep.bin").exists());
+        assert!(outside.join("deep").join("keep.bin").exists());
+        // The links themselves are left alone, which keeps their parent.
+        assert!(
+            fs::symlink_metadata(root.join("linked"))
+                .expect("link kept")
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!root.join("sub").join("cache.bin").exists());
+        assert!(root.is_dir(), "target root is preserved");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_directory_replaced_by_a_symlink_cannot_redirect_deletion() {
+        use std::os::unix::fs::symlink;
+        let base = unique_temp_base("purge-swap");
+        let root = base.join("root");
+        let outside = base.join("outside");
+        fs::create_dir_all(outside.join("nested")).expect("create outside");
+        fs::write(outside.join("victim.bin"), b"victim").expect("write victim");
+        fs::write(outside.join("nested").join("victim.bin"), b"victim").expect("write victim");
+        fs::create_dir_all(&root).expect("create root");
+
+        // Where a cache directory is expected, a symlink now points outside.
+        symlink(&outside, root.join("Cache")).expect("swap dir for link");
+        let flags = pinned_dir_flags();
+        let pinned =
+            nix::dir::Dir::open(&root, flags, nix::sys::stat::Mode::empty()).expect("open root");
+        // Opening the swapped component through the pinned parent refuses the link.
+        let child = nix::dir::Dir::openat(&pinned, "Cache", flags, nix::sys::stat::Mode::empty());
+        // Linux reports ENOTDIR for O_DIRECTORY | O_NOFOLLOW on a link;
+        // other kernels report ELOOP. Both are skipped, never followed.
+        let error = child.expect_err("the link is refused");
+        assert!(matches!(
+            error,
+            nix::errno::Errno::ELOOP | nix::errno::Errno::ENOTDIR
+        ));
+        assert_eq!(
+            open_error_counts(error),
+            (0, 0, 0, 0),
+            "a swapped link is skipped, never counted as removed"
+        );
+        let result = purge_pinned_dir(
+            pinned,
+            Path::new(""),
+            None,
+            None,
+            MAX_DEPTH,
+            &crate::platform::cancellation::Cancellation::default(),
+        );
+        assert_eq!(result, (0, 0, 0, 0));
+
+        // A root that was swapped for a link after resolution is refused too.
+        let swapped_root = base.join("swapped-root");
+        symlink(&outside, &swapped_root).expect("link root");
+        assert!(matches!(
+            nix::dir::Dir::open(&swapped_root, flags, nix::sys::stat::Mode::empty()).err(),
+            Some(nix::errno::Errno::ELOOP | nix::errno::Errno::ENOTDIR)
+        ));
+        assert_eq!(
+            purge_path(
+                &swapped_root,
+                None,
+                None,
+                true,
+                MAX_DEPTH,
+                &crate::platform::cancellation::Cancellation::default(),
+            ),
+            (0, 0, 0, 0)
+        );
+
+        assert!(outside.join("victim.bin").exists());
+        assert!(outside.join("nested").join("victim.bin").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn file_filtered_rules_keep_subdirectories() {
+        let base = unique_temp_base("purge-filtered-dirs");
+        let root = base.join("codex");
+        fs::create_dir_all(root.join(".tmp").join("session").join("empty")).expect("create tmp");
+        fs::create_dir_all(root.join("cache")).expect("create cache");
+        fs::write(root.join(".tmp").join("session").join("a.bin"), b"aa").expect("write");
+        fs::write(root.join("cache").join("b.bin"), b"bbb").expect("write");
+
+        let result = purge_path(
+            &root,
+            Some(codex_log_filter),
+            Some(codex_recurse_filter),
+            true,
+            MAX_DEPTH,
+            &crate::platform::cancellation::Cancellation::default(),
+        );
+        assert_eq!(result, (2, 5, 0, 0));
+        assert!(!root.join(".tmp").join("session").join("a.bin").exists());
+        assert!(!root.join("cache").join("b.bin").exists());
+        // The preview names files only, so no directory is removed.
+        assert!(root.join(".tmp").join("session").join("empty").is_dir());
+        assert!(root.join(".tmp").join("session").is_dir());
+        assert!(root.join("cache").is_dir());
+
+        // Unfiltered rules still remove emptied subdirectories.
+        let plain = base.join("plain");
+        fs::create_dir_all(plain.join("a").join("b")).expect("create plain");
+        fs::write(plain.join("a").join("b").join("c.bin"), b"c").expect("write");
+        let result = purge_path(
+            &plain,
+            None,
+            None,
+            true,
+            MAX_DEPTH,
+            &crate::platform::cancellation::Cancellation::default(),
+        );
+        assert_eq!(result, (1, 1, 0, 0));
+        assert!(!plain.join("a").exists());
+        assert!(plain.is_dir(), "target root is preserved");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn subdirectories_past_the_depth_limit_are_retained() {
+        let base = unique_temp_base("purge-depth");
+        let root = base.join("root");
+        fs::create_dir_all(root.join("a").join("b")).expect("create tree");
+        fs::write(root.join("top.bin"), b"t").expect("write");
+        fs::write(root.join("a").join("b").join("deep.bin"), b"d").expect("write");
+
+        let result = purge_path(
+            &root,
+            None,
+            None,
+            true,
+            2,
+            &crate::platform::cancellation::Cancellation::default(),
+        );
+        assert_eq!(result, (1, 1, 1, 0));
+        assert!(root.join("a").join("b").join("deep.bin").exists());
+        assert!(
+            root.join("a").is_dir(),
+            "a parent with retained content stays"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn hard_linked_files_reclaim_no_bytes() {
+        let base = unique_temp_base("purge-hardlink");
+        let root = base.join("root");
+        let outside = base.join("outside");
+        fs::create_dir_all(&root).expect("create root");
+        fs::create_dir_all(&outside).expect("create outside");
+        fs::write(outside.join("shared.bin"), b"shared").expect("write shared");
+        fs::hard_link(outside.join("shared.bin"), root.join("linked.bin")).expect("hard link");
+        fs::write(root.join("own.bin"), b"own").expect("write own");
+
+        let result = purge_path(
+            &root,
+            None,
+            None,
+            true,
+            MAX_DEPTH,
+            &crate::platform::cancellation::Cancellation::default(),
+        );
+        assert_eq!(result, (2, 3, 0, 0), "only the sole-link file frees bytes");
+        assert!(!root.join("linked.bin").exists());
+        assert_eq!(
+            fs::read(outside.join("shared.bin")).expect("read"),
+            b"shared"
+        );
+
+        // A hard-linked file root is removed but frees nothing either.
+        fs::hard_link(outside.join("shared.bin"), base.join("file-root.bin")).expect("link");
+        let result = purge_path(
+            &base.join("file-root.bin"),
+            None,
+            None,
+            true,
+            MAX_DEPTH,
+            &crate::platform::cancellation::Cancellation::default(),
+        );
+        assert_eq!(result, (1, 0, 0, 0));
+        assert!(outside.join("shared.bin").exists());
 
         let _ = fs::remove_dir_all(&base);
     }

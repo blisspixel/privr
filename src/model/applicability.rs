@@ -139,8 +139,15 @@ impl Predicate {
             Self::EditionIn(allowed) => check(&host.edition, |actual| {
                 contains_ignoring_case(allowed, actual)
             }),
+            // A derivative such as Devuan or Linux Mint keeps its parent's
+            // packages and configuration, so its declared ancestry matches too.
+            // The identifier itself must be known: ancestry alone never decides.
             Self::DistributionIn(allowed) => check(&host.distribution, |actual| {
                 contains_ignoring_case(allowed, actual)
+                    || host
+                        .distribution_like
+                        .iter()
+                        .any(|like| contains_ignoring_case(allowed, like))
             }),
             Self::DesktopIn(allowed) => check(&host.session.desktop, |actual| {
                 contains_ignoring_case(allowed, actual)
@@ -261,6 +268,7 @@ mod tests {
             architecture: Fact::Known(Architecture::X86_64),
             edition: Fact::Known("Professional".to_owned()),
             distribution: Fact::NotPresent,
+            distribution_like: Vec::new(),
             managed: Fact::Known(crate::model::host::Management::Unmanaged),
             write_model: Fact::Known(WriteModel::Mutable),
             container: Fact::Known(ContainerKind::None),
@@ -419,6 +427,19 @@ mod tests {
         )]);
 
         assert_eq!(applicability.resolve(&host).applies, Applies::Undetermined);
+    }
+
+    #[test]
+    fn a_distribution_predicate_matches_declared_ancestry_only_with_a_known_id() {
+        let mut host = HostFacts::unknown(Platform::Linux);
+        host.distribution = Fact::Known("devuan".to_owned());
+        host.distribution_like = vec!["debian".to_owned()];
+        let debian = Predicate::DistributionIn(vec!["debian".to_owned(), "ubuntu".to_owned()]);
+        assert_eq!(debian.evaluate(&host), Applies::Yes);
+        let fedora = Predicate::DistributionIn(vec!["fedora".to_owned()]);
+        assert_eq!(fedora.evaluate(&host), Applies::No);
+        host.distribution = Fact::Unknown;
+        assert_eq!(debian.evaluate(&host), Applies::Undetermined);
     }
 
     #[test]

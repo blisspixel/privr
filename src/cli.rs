@@ -457,7 +457,7 @@ pub enum Command {
     },
     /// Review quick cleanup and reversible privacy fixes in one step.
     ///
-    /// Only an interactive terminal can approve. JSON, pipes and --no-input
+    /// A terminal asks once. Without --yes, JSON, pipes and --no-input
     /// always preview. Successful runs keep no history. Undo settings during
     /// this session for five minutes. File deletion is permanent.
     Tidy {
@@ -479,6 +479,10 @@ pub enum Command {
         /// Show target IDs and tradeoffs.
         #[arg(long)]
         details: bool,
+        /// Approve the reviewed quick cleanup and fixes without a prompt.
+        /// Also runs with JSON, pipes and --no-input. --preview still wins.
+        #[arg(short = 'y', long)]
+        yes: bool,
     },
     /// Report host facts, compiled adapters, and transaction storage checks.
     #[command(

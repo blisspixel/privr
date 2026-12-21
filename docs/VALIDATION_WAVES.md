@@ -20,6 +20,18 @@ observation distinct from an empty result.
 
 ## Current evidence
 
+**v0.7.0, Linux (Ryzen 7 7840U, tmpfs).** A synthetic home with 90,000 small
+files across the Cargo, npm and pip caches previewed in 0.05 seconds with
+parallel target scans, against 0.15 seconds for v0.6.0, warm cache, five runs
+each. `privr tidy --files-only --yes` then removed all 90,000 files in 0.57
+seconds, matched its estimate and left no journal. A pseudo-terminal run of
+bare `privr` showed the numbered menu, and an out-of-range reply changed
+nothing. These are Linux measurements only: Windows Temp timings for the
+approved path ([#163](https://github.com/blisspixel/privr/issues/163),
+[#164](https://github.com/blisspixel/privr/issues/164)) and a narrow
+PowerShell menu run ([#162](https://github.com/blisspixel/privr/issues/162))
+remain open.
+
 The [Windows experiment](DESKTOP.md) starts three CLI previews when opened. The caches and privacy results can be reviewed while Temp is still running.
 Only the CLI can change settings or remove files. Windows and Linux
 disposable fixtures check preview, exclusion and redaction. A Linux

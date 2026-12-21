@@ -49,6 +49,85 @@ pub fn discover() -> HostFacts {
     }
 }
 
+/// Inspect several targets on a few worker threads, in the order given.
+///
+/// Targets are independent read-only walks, so a slow one (such as a large
+/// Temp folder) no longer delays the rest. `progress` runs on the calling
+/// thread with the finished count, the total and a target still running.
+pub fn inspect_residue_targets(
+    targets: &[(ResidueSpec, bool, Option<String>)],
+    progress: impl FnMut(usize, usize, &ResidueSpec),
+) -> Vec<ResiduePreviewItem> {
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZero::get)
+        .unwrap_or(1)
+        .clamp(1, 4);
+    inspect_with(targets, workers, progress, |spec, selected, reason| {
+        inspect_residue_target(spec, selected, reason)
+    })
+}
+
+enum Scan {
+    Started(usize),
+    Finished(usize, ResiduePreviewItem),
+}
+
+fn inspect_with(
+    targets: &[(ResidueSpec, bool, Option<String>)],
+    workers: usize,
+    mut progress: impl FnMut(usize, usize, &ResidueSpec),
+    inspect: impl Fn(&ResidueSpec, bool, Option<String>) -> ResiduePreviewItem + Sync,
+) -> Vec<ResiduePreviewItem> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // Unselected targets return at once without a walk; count only real work.
+    let total = targets.iter().filter(|(_, selected, _)| *selected).count();
+    let next = AtomicUsize::new(0);
+    let mut results: Vec<Option<ResiduePreviewItem>> = targets.iter().map(|_| None).collect();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..workers.clamp(1, targets.len().max(1)) {
+            let send = send.clone();
+            let (next, inspect) = (&next, &inspect);
+            scope.spawn(move || {
+                loop {
+                    let index = next.fetch_add(1, Ordering::SeqCst);
+                    let Some((spec, selected, reason)) = targets.get(index) else {
+                        break;
+                    };
+                    let _ = send.send(Scan::Started(index));
+                    let item = inspect(spec, *selected, reason.clone());
+                    if send.send(Scan::Finished(index, item)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(send);
+        let mut finished = 0;
+        let mut running = Vec::new();
+        for event in receive {
+            match event {
+                Scan::Started(index) if targets[index].1 => running.push(index),
+                Scan::Started(_) => {}
+                Scan::Finished(index, item) => {
+                    running.retain(|r| *r != index);
+                    finished += usize::from(targets[index].1);
+                    results[index] = Some(item);
+                }
+            }
+            if let Some(&index) = running.first() {
+                progress(finished, total, &targets[index].0);
+            }
+        }
+    });
+    // Every index is claimed exactly once and a worker panic propagates out
+    // of the scope, so each slot is filled.
+    results
+        .into_iter()
+        .map(|item| item.expect("every target inspected"))
+        .collect()
+}
+
 /// Refuse unresolved user roots before inspecting or deleting a selected target.
 pub(crate) fn validate_residue_roots(
     targets: &[(ResidueSpec, bool, Option<String>)],
@@ -231,5 +310,72 @@ mod tests {
         assert!(host.version.is_unknown());
         assert!(host.edition.is_unknown());
         assert!(host.elevated.is_unknown());
+    }
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use super::*;
+    use crate::model::residue::ResidueCategory;
+
+    fn spec(id: &str) -> ResidueSpec {
+        ResidueSpec {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            category: ResidueCategory::AppCache,
+            description: "fixture".to_owned(),
+            trade_off: "fixture".to_owned(),
+            polite_retained: false,
+            requires_risk_ack: false,
+            requires_elevation: false,
+        }
+    }
+
+    fn item(spec: &ResidueSpec, selected: bool, reason: Option<String>) -> ResiduePreviewItem {
+        // Slow the first target so later ones finish first.
+        if spec.id == "0" {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        ResiduePreviewItem {
+            id: spec.id.clone(),
+            title: spec.title.clone(),
+            category: spec.category,
+            trade_off: spec.trade_off.clone(),
+            path_display: String::new(),
+            file_count: spec.id.parse().unwrap(),
+            size_bytes: 0,
+            selected,
+            retained_reason: reason,
+            requires_risk_ack: false,
+            requires_elevation: false,
+        }
+    }
+
+    #[test]
+    fn parallel_inspection_keeps_order_and_counts_only_selected_work() {
+        let targets: Vec<_> = (0..9)
+            .map(|i| {
+                (
+                    spec(&i.to_string()),
+                    i % 3 != 2,
+                    (i == 4).then(|| "kept".into()),
+                )
+            })
+            .collect();
+        for workers in [1, 3, 16] {
+            let mut seen = Vec::new();
+            let items = inspect_with(
+                &targets,
+                workers,
+                |done, total, _| seen.push((done, total)),
+                item,
+            );
+            let ids: Vec<_> = items.iter().map(|i| i.id.clone()).collect();
+            assert_eq!(ids, (0..9).map(|i| i.to_string()).collect::<Vec<_>>());
+            assert_eq!(items[4].retained_reason.as_deref(), Some("kept"));
+            assert!(!items[2].selected && items[1].selected);
+            assert!(seen.iter().all(|(done, total)| *total == 6 && *done < 6));
+        }
+        assert!(inspect_with(&[], 4, |_, _, _| panic!("no progress"), item).is_empty());
     }
 }

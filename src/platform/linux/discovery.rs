@@ -21,6 +21,7 @@ const MAX_DISCOVERY_BYTES: usize = 64 * 1024;
 #[derive(Default)]
 struct OsRelease {
     id: Option<String>,
+    id_like: Vec<String>,
     version_id: Option<String>,
     pretty_name: Option<String>,
     name: Option<String>,
@@ -45,12 +46,21 @@ fn parse_os_release(content: &str) -> OsRelease {
         let val = release_value(raw_val);
         match key {
             "ID" => {
-                release.id = val.filter(|value| {
-                    !value.is_empty()
-                        && value.bytes().all(|ch| {
-                            ch.is_ascii_lowercase() || ch.is_ascii_digit() || b"._-".contains(&ch)
-                        })
-                });
+                release.id = val.filter(|value| valid_id(value));
+            }
+            // Space-separated parent identifiers. One malformed entry voids
+            // the whole declaration rather than leaving a partial ancestry.
+            "ID_LIKE" => {
+                release.id_like = val
+                    .map(|value| {
+                        value
+                            .split(' ')
+                            .filter(|entry| !entry.is_empty())
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|entries| entries.iter().all(|entry| valid_id(entry)))
+                    .unwrap_or_default();
             }
             "VERSION_ID" => release.version_id = val,
             "PRETTY_NAME" => release.pretty_name = val.filter(|value| !value.is_empty()),
@@ -59,6 +69,15 @@ fn parse_os_release(content: &str) -> OsRelease {
         }
     }
     release
+}
+
+/// The os-release identifier alphabet: lowercase letters, digits, `.`, `_`,
+/// and `-`.
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || b"._-".contains(&ch))
 }
 
 /// Decode a single literal assignment without expansion or shell execution.
@@ -157,6 +176,14 @@ fn distribution(release: Option<&OsRelease>) -> Fact<String> {
         .map_or(Fact::Unknown, Fact::Known)
 }
 
+/// Declared ancestry, kept only alongside a known identifier.
+fn distribution_like(release: Option<&OsRelease>) -> Vec<String> {
+    release
+        .filter(|r| r.id.is_some())
+        .map(|r| r.id_like.clone())
+        .unwrap_or_default()
+}
+
 fn architecture() -> Fact<Architecture> {
     match std::env::consts::ARCH {
         "x86_64" => Fact::Known(Architecture::X86_64),
@@ -198,8 +225,25 @@ fn desktop_from(names: &str) -> Fact<String> {
             "kde" => "kde",
             "xfce" => "xfce",
             "lxqt" => "lxqt",
+            "lxde" => "lxde",
             "mate" => "mate",
-            "x-cinnamon" => "x-cinnamon",
+            "x-cinnamon" | "cinnamon" => "x-cinnamon",
+            "budgie" | "budgie-desktop" => "budgie",
+            "pantheon" => "pantheon",
+            "cosmic" => "cosmic",
+            "hyprland" => "hyprland",
+            "sway" => "sway",
+            "niri" => "niri",
+            "river" => "river",
+            "labwc" => "labwc",
+            "wayfire" => "wayfire",
+            "i3" => "i3",
+            "openbox" => "openbox",
+            "awesome" => "awesome",
+            "bspwm" => "bspwm",
+            "qtile" => "qtile",
+            "deepin" => "deepin",
+            "enlightenment" => "enlightenment",
             _ => continue,
         };
         if recognized.is_some_and(|previous| previous != token) {
@@ -228,14 +272,23 @@ fn session_from(get: impl Fn(&str) -> Option<String>) -> SessionFacts {
     );
     // A desktop label alone can survive SSH, sudo, or a terminated session.
     // Do not infer desktop access from it or from display forwarding.
-    let live_session =
-        if present("SSH_CONNECTION") || present("SSH_TTY") || present("SUDO_USER") || !display {
-            Fact::Known(false)
-        } else if graphical && present("DBUS_SESSION_BUS_ADDRESS") {
-            Fact::Known(true)
-        } else {
-            Fact::Unknown
-        };
+    //
+    // Under SSH or sudo the environment does not describe the intended user's
+    // desktop, and sudo usually strips the desktop label as well, so whether
+    // a session exists cannot be told. A desktop label without a display is a
+    // stale or detached session, equally unconfirmable. Only an environment
+    // with no desktop label, no display, and no remote or elevated hop is
+    // read as having no live session. Calling an unconfirmed session absent
+    // would make desktop controls not applicable and hide their drift.
+    let live_session = if present("SSH_CONNECTION") || present("SSH_TTY") || present("SUDO_USER") {
+        Fact::Unknown
+    } else if display && graphical && present("DBUS_SESSION_BUS_ADDRESS") {
+        Fact::Known(true)
+    } else if !display && desktop.is_unknown() && !present("XDG_CURRENT_DESKTOP") {
+        Fact::Known(false)
+    } else {
+        Fact::Unknown
+    };
     SessionFacts {
         live_session,
         desktop,
@@ -291,6 +344,7 @@ pub fn discover() -> HostFacts {
         architecture: architecture(),
         edition: Fact::NotPresent,
         distribution: distribution(rel.as_ref()),
+        distribution_like: distribution_like(rel.as_ref()),
         managed: Fact::Unknown,
         write_model: write_model(),
         container: container(),
@@ -323,19 +377,53 @@ mod tests {
                 _ => None,
             })
         };
-        assert_eq!(session("", "bus", "").live_session, Fact::Known(false));
+        assert_eq!(session("", "bus", "").live_session, Fact::Unknown);
         assert_eq!(session("display", "", "").live_session, Fact::Unknown);
         for extra in ["SSH_CONNECTION", "SSH_TTY", "SUDO_USER"] {
-            assert_eq!(
-                session("display", "bus", extra).live_session,
-                Fact::Known(false)
-            );
+            assert_eq!(session("display", "bus", extra).live_session, Fact::Unknown);
+            assert_eq!(session("", "", extra).live_session, Fact::Unknown);
         }
         assert_eq!(
             session("display", "bus", "").live_session,
             Fact::Known(true)
         );
         assert_eq!(session("display", "bus", "").can_act_as_user, Fact::Unknown);
+        // No desktop label, no display, and no remote or elevated hop.
+        assert_eq!(session_from(|_| None).live_session, Fact::Known(false));
+        // An unrecognized label is still a label, so absence is not confirmed.
+        let labelled =
+            session_from(|key| (key == "XDG_CURRENT_DESKTOP").then(|| "private-canary".to_owned()));
+        assert_eq!(labelled.live_session, Fact::Unknown);
+        // sudo strips the label, but the hop still leaves the session unknown.
+        let sudo = session_from(|key| (key == "SUDO_USER").then(|| "synthetic".to_owned()));
+        assert_eq!(sudo.live_session, Fact::Unknown);
+    }
+
+    #[test]
+    fn sudo_on_a_gnome_desktop_reports_gnome_controls_unknown_not_skipped() {
+        use crate::model::outcome::Outcome;
+        use crate::report::Report;
+
+        let mut host = crate::test_context::host("debian", "gnome");
+        host.session = session_from(|key| match key {
+            "XDG_CURRENT_DESKTOP" => Some("GNOME".to_owned()),
+            "XDG_SESSION_TYPE" => Some("wayland".to_owned()),
+            "WAYLAND_DISPLAY" => Some("wayland-0".to_owned()),
+            "DBUS_SESSION_BUS_ADDRESS" => Some("synthetic".to_owned()),
+            "SUDO_USER" => Some("synthetic".to_owned()),
+            _ => None,
+        });
+        let reader = crate::test_context::reader([]);
+        let context = crate::test_context::context(&host, &reader);
+        let report =
+            Report::build_with_context(&context, Some("strict"), None, &[], &["gnome".to_owned()]);
+        assert!(!report.results.is_empty());
+        for result in &report.results {
+            assert!(result.id.starts_with("gnome."), "{}", result.id);
+            assert_eq!(result.outcome, Outcome::Unknown, "{}", result.id);
+        }
+        assert!(!report.complete);
+        assert_eq!(report.exit_code(), 3);
     }
 
     #[test]
@@ -358,6 +446,7 @@ VERSION_ID="24.04"
     fn version_decodes_standard_versions() {
         let sample = OsRelease {
             id: Some("fedora".to_string()),
+            id_like: Vec::new(),
             version_id: Some("40".to_string()),
             pretty_name: Some("Fedora Linux 40".to_string()),
             name: Some("Fedora".to_string()),
@@ -404,6 +493,60 @@ VERSION_ID="24.04"
             read_bounded(path).expect_err("missing file").kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn declared_ancestry_is_parsed_only_when_every_entry_is_an_identifier() {
+        let release = parse_os_release("ID=rocky\nID_LIKE=\"rhel centos fedora\"\n");
+        assert_eq!(
+            distribution_like(Some(&release)),
+            ["rhel", "centos", "fedora"]
+        );
+        let release = parse_os_release("ID=devuan\nID_LIKE=debian\n");
+        assert_eq!(distribution_like(Some(&release)), ["debian"]);
+        for raw in [
+            "\"debian Ubuntu\"",
+            "\"debian ../x\"",
+            "debian ubuntu",
+            "\"$X\"",
+            "\"\"",
+        ] {
+            let release = parse_os_release(&format!("ID=example\nID_LIKE={raw}\n"));
+            assert!(distribution_like(Some(&release)).is_empty(), "{raw}");
+        }
+        // Ancestry never stands in for an identifier that could not be read.
+        let release = parse_os_release("ID=\"Bad\"\nID_LIKE=debian\n");
+        assert!(distribution_like(Some(&release)).is_empty());
+        assert!(distribution_like(None).is_empty());
+    }
+
+    #[test]
+    fn a_debian_derivative_reports_popcon_drift_not_not_applicable() {
+        use crate::model::outcome::Outcome;
+        use crate::platform::linux::exposure::{
+            ExposureRecords, LayerBody, PopconFiles, text_file,
+        };
+        use crate::report::Report;
+
+        let release = parse_os_release("ID=devuan\nID_LIKE=debian\n");
+        let mut host = crate::test_context::host("devuan", "gnome");
+        host.distribution = distribution(Some(&release));
+        host.distribution_like = distribution_like(Some(&release));
+        let records = ExposureRecords {
+            popcon: Some(PopconFiles {
+                installed: true,
+                default_conf: text_file(b"PARTICIPATE=\"no\"\n"),
+                etc_main: text_file(b"PARTICIPATE=\"yes\"\n"),
+                etc_dropin: LayerBody::Absent,
+            }),
+            ..ExposureRecords::default()
+        };
+        let reader = crate::test_context::reader_with_exposure([], records);
+        let context = crate::test_context::context(&host, &reader);
+        let id = "debian.popularity-contest.participation".to_owned();
+        let report = Report::build_with_context(&context, Some("baseline"), None, &[id], &[]);
+        assert_eq!(report.results.len(), 1);
+        assert_eq!(report.results[0].outcome, Outcome::Drift);
     }
 
     #[test]
@@ -546,5 +689,22 @@ VERSION_ID="24.04"
             privilege_from_status(&"x".repeat(MAX_DISCOVERY_BYTES + 1)),
             Fact::Unknown
         );
+    }
+
+    #[test]
+    fn modern_wayland_and_x11_compositors_are_recognized_without_echoing_unknown_names() {
+        for (raw, expected) in [
+            ("Hyprland", "hyprland"),
+            ("sway", "sway"),
+            ("niri", "niri"),
+            ("COSMIC", "cosmic"),
+            ("ubuntu:GNOME", "gnome"),
+            ("Budgie-Desktop", "budgie"),
+            ("Cinnamon", "x-cinnamon"),
+        ] {
+            assert_eq!(desktop_from(raw), Fact::Known(expected.to_owned()), "{raw}");
+        }
+        assert_eq!(desktop_from("Hyprland:GNOME"), Fact::Unknown);
+        assert_eq!(desktop_from("my-private-wm"), Fact::Unknown);
     }
 }

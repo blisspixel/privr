@@ -6,6 +6,31 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-21
+
+### Tidy
+
+- An approved `privr tidy` no longer scans every target a second time. It rechecks cache roots and the reviewed settings, then the delete walk rechecks each entry. Caches that grew since the review no longer stop the run; the result shows removed next to estimated (#163).
+- A run that stops before changing anything says `Nothing changed: files and settings untouched.` with the reason. Ctrl-C after approval and before cleanup exits 130. Any stop after files or settings may have changed exits 4 and never claims nothing changed (#166).
+- `privr tidy --yes` (`-y`) approves exactly the reviewed selection without a prompt, also with JSON, pipes and `--no-input`. `--preview` still wins. Without a terminal for the undo offer, the settings journal stays for `privr undo`. Approved JSON adds a `result` object (#167).
+
+### Interface
+
+- The bare `privr` menu lists numbered, plain-language actions, only those that apply. Thorough cleanup is labeled advanced. Enter, unknown text and ambiguous words such as `clean` select nothing (#162).
+- Progress names the phase and position, shows elapsed time after two seconds, adds a hint for slow Temp scans and fits the terminal width. Windows Terminal, ConEmu and Ghostty also get OSC 9;4 taskbar progress (#165).
+- Cleanup previews scan targets on up to four threads. A synthetic 90,000-file preview across three caches took 0.05 s instead of 0.15 s on one Linux host (#164).
+- `clean --format json` never prompts in a terminal.
+
+### Safety and accuracy
+
+- Linux cleanup walks pinned directory descriptors and never follows a link swapped in during deletion. Linux and macOS keep subdirectories under file-filtered rules and count no bytes for files with other hard links.
+- A cleanup whose first progress record cannot be saved is a refusal (exit 5), not a partial run.
+- Windows account information and motion capability toggles honor the AppPrivacy machine policy. Force allow never passes and refuses a per-user write. The motion control now describes motion activity.
+- Linux: an unreachable system bus reads Unknown instead of not installed. Distribution controls match os-release `ID_LIKE`. Desktop controls read Unknown under SSH or sudo instead of not applicable, which also applies to a headless host checked over SSH. fstrim timer drop-ins prevent a pass.
+- Linux: recognize modern Wayland and X11 compositors (`hyprland`, `sway`, `niri`, `cosmic`, `i3`, and others) so GNOME and KDE controls are not applicable there. Read NetworkManager live connectivity over D-Bus (preventing stale-file false passes and resolving non-root access), check Avahi config freshness against daemon start time, read GNOME `org.gnome.desktop.privacy` GSettings and dconf locks in live unprivileged sessions, read KDE `PlasmaUserFeedback` and Kiosk locks, include Mesa 24+ `mesa_shader_cache_db` and RADV shader caches, and show honest read-only next-step guidance when no automated fixes exist.
+- A higher-precedence source that was never read can no longer be skipped in favor of a lower one.
+- `explain` shows no reading when the check did not read one.
+
 ## 0.6.0 - 2026-12-18
 
 - Keep old read-only files in Windows user Temp. Check the link count before changing a read-only cache attribute. Restore it on failed removal.

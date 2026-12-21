@@ -33,13 +33,13 @@ results should not be trusted yet.
 
 | Area | State |
 |---|---|
-| Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 34 controls across 5 posture dimensions. Clipboard history and cross-device sync use separate status APIs. When sync is off, `check` and `explain` show upload mode as inactive. Explorer visibility remains guided. Default profile `strict`. Detects MDM enrollment and directory Group Policy, warns on a managed device, and never writes a policy store there. |
+| Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 34 controls across 5 posture dimensions. Account information and motion capability toggles honor the AppPrivacy machine policy (force allow never passes); the policy reading is tested with recorded evidence, not yet on a policy-configured host. Clipboard history and cross-device sync use separate status APIs. When sync is off, `check` and `explain` show upload mode as inactive. Explorer visibility remains guided. Default profile `strict`. Detects MDM enrollment and directory Group Policy, warns on a managed device, and never writes a policy store there. |
 | Windows `plan`, `apply`, `rollback` | Tested. 23 controls carry apply and rollback with pre/postimage checks, UAC elevation, section approval, and section rollback. Writes require exact readback and the governing control probe. Restart Edge for policy changes. A policy reading cannot establish browser runtime behavior. |
 | `inspect` | Experimental read-only estimates for Firefox cache locations (including a separate Linux Flatpak location), the current tagged Cargo target without inherited configuration and Mac Homebrew downloads. No cleanup authority or ownership inference. |
-| `tidy` | Combined terminal review. Exact `--only` IDs or quick targets, exclusions before inspection, no elevation, optional advertising ID and Edge fixes on eligible Windows hosts. Successful journals retire after verification. Settings undo lives in memory for at most five minutes. |
-| `clean` | `--quick` groups caches and eligible user temp files. The terminal shows saved cleanup progress, skips and partial outcomes. Locked files and access denials have separate guidance. Windows user Temp keeps directories, read-only files and files modified within a week. Firefox web cleanup only targets `cache2`. TRIM requires separate device evidence on Windows and Linux. `explain residue` lists every target offline. Thorough Windows cleanup includes Disk Cleanup except Downloads and File History, plus machine-wide targets. Linux and macOS remain experimental. Synthetic quick cleanup validated on Windows and Ubuntu 26.04. |
+| `tidy` | Combined review with one terminal confirmation, or `--yes` for the same selection without a prompt. Exact `--only` IDs or quick targets, exclusions before inspection, parallel target scans, no elevation, optional advertising ID and Edge fixes on eligible Windows hosts. No second inventory after approval: roots and settings are rechecked and the delete walk rechecks each entry. Stops before any change say "Nothing changed" (exit 5, or 130 for Ctrl-C); later stops exit 4. Interactive undo lives in memory for at most five minutes; unattended `--yes` keeps the settings journal for `privr undo`. Tested with injected steps and a Linux `--yes` fixture. Windows approval timings on real Temp folders are not yet recorded. |
+| `clean` | `--quick` groups caches and eligible user temp files. Previews scan targets in parallel. The terminal shows phase, position, elapsed time and a slow Temp hint, plus OSC 9;4 taskbar progress on Windows Terminal, ConEmu and Ghostty. JSON never prompts. Linux deletion walks pinned directory descriptors without following links. Linux and macOS keep subdirectories under file-filtered rules and count no bytes for files with other hard links. Locked files and access denials have separate guidance. Windows user Temp keeps directories, read-only files and files modified within a week. Firefox web cleanup only targets `cache2`. TRIM requires separate device evidence on Windows and Linux. `explain residue` lists every target offline. Thorough Windows cleanup includes Disk Cleanup except Downloads and File History, plus machine-wide targets. Linux and macOS remain experimental. Synthetic quick cleanup validated on Windows and Ubuntu 26.04. |
 | `update` | Release installs: tested (checksum-verified download, in-place replace, no downgrade). Validated Windows x64 upgrades from v0.2.1 to v0.3.0 and v0.3.1 to v0.3.2 against the published binaries. Source installs: tested and validated (`git` fast-forward plus rebuild). |
-| Linux `check` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests and an Ubuntu 26.04 SSH smoke run. No full desktop session validation yet. |
+| Linux `check` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests and live smoke runs on Ubuntu 26.04 and Omarchy/Hyprland. Recognizes modern Wayland/X11 compositors, reads NetworkManager live connectivity over D-Bus, checks Avahi config freshness against daemon start time, reads GNOME `org.gnome.desktop.privacy` GSettings and dconf locks in live unprivileged sessions, and reads KDE `PlasmaUserFeedback` and Kiosk locks. Distribution controls match os-release `ID_LIKE`. An unreachable system bus and fstrim timer drop-ins read Unknown. Full GNOME and Plasma session validation remains open. |
 | macOS `check` | Experimental. 6 controls. Groups unresolved privacy checks by settings pane. No automated settings writes. Compiled and tested in CI. No physical Mac validation. |
 | Desktop | [Design and Windows experiment](docs/DESKTOP.md). The source-only Windows window adapts to width and starts parallel previews on open. Choose individual caches and fixes without waiting for Temp. Consent and changes still run in the terminal. Settings offers a manual GitHub CLI update. No packaged desktop app. |
 | Agent server (`mcp`) | Tested. Read-only tools by default; mutation needs `--allow-apply` and an explicit `yes`. A non-preview `privr_clean` with or without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
@@ -55,9 +55,11 @@ Open defects in code already on `main`. Each blocks the milestone named.
   are incomplete: native captures and mutation fixtures (blocks 1.0).
 - macOS analytics sharing stays Unknown until it is read through the supported
   preference APIs on a real Mac (blocks macOS release).
-- Linux recognizes colon-separated desktop names and rejects SSH and sudo
-  as proof of a desktop session. Ordered environment detection, verified session
-  authority and dconf lock checks remain open (blocks Linux release).
+- Linux recognizes colon-separated desktop names and modern Wayland/X11
+  compositors, and rejects SSH and sudo as proof of a desktop session. Desktop
+  controls then read Unknown rather than not applicable, so a headless host
+  checked over SSH also reports them Unknown. Ordered environment detection and
+  verified session authority remain open (blocks Linux release).
 - Windows Explorer visibility [#142](https://github.com/blisspixel/privr/issues/142)
   and clipboard [#143](https://github.com/blisspixel/privr/issues/143) still need
   independent toggle, pin, restart and policy trials on disposable Home and Pro
@@ -65,6 +67,21 @@ Open defects in code already on `main`. Each blocks the milestone named.
 - Cleanup cancellation has Linux signal tests and a native Windows Ctrl+Break
   smoke test. Windows automated console coverage and native macOS validation
   remain open (blocks 1.0).
+- macOS cleanup still deletes by path after a no-follow check. Pinning its
+  walk like Linux needs a safe directory API on macOS (blocks macOS release).
+- Linux NetworkManager live connectivity is read over D-Bus and Avahi checks
+  configuration freshness against daemon start time, but both still need
+  end-to-end reload trials on disposable Linux hosts (blocks Linux release).
+- Windows settings read at boot, such as pagefile clearing and crash dump
+  mode, report their stored value without a pending restart marker
+  (blocks 1.0).
+- The bare menu and progress line are tested with fixtures and a Linux
+  pseudo-terminal. A narrow PowerShell run on Windows remains open
+  ([#162](https://github.com/blisspixel/privr/issues/162),
+  [#165](https://github.com/blisspixel/privr/issues/165)). Windows Temp batch
+  enumeration from [#164](https://github.com/blisspixel/privr/issues/164)
+  needs Win32 calls the safe crates do not expose; parallel target scans
+  shipped instead.
 
 ## Next
 
@@ -88,11 +105,14 @@ choosing a toolkit.
 5. **0.6.** Protect read-only files and linked attributes, narrow Firefox
    web cleanup, check inherited Cargo config, bound update responses and
    include the Unix manual. Test desktop resizing and selection boundaries.
-6. **Next.** Complete the Home and Pro trials above, native cancellation,
+6. **0.7.** Approve `tidy` without a second inventory, add `tidy --yes`,
+   report stops plainly, number the bare menu, show phase progress, scan
+   targets in parallel and pin Linux deletion walks.
+7. **Next.** Complete the Home and Pro trials above, native cancellation,
    full GNOME, Plasma and Mac checks, and a real MCP host confirmation
    [#88](https://github.com/blisspixel/privr/issues/88). Keep the scripted
    and host results distinct.
-7. **After validation.** Expand cleanup one target at a time using the
+8. **After validation.** Expand cleanup one target at a time using the
    [admission criteria and failure matrix](docs/CACHE_PRIVACY_PLAN.md#target-admission-criteria).
    Never automate browser history or site storage with unknown sync scope.
 

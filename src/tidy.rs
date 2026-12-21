@@ -27,7 +27,8 @@ const STOPPED_BEFORE: &str =
 const SETTINGS_CHANGED_AFTER_CLEANUP: &str = "Cleanup finished. Settings not applied: they changed since the review. Review again with 'privr tidy'.";
 const NO_HANDLER: &str =
     "Nothing changed: files and settings untouched. Cannot install the interruption handler.";
-const JOURNAL_START: &str = "Cannot start a settings journal. No settings changed.";
+const JOURNAL_START: &str =
+    "Nothing changed: files and settings untouched. Cannot start a settings journal.";
 const SETTINGS_FAILED: &str =
     "Settings incomplete. Recovery record kept. Review 'privr history' and 'privr undo'.";
 const SETTINGS_INTERRUPTED: &str =
@@ -379,6 +380,14 @@ fn say(out: &mut impl Write, text: bool, line: &str) -> Result<(), Stop> {
     Ok(())
 }
 
+/// Report progress after a change. A closed or full output stream must not
+/// stop the approved work or turn a partial change into a refusal.
+fn note(out: &mut impl Write, text: bool, line: &str) {
+    if text {
+        let _ = writeln!(out, "{line}");
+    }
+}
+
 /// How an approved run reports and whether it keeps the settings journal.
 #[derive(Clone, Copy)]
 struct Mode {
@@ -421,7 +430,7 @@ fn approve(
             .iter()
             .filter(|r| r.skipped_reason.is_some())
             .count();
-        say(
+        note(
             out,
             mode.text,
             &format!(
@@ -434,19 +443,19 @@ fn approve(
                 done.files_denied,
                 done.targets_skipped,
             ),
-        )?;
+        );
         if report.status == Some(CleanupStatus::Completed) && report.journal_error.is_some() {
             return Err(Stop {
                 code: PARTIAL,
-                message: "Cleanup completed, but its record could not be retired. Check 'privr history'. No settings changed.",
+                message: "Cleanup completed, but its record could not be saved or retired. Check 'privr history'. No settings changed.",
             });
         }
         if report.status != Some(CleanupStatus::Completed) || report.journal_error.is_some() {
-            say(
+            note(
                 out,
                 mode.text,
                 "Cleanup incomplete. Recovery record kept. No settings changed.",
-            )?;
+            );
             return Err(Stop {
                 code: PARTIAL,
                 message: if report.status == Some(CleanupStatus::Interrupted) {
@@ -471,7 +480,7 @@ fn approve(
         Err(message) => return Err(settings_stop(message, cleaned)),
     }
     done.settings_journal_kept = mode.retain;
-    say(
+    note(
         out,
         mode.text,
         &format!(
@@ -479,16 +488,16 @@ fn approve(
             done.settings_verified,
             count_label(done.settings_verified, "setting", "settings")
         ),
-    )?;
+    );
     if review.fixes.iter().any(|f| f.id == catalog::EDGE_ID) {
-        say(out, mode.text, catalog::EDGE_RESTART)?;
+        note(out, mode.text, catalog::EDGE_RESTART);
     }
     if mode.retain {
-        say(
+        note(
             out,
             mode.text,
             "Settings journal kept. Reverse with 'privr undo'.",
-        )?;
+        );
     }
     Ok(())
 }
@@ -685,24 +694,35 @@ pub(crate) fn run(
         out,
         &mut done,
     );
-    drop(signals);
+    let changed = done.cleanup.is_some() || done.settings_verified > 0;
     if !text {
         done.stopped = outcome.as_ref().err().map(|stop| stop.message);
-        json(out, Some(&done))?;
-    }
-    outcome?;
-    if let Some(tx) = live.tx.filter(|_| options.undo)
-        && wait_for_undo(out).map_err(|_| WRITE_ERROR)?
-    {
-        {
-            let host = platform::discover();
-            let restored = restore(&Context::live(&host), dir, &tx).map_err(|message| Stop {
-                code: PARTIAL,
-                message,
-            })?;
-            writeln!(out, "Restored {restored} settings.").map_err(|_| WRITE_ERROR)?;
+        if json(out, Some(&done)).is_err() && outcome.is_ok() {
+            // The work finished but its result could not be delivered.
+            return Err(if changed {
+                Stop {
+                    code: PARTIAL,
+                    message: WRITE_ERROR,
+                }
+            } else {
+                WRITE_ERROR.into()
+            });
         }
     }
+    outcome?;
+    // The guard stays installed through the undo window, so Ctrl-C there
+    // closes undo instead of ending the process with the pre-change status.
+    if let Some(tx) = live.tx.filter(|_| options.undo)
+        && wait_for_undo(out, &cancellation)
+    {
+        let host = platform::discover();
+        let restored = restore(&Context::live(&host), dir, &tx).map_err(|message| Stop {
+            code: PARTIAL,
+            message,
+        })?;
+        note(out, text, &format!("Restored {restored} settings."));
+    }
+    drop(signals);
     Ok(0)
 }
 
@@ -744,6 +764,11 @@ fn apply(
     let failed = SETTINGS_FAILED;
     for fix in fixes {
         if cancellation.requested() {
+            // Nothing was written yet: retire the empty record so it cannot
+            // become the newest target of 'privr undo'.
+            if tx.operations.is_empty() && journal::forget_completed(dir, &tx).is_ok() {
+                return Err(STOPPED_BEFORE);
+            }
             return Err(SETTINGS_INTERRUPTED);
         }
         validate_fixes(ctx, std::slice::from_ref(fix)).map_err(|_| failed)?;
@@ -824,14 +849,20 @@ fn undo_requested(line: &str, elapsed: Duration, wall: Duration) -> bool {
         && matches!(line.trim().to_ascii_lowercase().as_str(), "u" | "undo")
 }
 
-fn wait_for_undo(out: &mut impl Write) -> io::Result<bool> {
+/// Offer undo in the terminal. A write failure or Ctrl-C closes the offer;
+/// the settings stay applied and verified either way.
+fn wait_for_undo(out: &mut impl Write, cancellation: &Cancellation) -> bool {
     let start = Instant::now();
     let wall = SystemTime::now();
-    write!(
+    if write!(
         out,
         "[u] Undo settings within 5 minutes  [Enter] Forget now  "
-    )?;
-    out.flush()?;
+    )
+    .and_then(|()| out.flush())
+    .is_err()
+    {
+        return false;
+    }
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut line = String::new();
@@ -839,14 +870,36 @@ fn wait_for_undo(out: &mut impl Write) -> io::Result<bool> {
             let _ = send.send(line);
         }
     });
-    let line = receive
-        .recv_timeout(UNDO.saturating_sub(start.elapsed()))
-        .unwrap_or_default();
-    let undo = undo_requested(&line, start.elapsed(), wall.elapsed().unwrap_or(UNDO));
+    let undo = await_undo(&receive, cancellation, start, wall);
     if !undo {
-        writeln!(out, "Undo closed.")?;
+        let _ = writeln!(out, "Undo closed.");
     }
-    Ok(undo)
+    undo
+}
+
+/// Wait for the undo answer in short slices so an interruption is noticed.
+fn await_undo(
+    receive: &std::sync::mpsc::Receiver<String>,
+    cancellation: &Cancellation,
+    start: Instant,
+    wall: SystemTime,
+) -> bool {
+    use std::sync::mpsc::RecvTimeoutError;
+    const SLICE: Duration = Duration::from_millis(100);
+    loop {
+        let remaining = UNDO.saturating_sub(start.elapsed());
+        if cancellation.requested() || remaining.is_zero() {
+            return false;
+        }
+        match receive.recv_timeout(remaining.min(SLICE)) {
+            Ok(line) => {
+                return !cancellation.requested()
+                    && undo_requested(&line, start.elapsed(), wall.elapsed().unwrap_or(UNDO));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1207,6 +1260,81 @@ mod tests {
         let json = serde_json::to_value(&done).unwrap();
         assert_eq!(json["settings_verified"], 1);
         assert_eq!(json["cleanup"], serde_json::Value::Null);
+    }
+
+    struct Closed;
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn a_closed_output_never_skips_approved_settings_or_downgrades_the_result() {
+        let review = sample();
+        let mut fake = Fake::default();
+        let mut done = Done::estimate(&review);
+        let result = approve(
+            &review,
+            &cache_spec(),
+            &mut fake,
+            &Cancellation::default(),
+            Mode {
+                retain: false,
+                text: true,
+            },
+            &mut Closed,
+            &mut done,
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(fake.calls, ["roots", "fixes", "clean", "apply"]);
+        assert_eq!((done.files_removed, done.settings_verified), (2, 1));
+        assert!(!wait_for_undo(&mut Closed, &Cancellation::default()));
+    }
+
+    #[test]
+    fn ctrl_c_or_a_closed_input_closes_the_undo_window() {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let cancellation = Cancellation::default();
+        cancellation.cancel();
+        let started = Instant::now();
+        assert!(!await_undo(
+            &receive,
+            &cancellation,
+            started,
+            SystemTime::now()
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        send.send("u\n".to_owned()).unwrap();
+        assert!(await_undo(
+            &receive,
+            &Cancellation::default(),
+            Instant::now(),
+            SystemTime::now()
+        ));
+        send.send("\n".to_owned()).unwrap();
+        assert!(!await_undo(
+            &receive,
+            &Cancellation::default(),
+            Instant::now(),
+            SystemTime::now()
+        ));
+        drop(send);
+        assert!(!await_undo(
+            &receive,
+            &Cancellation::default(),
+            Instant::now(),
+            SystemTime::now()
+        ));
+    }
+
+    #[test]
+    fn a_journal_refusal_before_any_change_says_nothing_changed() {
+        assert!(JOURNAL_START.starts_with("Nothing changed: files and settings untouched."));
+        assert_eq!(settings_stop(JOURNAL_START, false).code, 5);
     }
 
     #[test]

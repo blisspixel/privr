@@ -337,7 +337,10 @@ When an approved run stops, the message says plainly what changed:
   before the next setting.
 
 After successful verification the terminal offers `u` for up to five
-minutes. Press Enter or close to forget. Undo refuses a changed postimage.
+minutes. Press Enter, Ctrl-C or close to forget; the run still exits 0.
+Undo refuses a changed postimage. Output that cannot be written after a
+change never stops the approved work; a JSON result that cannot be
+delivered after a change exits 4.
 Files are permanent. After an interactive run, `privr undo` in another
 process targets durable history, which may be an earlier apply. An
 unattended `--yes` run instead keeps its settings journal for `privr undo`.
@@ -780,7 +783,8 @@ whether it is retained.
   after two seconds, the elapsed time. A step that runs long adds a short
   hint. The line is cut to the terminal width. Windows Terminal, ConEmu and
   Ghostty also receive OSC 9;4 taskbar progress from real target counts,
-  cleared on finish, failure and interruption. `TERM=dumb`, pipes and JSON
+  cleared when the work finishes or fails. A Ctrl-C that ends the process
+  can leave it until the terminal resets it. `TERM=dumb`, pipes and JSON
   get no frames or escape sequences.
 - Prompts occur only in an interactive terminal. `--no-input` disables them.
 - Noninteractive mutation without required confirmation fails closed.

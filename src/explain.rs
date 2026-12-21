@@ -9,6 +9,7 @@ use std::cmp::Reverse;
 
 use crate::catalog::{self, Control, residue};
 use crate::engine::evaluate::{Mode, Resolution, Uncertainty, evaluate};
+use crate::model::applicability::Applies;
 use crate::model::host::{HostFacts, ManagementSource};
 use crate::model::outcome::{
     ControlResult, Exception, ObservationBasis, Outcome, Remediation, Support,
@@ -158,7 +159,13 @@ pub(crate) fn render_with_context(
     context: &catalog::Context,
     ui: &Ui,
 ) -> String {
-    let resolution = control.observe(context);
+    // Mirror the report: a control that does not definitely apply is not
+    // probed, so its explanation never carries a reading the check skipped.
+    let resolution = if control.spec.applicability.resolve(context.host).applies == Applies::Yes {
+        control.observe(context)
+    } else {
+        Resolution::skipped()
+    };
     let result = evaluate(
         &control.spec,
         Mode::Enforce,
@@ -189,9 +196,23 @@ pub(crate) fn render_with_context(
         style::outcome_label(result.outcome).trim(),
     );
     out.push_str(&format!("{} {label}\n", field("Finding")));
-    // A skipped observation has no value or owner. Retain the evidence
-    // when a setting was actually read but the platform ignores it.
-    if result.observation_basis != ObservationBasis::NotApplicable {
+    // Only a probe that actually ran has a value or an owner to show. A
+    // skipped probe, including one skipped because applicability could not be
+    // decided, prints neither, so an unknown finding never sits next to a
+    // value that looks determined. Evidence read on a platform that ignores it
+    // is kept.
+    let observed = matches!(
+        result.observation_basis,
+        ObservationBasis::Established
+            | ObservationBasis::BeyondReviewedSupport
+            | ObservationBasis::Inconclusive
+    );
+    if result.observation_basis == ObservationBasis::ApplicabilityUndetermined {
+        out.push_str(
+            "Whether this check applies could not be decided on this host, so nothing was read.\n",
+        );
+    }
+    if observed {
         out.push_str(&format!(
             "{} {}\n",
             field("Current"),
@@ -1086,6 +1107,41 @@ mod tests {
             &Ui::resolve(crate::ui::ColorPreference::Always, true),
         );
         assert!(!text.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_undecided_or_inapplicable_control_shows_no_reading() {
+        use crate::model::host::Fact;
+
+        let control = find("gnome.telemetry.software-usage")
+            .ok()
+            .expect("control exists");
+        let reader = crate::test_context::reader([]);
+
+        // Applicability undetermined: the finding is unknown, and no value or
+        // owner is printed beside it.
+        let mut host = crate::test_context::host("debian", "gnome");
+        host.session.live_session = Fact::Unknown;
+        let context = crate::test_context::context(&host, &reader);
+        let text = render_with_context(&control, &context, &Ui::plain());
+        assert!(
+            text.contains(style::outcome_label(Outcome::Unknown).trim()),
+            "{text}"
+        );
+        assert!(text.contains("could not be decided"), "{text}");
+        for field in ["Current", "Desired", "Set by"] {
+            assert!(!text.contains(field), "{field} printed: {text}");
+        }
+
+        // Not applicable: still no reading.
+        let host = crate::test_context::host("debian", "kde");
+        let context = crate::test_context::context(&host, &reader);
+        let text = render_with_context(&control, &context, &Ui::plain());
+        assert!(text.contains("does not apply"), "{text}");
+        for field in ["Current", "Set by"] {
+            assert!(!text.contains(field), "{field} printed: {text}");
+        }
     }
 
     #[test]

@@ -5,8 +5,9 @@
 privr is an offline command-line tool for Windows, macOS, and Linux.
 It previews local cleanup, checks privacy settings, and explains the evidence.
 On Windows it can apply supported changes and check which policy wins.
-Mac and Linux settings are read-only. The short check groups available
-manual steps by settings pane.
+On Linux, GNOME `org.gnome.desktop.privacy` user settings support verified
+apply and undo in an unprivileged live session; other Linux and Mac settings
+are read-only. The short check groups available manual steps by settings pane.
 Cleanup permanently deletes files.
 
 No telemetry, ads, account, or background service. Installation and updates
@@ -73,8 +74,9 @@ unattended `--yes` run. Interrupted or failed changes can leave recovery
 records. Regular `apply` and `clean` still keep their local journals.
 
 For read-only storage estimates, use `privr inspect firefox`, `privr inspect
-workspace` from a Cargo project, or `privr inspect homebrew` on a Mac.
-These commands never invoke a browser or package manager.
+workspace` from a Cargo project, `privr inspect packages` on Linux, or
+`privr inspect homebrew` on a Mac. These commands never invoke a browser or
+package manager.
 
 ### Choose what to clean
 

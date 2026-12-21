@@ -536,6 +536,10 @@ fn diagnose_with_storage_facts(
         Platform::Linux => vec![
             "bounded_file_reads".to_string(),
             "systemd_configuration_intent".to_string(),
+            "networkmanager_dbus".to_string(),
+            "avahi_reload_check".to_string(),
+            "gsettings".to_string(),
+            "kde_feedback".to_string(),
             "host_discovery".to_string(),
         ],
         Platform::Macos => vec![
@@ -752,9 +756,11 @@ mod tests {
         let text = report.to_text(&Ui::plain());
         assert!(text.contains("Linux omarchy (version unknown)"));
         assert_eq!(report.platform, "linux");
-        for unsupported in ["systemd_dbus", "gsettings", "sysfs", "pkexec"] {
+        for unsupported in ["systemd_dbus", "sysfs", "pkexec"] {
             assert!(!text.contains(unsupported), "{unsupported}");
         }
+        assert!(text.contains("networkmanager_dbus"));
+        assert!(text.contains("gsettings"));
         assert!(text.contains("compiled (live capability unverified)"));
     }
 

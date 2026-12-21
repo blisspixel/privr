@@ -451,7 +451,7 @@ pub enum Command {
     },
     /// Read-only storage inventory. No file names, commands or deletion.
     Inspect {
-        /// Firefox cache locations, the current Cargo workspace, or Homebrew.
+        /// Firefox cache locations, the current Cargo workspace, Homebrew (macOS), or Linux package caches.
         #[arg(value_enum)]
         scope: Inspection,
     },
@@ -638,6 +638,7 @@ pub enum Inspection {
     Firefox,
     Workspace,
     Homebrew,
+    Packages,
 }
 
 #[cfg(test)]

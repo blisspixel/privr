@@ -6,6 +6,16 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-21
+
+### Linux
+
+- Added verified user-scope `apply` and exact conflict-aware `rollback` for the three `org.gnome.desktop.privacy` controls (`gnome.crash-reporting.technical-problems`, `gnome.history.application-usage`, `gnome.history.recent-files`). Refuses under root, outside a confirmed live desktop session, or when locked by dconf policy. Validated end-to-end in an isolated `dbus-run-session` trial.
+- Added `privr inspect packages` for read-only storage estimates of standard Linux package caches (`pacman`, `yay`, `paru`, `apt`, `dnf`, `dnf5`) without running any package manager or deleting files.
+- Made `privr explain residue` platform-native on Linux and macOS instead of listing Windows-only examples.
+- Updated `privr doctor` on Linux to report the compiled `networkmanager_dbus`, `avahi_reload_check`, `gsettings`, and `kde_feedback` adapters.
+- Recorded native isolated Chromium cleanup qualification evidence (cache removed, profile and bookmarks preserved).
+
 ## 0.7.0 - 2026-12-21
 
 ### Tidy

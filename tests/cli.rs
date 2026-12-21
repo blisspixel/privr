@@ -237,13 +237,48 @@ fn doctor_does_not_trust_user_environment_for_privilege() {
     assert_eq!(root_label["privilege"], ordinary_label["privilege"]);
     assert_eq!(root_label["os"]["edition"], "not applicable");
     assert_eq!(root_label["schema"], 1);
+    let adapters = root_label["adapters"].as_array().expect("adapters");
     assert!(
-        !root_label["adapters"]
-            .as_array()
-            .expect("adapters")
+        !adapters
             .iter()
-            .any(|adapter| adapter == "systemd_dbus" || adapter == "gsettings")
+            .any(|adapter| adapter == "systemd_dbus" || adapter == "pkexec")
     );
+    assert!(adapters.iter().any(|adapter| adapter == "gsettings"));
+    assert!(
+        adapters
+            .iter()
+            .any(|adapter| adapter == "networkmanager_dbus")
+    );
+}
+
+#[test]
+fn inspect_packages_emits_schema_one_inventory_without_running_package_managers() {
+    let fixture = DoctorStorage::new();
+    let yay = fixture.0.join(".cache/yay/pkg-a");
+    std::fs::create_dir_all(&yay).unwrap();
+    std::fs::write(yay.join("archive.tar.zst"), b"abcdef").unwrap();
+    let output = fixture
+        .cleanup_command()
+        .env("XDG_CACHE_HOME", fixture.0.join(".cache"))
+        .args(["inspect", "packages", "--format", "json"])
+        .assert()
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["schema"], 1);
+    assert!(
+        report["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("No package manager was run")
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let locs = report["locations"].as_array().unwrap();
+        let yay_loc = locs.iter().find(|l| l["title"] == "yay AUR cache").unwrap();
+        assert_eq!(yay_loc["state"], "measured");
+        assert_eq!(yay_loc["files"], 1);
+        assert_eq!(yay_loc["bytes"], 6);
+    }
 }
 
 #[cfg(target_os = "linux")]

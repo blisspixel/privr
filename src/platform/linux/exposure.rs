@@ -253,13 +253,169 @@ pub fn gsettings(
             if writable {
                 Resolution::determined(state, ManagementSource::User)
             } else {
-                noted(
+                let mut res = noted(
                     Resolution::determined(state, ManagementSource::LocalPolicy),
                     "locked by dconf administrator policy",
-                )
+                );
+                res.write_guard =
+                    Some(crate::engine::evaluate::WriteGuard::ShadowedByMachinePolicy);
+                res
             }
         }
     }
+}
+
+/// Apply a user-scope GNOME privacy GSettings toggle (`false`) with preimage
+/// journaling and out-of-band readback verification.
+///
+/// Refuses under root, outside a confirmed live session, or when locked by
+/// dconf administrator policy.
+pub fn apply_gsettings(
+    reader: &Reader,
+    host: &crate::model::host::HostFacts,
+    key: GSettingsKey,
+    prepare: &mut crate::catalog::PrepareOperation<'_>,
+) -> Result<(), String> {
+    use crate::model::host::Fact;
+    if host.session.live_session != Fact::Known(true) || host.elevated != Fact::Known(false) {
+        return Err(
+            "Refused: GSettings changes require an unprivileged live desktop session.".to_owned(),
+        );
+    }
+    let (schema, name) = key.schema_and_key();
+    match reader.gsettings(key, host) {
+        Some(GSettingsRecord::Value {
+            enabled: true,
+            writable: true,
+        }) => {}
+        Some(GSettingsRecord::Value {
+            writable: false, ..
+        }) => {
+            return Err("Refused: setting is locked by dconf administrator policy.".to_owned());
+        }
+        Some(GSettingsRecord::Value { enabled: false, .. }) => {
+            return Err("Refused: setting is already disabled.".to_owned());
+        }
+        _ => {
+            return Err(
+                "Refused: could not establish current GSettings state before writing.".to_owned(),
+            );
+        }
+    }
+    if !matches!(reader, Reader::Live) {
+        return Err("Refused: cannot write to a recorded GSettings fixture.".to_owned());
+    }
+    prepare(crate::catalog::AppliedOp {
+        target_key: format!("gsettings:{schema}:{name}"),
+        preimage: Some(RawValue::new(ValueKind::Bool, vec![1])),
+        postimage: RawValue::new(ValueKind::Bool, vec![0]),
+    })?;
+    write_live_gsettings_bool(schema, name, false)
+}
+
+/// Restore a user-scope GNOME privacy GSettings toggle only when current state
+/// still matches the recorded postimage and remains writable.
+pub fn rollback_gsettings(
+    reader: &Reader,
+    host: &crate::model::host::HostFacts,
+    key: GSettingsKey,
+    op: &crate::journal::OperationJournal,
+) -> Result<bool, String> {
+    use crate::model::host::Fact;
+    if host.session.live_session != Fact::Known(true) || host.elevated != Fact::Known(false) {
+        return Err(
+            "Refused: GSettings rollback requires an unprivileged live desktop session.".to_owned(),
+        );
+    }
+    let (schema, name) = key.schema_and_key();
+    let expected_key = format!("gsettings:{schema}:{name}");
+    if op.target_key != expected_key {
+        return Err(format!(
+            "Refused: journal target '{}' does not match '{expected_key}'.",
+            op.target_key
+        ));
+    }
+    let expected_post = decode_bool_value(&op.postimage)
+        .ok_or_else(|| "Refused: journal postimage is not a boolean.".to_owned())?;
+    let restore_to = op
+        .preimage
+        .as_ref()
+        .and_then(decode_bool_value)
+        .ok_or_else(|| "Refused: journal preimage is missing or not a boolean.".to_owned())?;
+    match reader.gsettings(key, host) {
+        Some(GSettingsRecord::Value { enabled, .. }) if !op.verified && enabled == restore_to => {
+            // An unverified operation that never took effect needs no write
+            // and must not block rolling back earlier operations in the same
+            // transaction.
+            return Ok(false);
+        }
+        Some(GSettingsRecord::Value {
+            enabled,
+            writable: true,
+        }) if enabled == expected_post => {}
+        Some(GSettingsRecord::Value {
+            writable: false, ..
+        }) => {
+            return Err(
+                "Conflict: setting is now locked by dconf administrator policy.".to_owned(),
+            );
+        }
+        Some(GSettingsRecord::Value { .. }) => {
+            return Err(
+                "Conflict: setting was modified externally since privr changed it.".to_owned(),
+            );
+        }
+        _ => {
+            return Err("Refused: could not read current GSettings state for rollback.".to_owned());
+        }
+    }
+    if !matches!(reader, Reader::Live) {
+        return Err("Refused: cannot write to a recorded GSettings fixture.".to_owned());
+    }
+    write_live_gsettings_bool(schema, name, restore_to)?;
+    Ok(true)
+}
+
+fn decode_bool_value(value: &RawValue) -> Option<bool> {
+    if value.kind != ValueKind::Bool || value.bytes.len() != 1 {
+        return None;
+    }
+    match value.bytes[0] {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+fn write_live_gsettings_bool(schema: &str, key: &str, value: bool) -> Result<(), String> {
+    let Some(binary) = ["/usr/bin/gsettings", "/bin/gsettings"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+    else {
+        return Err("Cannot locate gsettings binary.".to_owned());
+    };
+    let literal = if value { "true" } else { "false" };
+    // Capture stdout/stderr so GLib/dconf diagnostics never leak into JSON or
+    // MCP stdio streams.
+    let output = Command::new(binary)
+        .args(["set", schema, key, literal])
+        .output()
+        .map_err(|_| "Failed to invoke gsettings set.".to_owned())?;
+    if !output.status.success() {
+        return Err("gsettings set returned a non-zero exit status.".to_owned());
+    }
+    let readback = Command::new(binary)
+        .args(["get", schema, key])
+        .output()
+        .map_err(|_| "Failed to verify GSettings value after writing.".to_owned())?;
+    if !readback.status.success() || readback.stdout.len() > MAX_COMMAND_BYTES {
+        return Err("Could not read back GSettings value after writing.".to_owned());
+    }
+    let observed = parse_gsettings_bool(&String::from_utf8_lossy(&readback.stdout));
+    if observed != Some(value) {
+        return Err("GSettings readback did not match the written value.".to_owned());
+    }
+    Ok(())
 }
 
 pub fn kde_feedback(files: &KdeFeedbackFiles) -> Resolution {
@@ -2991,5 +3147,163 @@ mod tests {
         assert_eq!(parse_gsettings_bool("true\n"), Some(true));
         assert_eq!(parse_gsettings_bool("false\n"), Some(false));
         assert_eq!(parse_gsettings_bool("1\n"), None);
+        assert_eq!(
+            decode_bool_value(&RawValue::new(ValueKind::Bool, vec![0])),
+            Some(false)
+        );
+        assert_eq!(
+            decode_bool_value(&RawValue::new(ValueKind::Bool, vec![1])),
+            Some(true)
+        );
+        assert_eq!(
+            decode_bool_value(&RawValue::new(ValueKind::Bool, vec![2])),
+            None
+        );
+        assert_eq!(decode_bool_value(&RawValue::u32(1)), None);
+    }
+
+    #[test]
+    fn gsettings_apply_and_rollback_enforce_session_root_lock_and_conflict_guards() {
+        let mut root_host = crate::test_context::host("ubuntu", "gnome");
+        root_host.elevated = crate::model::host::Fact::Known(true);
+        let mut no_session = crate::test_context::host("ubuntu", "gnome");
+        no_session.session.live_session = crate::model::host::Fact::Unknown;
+        let mut user_host = crate::test_context::host("ubuntu", "gnome");
+        user_host.elevated = crate::model::host::Fact::Known(false);
+
+        let reader_with = |rec: GSettingsRecord| {
+            let mut map = BTreeMap::new();
+            map.insert(GSettingsKey::RememberRecentFiles, rec);
+            Reader::recorded_with_exposure(
+                BTreeMap::new(),
+                BTreeMap::new(),
+                ExposureRecords {
+                    gsettings: map,
+                    ..ExposureRecords::default()
+                },
+            )
+        };
+        let mut noop = |_: crate::catalog::AppliedOp| Ok(());
+
+        // Root and unconfirmed sessions are always refused before reading/writing.
+        let enabled_reader = reader_with(GSettingsRecord::Value {
+            enabled: true,
+            writable: true,
+        });
+        assert!(
+            apply_gsettings(
+                &enabled_reader,
+                &root_host,
+                GSettingsKey::RememberRecentFiles,
+                &mut noop
+            )
+            .unwrap_err()
+            .contains("unprivileged live desktop session")
+        );
+        assert!(
+            apply_gsettings(
+                &enabled_reader,
+                &no_session,
+                GSettingsKey::RememberRecentFiles,
+                &mut noop
+            )
+            .unwrap_err()
+            .contains("unprivileged live desktop session")
+        );
+
+        // dconf lock is refused both in apply and via ShadowedByMachinePolicy guard.
+        let locked_reader = reader_with(GSettingsRecord::Value {
+            enabled: true,
+            writable: false,
+        });
+        assert_eq!(
+            gsettings(
+                &locked_reader,
+                &user_host,
+                GSettingsKey::RememberRecentFiles
+            )
+            .write_guard,
+            Some(crate::engine::evaluate::WriteGuard::ShadowedByMachinePolicy)
+        );
+        assert!(
+            apply_gsettings(
+                &locked_reader,
+                &user_host,
+                GSettingsKey::RememberRecentFiles,
+                &mut noop
+            )
+            .unwrap_err()
+            .contains("locked by dconf")
+        );
+
+        // Already disabled is refused.
+        let disabled_reader = reader_with(GSettingsRecord::Value {
+            enabled: false,
+            writable: true,
+        });
+        assert!(
+            apply_gsettings(
+                &disabled_reader,
+                &user_host,
+                GSettingsKey::RememberRecentFiles,
+                &mut noop
+            )
+            .unwrap_err()
+            .contains("already disabled")
+        );
+
+        // Rollback conflict detection: modified externally, locked, or wrong target key.
+        let op = crate::journal::OperationJournal {
+            control_id: "gnome.history.recent-files".to_owned(),
+            target_key: "gsettings:org.gnome.desktop.privacy:remember-recent-files".to_owned(),
+            preimage: Some(RawValue::new(ValueKind::Bool, vec![1])),
+            postimage: RawValue::new(ValueKind::Bool, vec![0]),
+            verified: true,
+        };
+        assert!(
+            rollback_gsettings(
+                &enabled_reader,
+                &user_host,
+                GSettingsKey::RememberRecentFiles,
+                &op
+            )
+            .unwrap_err()
+            .contains("Conflict")
+        );
+        assert!(
+            rollback_gsettings(
+                &locked_reader,
+                &user_host,
+                GSettingsKey::RememberRecentFiles,
+                &op
+            )
+            .unwrap_err()
+            .contains("locked by dconf")
+        );
+        // An unverified operation still at its preimage is a no-op (Ok(false)),
+        // so it never blocks rolling back earlier controls in the same transaction.
+        let mut unverified_op = op.clone();
+        unverified_op.verified = false;
+        assert_eq!(
+            rollback_gsettings(
+                &enabled_reader,
+                &user_host,
+                GSettingsKey::RememberRecentFiles,
+                &unverified_op
+            ),
+            Ok(false)
+        );
+        let mut wrong_op = op.clone();
+        wrong_op.target_key = "gsettings:org.gnome.desktop.privacy:other".to_owned();
+        assert!(
+            rollback_gsettings(
+                &disabled_reader,
+                &user_host,
+                GSettingsKey::RememberRecentFiles,
+                &wrong_op
+            )
+            .unwrap_err()
+            .contains("does not match")
+        );
     }
 }

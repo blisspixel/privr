@@ -23,7 +23,7 @@ second call.
 privr
 privr tidy [--preview] [--yes] [--details] [--files-only | --settings-only] [--exclude <category-or-id>]...
 privr tidy [--preview] [--yes] [--details] --only <id> [--only <id>]...
-privr inspect <firefox|workspace|homebrew>
+privr inspect <firefox|workspace|homebrew|packages>
 privr check [<section>] [--details] [--profile <name> | --policy <path>] [--control <id-or-prefix>]
             [--section <name>] [--all]
 privr explain [<control-id-or-topic>]
@@ -366,6 +366,9 @@ null totals. These results confer no deletion rights.
   No job scratch is inspected.
 - `homebrew` measures the default Mac downloads cache. A custom root is
   skipped. Compare with `brew cleanup -n` on a trusted installation.
+- `packages` measures standard Linux package cache directories (`pacman`,
+  `yay`, `paru`, `apt`, `dnf`, `dnf5`) read-only without running any package
+  manager. Use the distribution's own tool to prune safely.
 
 ## `clean` (alias: `purge`)
 

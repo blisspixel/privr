@@ -530,7 +530,7 @@ pub fn controls() -> Vec<Control> {
                 reversibility: Reversibility::Exact,
                 maturity: Maturity::Automated,
                 verified_through: None,
-                remediation: Remediation::AuditOnly,
+                remediation: Remediation::Automatic,
                 remediation_reason: None,
                 min_profile: Profile::Baseline,
                 requires_elevation: false,
@@ -554,8 +554,22 @@ pub fn controls() -> Vec<Control> {
                     crate::platform::linux::exposure::GSettingsKey::ReportTechnicalProblems,
                 )
             },
-            apply: None,
-            rollback: None,
+            apply: Some(|ctx, prepare| {
+                crate::platform::linux::exposure::apply_gsettings(
+                    ctx.linux,
+                    ctx.host,
+                    crate::platform::linux::exposure::GSettingsKey::ReportTechnicalProblems,
+                    prepare,
+                )
+            }),
+            rollback: Some(|ctx, op| {
+                crate::platform::linux::exposure::rollback_gsettings(
+                    ctx.linux,
+                    ctx.host,
+                    crate::platform::linux::exposure::GSettingsKey::ReportTechnicalProblems,
+                    op,
+                )
+            }),
         },
         Control {
             spec: ControlSpec {
@@ -575,7 +589,7 @@ pub fn controls() -> Vec<Control> {
                 reversibility: Reversibility::Exact,
                 maturity: Maturity::Automated,
                 verified_through: None,
-                remediation: Remediation::AuditOnly,
+                remediation: Remediation::Automatic,
                 remediation_reason: None,
                 min_profile: Profile::Strict,
                 requires_elevation: false,
@@ -596,8 +610,22 @@ pub fn controls() -> Vec<Control> {
                     crate::platform::linux::exposure::GSettingsKey::RememberAppUsage,
                 )
             },
-            apply: None,
-            rollback: None,
+            apply: Some(|ctx, prepare| {
+                crate::platform::linux::exposure::apply_gsettings(
+                    ctx.linux,
+                    ctx.host,
+                    crate::platform::linux::exposure::GSettingsKey::RememberAppUsage,
+                    prepare,
+                )
+            }),
+            rollback: Some(|ctx, op| {
+                crate::platform::linux::exposure::rollback_gsettings(
+                    ctx.linux,
+                    ctx.host,
+                    crate::platform::linux::exposure::GSettingsKey::RememberAppUsage,
+                    op,
+                )
+            }),
         },
         Control {
             spec: ControlSpec {
@@ -617,7 +645,7 @@ pub fn controls() -> Vec<Control> {
                 reversibility: Reversibility::Exact,
                 maturity: Maturity::Automated,
                 verified_through: None,
-                remediation: Remediation::AuditOnly,
+                remediation: Remediation::Automatic,
                 remediation_reason: None,
                 min_profile: Profile::Strict,
                 requires_elevation: false,
@@ -652,8 +680,22 @@ pub fn controls() -> Vec<Control> {
                     res
                 }
             },
-            apply: None,
-            rollback: None,
+            apply: Some(|ctx, prepare| {
+                crate::platform::linux::exposure::apply_gsettings(
+                    ctx.linux,
+                    ctx.host,
+                    crate::platform::linux::exposure::GSettingsKey::RememberRecentFiles,
+                    prepare,
+                )
+            }),
+            rollback: Some(|ctx, op| {
+                crate::platform::linux::exposure::rollback_gsettings(
+                    ctx.linux,
+                    ctx.host,
+                    crate::platform::linux::exposure::GSettingsKey::RememberRecentFiles,
+                    op,
+                )
+            }),
         },
         Control {
             spec: ControlSpec {

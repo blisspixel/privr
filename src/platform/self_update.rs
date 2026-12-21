@@ -10,6 +10,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static STAGED_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Whether the running executable must be moved aside before installing.
 pub(crate) const MOVE_ASIDE_REQUIRED: bool = cfg!(windows);
@@ -98,22 +101,76 @@ pub(crate) fn move_aside(exe: &Path) -> io::Result<MovedAside> {
     })
 }
 
-/// Sibling path a replacement executable is staged at before the swap.
+/// Unique sibling path a replacement executable is staged at before the swap.
 fn staged_path(exe: &Path) -> PathBuf {
+    let seq = STAGED_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut name = OsString::from(".");
     name.push(exe.file_name().unwrap_or_default());
-    name.push(".new");
+    name.push(format!(".new.{}.{seq}", std::process::id()));
     exe.with_file_name(name)
 }
 
 #[cfg(unix)]
-fn make_executable(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+fn target_unix_mode(exe: &Path) -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(exe)
+        .map(|meta| (meta.mode() & 0o777) | 0o100)
+        .unwrap_or(0o755)
 }
 
-#[cfg(not(unix))]
-fn make_executable(_path: &Path) -> io::Result<()> {
+fn open_staged_file(staged: &Path, #[cfg(unix)] mode: u32) -> io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode);
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        const O_NOFOLLOW: i32 = 0x8000;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        const O_NOFOLLOW: i32 = 0x20000;
+        #[cfg(target_os = "macos")]
+        const O_NOFOLLOW: i32 = 0x0100;
+        #[cfg(any(
+            all(
+                target_os = "linux",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ),
+            target_os = "macos"
+        ))]
+        opts.custom_flags(O_NOFOLLOW);
+    }
+
+    opts.open(staged)
+}
+
+fn stage_replacement(exe: &Path, new: &Path, staged: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    let mode = target_unix_mode(exe);
+    #[cfg(not(unix))]
+    let _ = exe;
+
+    let mut src = fs::File::open(new)?;
+    let mut dst = open_staged_file(
+        staged,
+        #[cfg(unix)]
+        mode,
+    )?;
+    io::copy(&mut src, &mut dst)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        dst.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    dst.sync_all()?;
     Ok(())
 }
 
@@ -139,11 +196,7 @@ pub(crate) fn replace_executable(exe: &Path, new: &Path) -> Result<(), ReplaceFa
         note: format!("{what} failed ({error}); the previous executable was not changed"),
         previous_intact: true,
     };
-    let _ = fs::remove_file(&staged);
-    let staging = fs::copy(new, &staged)
-        .and_then(|_| make_executable(&staged))
-        .and_then(|()| fs::OpenOptions::new().write(true).open(&staged)?.sync_all());
-    if let Err(error) = staging {
+    if let Err(error) = stage_replacement(exe, new, &staged) {
         let _ = fs::remove_file(&staged);
         return Err(unchanged("staging the new executable", error));
     }
@@ -209,6 +262,44 @@ fn private_dir_builder() -> fs::DirBuilder {
     fs::DirBuilder::new()
 }
 
+/// Accept only an absolute local `X:\Dir` path that is not a drive root.
+#[cfg(any(windows, test))]
+fn validated_windows_system_root(raw: &str) -> Option<PathBuf> {
+    let raw = raw.trim().trim_end_matches('\\');
+    let bytes = raw.as_bytes();
+    let well_formed = bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\'
+        && !raw.contains("..")
+        && !raw.contains('/');
+    well_formed.then(|| PathBuf::from(raw))
+}
+
+/// Resolve the Windows directory from the machine registry rather than the
+/// mutable `SystemRoot` environment variable, falling back to `C:\Windows`
+/// only when the registry value cannot be read.
+#[cfg(windows)]
+fn windows_system_root() -> PathBuf {
+    windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .ok()
+        .and_then(|key| key.get_string("SystemRoot").ok())
+        .and_then(|raw| validated_windows_system_root(&raw))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+}
+
+#[cfg(windows)]
+fn is_non_reparse_file(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    fs::symlink_metadata(path).is_ok_and(|meta| {
+        meta.is_file()
+            && !meta.file_type().is_symlink()
+            && (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+    })
+}
+
 /// A system tool invoked with fixed arguments, by `privr update`, elevation,
 /// cleanup, and TRIM.
 ///
@@ -231,22 +322,23 @@ pub(crate) fn system_tool(name: &str) -> io::Result<PathBuf> {
             "system tool name must be a plain relative name",
         ));
     }
-    if cfg!(windows) {
-        let root = absolute(std::env::var_os("SystemRoot"))
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    #[cfg(windows)]
+    {
+        let root = windows_system_root();
         let mut tool = root.join("System32");
         for part in name.split('/') {
             tool.push(part);
         }
         tool.set_extension("exe");
-        if tool.is_file() {
+        if is_non_reparse_file(&tool) {
             return Ok(tool);
         }
-        return Err(io::Error::new(
+        Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("the Windows system copy of {name}.exe is missing"),
-        ));
+        ))
     }
+    #[cfg(not(windows))]
     Ok(PathBuf::from(name.rsplit('/').next().unwrap_or(name)))
 }
 
@@ -332,6 +424,14 @@ mod tests {
         fs::remove_dir_all(&dir).expect("clean up");
     }
 
+    fn has_staged_files(dir: &Path, exe_name: &str) -> bool {
+        let prefix = format!(".{exe_name}.new");
+        fs::read_dir(dir)
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+    }
+
     #[test]
     fn replace_executable_swaps_in_a_copy_and_leaves_no_staging_file() {
         let dir = create_scratch_dir().expect("scratch");
@@ -342,7 +442,7 @@ mod tests {
 
         replace_executable(&exe, &new).expect("replace");
         assert_eq!(fs::read(&exe).expect("read exe"), b"replacement");
-        assert!(!staged_path(&exe).exists());
+        assert!(!has_staged_files(&dir, "privr.exe"));
         assert!(
             new.exists(),
             "the source of the copy is left for the caller"
@@ -364,9 +464,79 @@ mod tests {
         assert!(failure.previous_intact);
         assert!(failure.note.contains("not changed"), "{}", failure.note);
         assert_eq!(fs::read(&exe).expect("read exe"), b"previous");
-        assert!(!staged_path(&exe).exists());
+        assert!(!has_staged_files(&dir, "privr.exe"));
         assert!(!old_path(&exe).exists());
         fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn replace_executable_ignores_planted_predictable_staging_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = create_scratch_dir().expect("scratch");
+        let exe = dir.join("privr");
+        let new = dir.join("download");
+        let sentinel = dir.join("sentinel");
+        let planted_link = dir.join(".privr.new");
+
+        fs::write(&exe, b"previous").expect("write exe");
+        fs::write(&new, b"replacement").expect("write new");
+        fs::write(&sentinel, b"untouched").expect("write sentinel");
+        symlink(&sentinel, &planted_link).expect("plant symlink");
+
+        replace_executable(&exe, &new).expect("replace must succeed");
+        assert_eq!(fs::read(&exe).expect("read exe"), b"replacement");
+        assert_eq!(
+            fs::read(&sentinel).expect("read sentinel"),
+            b"untouched",
+            "planted symlink target must never be overwritten"
+        );
+        fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn replace_executable_preserves_restrictive_unix_permissions() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let dir = create_scratch_dir().expect("scratch");
+        let exe = dir.join("privr");
+        let new = dir.join("download");
+        fs::write(&exe, b"previous").expect("write exe");
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        fs::write(&new, b"replacement").expect("write new");
+
+        replace_executable(&exe, &new).expect("replace");
+        let meta = fs::symlink_metadata(&exe).expect("metadata");
+        assert_eq!(
+            meta.mode() & 0o777,
+            0o700,
+            "0o700 binary must retain 0o700 permissions after replacement"
+        );
+        fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
+    fn validated_windows_system_root_accepts_only_local_drive_directories() {
+        assert_eq!(
+            validated_windows_system_root(r"C:\Windows"),
+            Some(PathBuf::from(r"C:\Windows"))
+        );
+        assert_eq!(
+            validated_windows_system_root(r"D:\Windows\"),
+            Some(PathBuf::from(r"D:\Windows"))
+        );
+        for bad in [
+            "",
+            r"C:\",
+            r"\\attacker\share\Windows",
+            r"C:\Windows\..\Evil",
+            r"C:/Windows",
+            "relative",
+        ] {
+            assert_eq!(validated_windows_system_root(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

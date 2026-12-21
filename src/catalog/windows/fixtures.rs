@@ -44,6 +44,10 @@ struct RecordedRead {
     evidence: Evidence,
 }
 
+fn default_honored() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Expected {
@@ -51,6 +55,8 @@ struct Expected {
     source: ManagementSource,
     uncertainty: Option<Uncertainty>,
     ineffective: Option<Ineffective>,
+    #[serde(default = "default_honored")]
+    honored: bool,
     outcome: Outcome,
     support: Support,
     remediation: Remediation,
@@ -367,7 +373,10 @@ fn replay(control: Control, files: &[(&str, &str)], setting: Target, policy: Tar
             resolution.ineffective, expected.ineffective,
             "{name}: ineffective"
         );
-        assert!(resolution.honored, "{name}: unexpected inert interface");
+        assert_eq!(
+            resolution.honored, expected.honored,
+            "{name}: unexpected honored state"
+        );
         assert_eq!(resolution.effect, Effect::Active, "{name}: effect");
         match expected.note_contains {
             Some(text) => assert!(

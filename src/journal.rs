@@ -242,16 +242,24 @@ pub fn transactions_dir() -> Result<PathBuf, std::io::Error> {
     }
     #[cfg(target_os = "macos")]
     {
-        let home = crate::platform::xdg::home_dir();
-        if crate::platform::xdg::link_free_root(home.as_deref(), &primary).is_none() {
-            return Err(storage_failure(
-                &primary,
-                "symlink",
-                "directory component is a symbolic link",
-                "Set XDG_DATA_HOME to an absolute, private directory without symbolic links.",
-            ));
+        // Check `transactions`, `state`, `privr`, and the base root itself
+        // without rejecting OS-level symlinks above it (such as `/var` ->
+        // `/private/var` on macOS).
+        let mut cursor = primary.as_path();
+        for _ in 0..4 {
+            ensure_dir_not_symlink(cursor).map_err(|_| {
+                storage_failure(
+                    &primary,
+                    "symlink",
+                    "directory component is a symbolic link",
+                    "Set XDG_DATA_HOME to an absolute, private directory without symbolic links.",
+                )
+            })?;
+            let Some(parent) = cursor.parent() else {
+                break;
+            };
+            cursor = parent;
         }
-        ensure_dir_not_symlink(&primary)?;
     }
     #[cfg(windows)]
     {

@@ -153,20 +153,38 @@ pub fn today_iso() -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+fn is_valid_profile_version(version: &str) -> bool {
+    !version.is_empty()
+        && !version.starts_with('.')
+        && !version.ends_with('.')
+        && !version.contains("..")
+        && version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+}
+
 /// Parse an inheritance profile target from string.
 pub fn parse_extends(extends: &str) -> Result<Profile, String> {
     let trimmed = extends.trim().trim_matches('"');
     let lower = trimmed.to_ascii_lowercase();
-    if lower == "baseline" || lower.starts_with("builtin:baseline") {
-        Ok(Profile::Baseline)
-    } else if lower == "strict" || lower.starts_with("builtin:strict") {
-        Ok(Profile::Strict)
-    } else if lower == "restrictive" || lower.starts_with("builtin:restrictive") {
-        Ok(Profile::Restrictive)
+    let profile_name = if let Some(rest) = lower.strip_prefix("builtin:") {
+        match rest.split_once('@') {
+            Some((name, version)) if is_valid_profile_version(version) => name,
+            Some(_) => {
+                return Err(format!(
+                    "unknown or unsupported profile inheritance '{trimmed}', expected 'baseline', 'strict', or 'restrictive'"
+                ));
+            }
+            None => rest,
+        }
     } else {
-        Err(format!(
+        lower.as_str()
+    };
+    match profile_name {
+        "baseline" => Ok(Profile::Baseline),
+        "strict" => Ok(Profile::Strict),
+        "restrictive" => Ok(Profile::Restrictive),
+        _ => Err(format!(
             "unknown or unsupported profile inheritance '{trimmed}', expected 'baseline', 'strict', or 'restrictive'"
-        ))
+        )),
     }
 }
 
@@ -184,6 +202,7 @@ pub fn parse_mode(mode: &str) -> Result<Mode, String> {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PolicyJson {
     schema: u32,
     extends: String,
@@ -194,17 +213,86 @@ struct PolicyJson {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ControlOverrideJson {
     mode: Option<String>,
     desired: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PolicyExceptionJson {
     control: String,
     accepted: String,
     reason: String,
     expires: String,
+}
+
+struct NoDuplicateKeys;
+
+impl<'de> serde::Deserialize<'de> for NoDuplicateKeys {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = NoDuplicateKeys;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("any valid JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, _v: bool) -> Result<Self::Value, E> {
+                Ok(NoDuplicateKeys)
+            }
+
+            fn visit_i64<E>(self, _v: i64) -> Result<Self::Value, E> {
+                Ok(NoDuplicateKeys)
+            }
+
+            fn visit_u64<E>(self, _v: u64) -> Result<Self::Value, E> {
+                Ok(NoDuplicateKeys)
+            }
+
+            fn visit_f64<E>(self, _v: f64) -> Result<Self::Value, E> {
+                Ok(NoDuplicateKeys)
+            }
+
+            fn visit_str<E>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(NoDuplicateKeys)
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(NoDuplicateKeys)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                while seq.next_element::<NoDuplicateKeys>()?.is_some() {}
+                Ok(NoDuplicateKeys)
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut seen = BTreeSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(key.clone()) {
+                        return Err(serde::de::Error::custom(format!("duplicate key '{key}'")));
+                    }
+                    let _: NoDuplicateKeys = map.next_value()?;
+                }
+                Ok(NoDuplicateKeys)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 /// The largest policy or saved report file privr reads. Real policies are a
@@ -304,6 +392,9 @@ fn parse_toml_value(raw: &str) -> Result<String, String> {
 
 impl CustomPolicy {
     fn from_json_str(content: &str) -> Result<Self, String> {
+        serde_json::from_str::<NoDuplicateKeys>(content)
+            .map_err(|e| format!("privr: invalid policy JSON: {e}"))?;
+
         let raw: PolicyJson = serde_json::from_str(content)
             .map_err(|e| format!("privr: invalid policy JSON: {e}"))?;
 
@@ -359,6 +450,14 @@ impl CustomPolicy {
             Exception,
         }
 
+        #[derive(Default)]
+        struct RawException {
+            control: Option<String>,
+            accepted: Option<String>,
+            reason: Option<String>,
+            expires: Option<String>,
+        }
+
         let mut schema: Option<u32> = None;
         let mut extends: Option<String> = None;
         let mut controls: BTreeMap<String, ControlOverride> = BTreeMap::new();
@@ -369,24 +468,27 @@ impl CustomPolicy {
             mode: None,
             desired: None,
         };
-        let mut current_ex = PolicyException {
-            control: String::new(),
-            accepted: String::new(),
-            reason: String::new(),
-            expires: String::new(),
+        let mut current_ex = RawException::default();
+
+        let flush_control = |id: &str,
+                             ov: &ControlOverride,
+                             controls: &mut BTreeMap<String, ControlOverride>|
+         -> Result<(), String> {
+            if !id.is_empty() && controls.insert(id.to_string(), ov.clone()).is_some() {
+                return Err(format!(
+                    "privr: duplicate control override for '{id}' in policy file"
+                ));
+            }
+            Ok(())
         };
 
-        let flush_control =
-            |id: &str, ov: &ControlOverride, controls: &mut BTreeMap<String, ControlOverride>| {
-                if !id.is_empty() {
-                    controls.insert(id.to_string(), ov.clone());
-                }
-            };
-
-        let flush_exception = |ex: &PolicyException, exceptions: &mut Vec<PolicyException>| {
-            if !ex.control.is_empty() {
-                exceptions.push(ex.clone());
-            }
+        let flush_exception = |ex: &RawException, exceptions: &mut Vec<PolicyException>| {
+            exceptions.push(PolicyException {
+                control: ex.control.clone().unwrap_or_default(),
+                accepted: ex.accepted.clone().unwrap_or_default(),
+                reason: ex.reason.clone().unwrap_or_default(),
+                expires: ex.expires.clone().unwrap_or_default(),
+            });
         };
 
         for (line_no, raw_line) in content.lines().enumerate() {
@@ -416,7 +518,7 @@ impl CustomPolicy {
             if is_header && line_clean == "[[exceptions]]" {
                 match current_section {
                     Section::Control(ref id) => {
-                        flush_control(id, &current_override, &mut controls);
+                        flush_control(id, &current_override, &mut controls)?;
                     }
                     Section::Exception => {
                         flush_exception(&current_ex, &mut exceptions);
@@ -424,19 +526,14 @@ impl CustomPolicy {
                     Section::TopLevel => {}
                 }
                 current_section = Section::Exception;
-                current_ex = PolicyException {
-                    control: String::new(),
-                    accepted: String::new(),
-                    reason: String::new(),
-                    expires: String::new(),
-                };
+                current_ex = RawException::default();
                 continue;
             }
 
             if is_header && line_clean.starts_with('[') && line_clean.ends_with(']') {
                 match current_section {
                     Section::Control(ref id) => {
-                        flush_control(id, &current_override, &mut controls);
+                        flush_control(id, &current_override, &mut controls)?;
                     }
                     Section::Exception => {
                         flush_exception(&current_ex, &mut exceptions);
@@ -450,6 +547,12 @@ impl CustomPolicy {
                     if id.is_empty() {
                         return Err(format!(
                             "privr: line {}: empty control identifier in [controls.X]",
+                            line_no + 1
+                        ));
+                    }
+                    if controls.contains_key(&id) {
+                        return Err(format!(
+                            "privr: line {}: duplicate control override for '{id}'",
                             line_no + 1
                         ));
                     }
@@ -481,6 +584,12 @@ impl CustomPolicy {
             match current_section {
                 Section::TopLevel => {
                     if key == "schema" {
+                        if schema.is_some() {
+                            return Err(format!(
+                                "privr: line {}: duplicate top-level field 'schema'",
+                                line_no + 1
+                            ));
+                        }
                         let parsed: u32 = val.parse().map_err(|_| {
                             format!(
                                 "privr: line {}: invalid schema integer '{val}'",
@@ -489,6 +598,12 @@ impl CustomPolicy {
                         })?;
                         schema = Some(parsed);
                     } else if key == "extends" {
+                        if extends.is_some() {
+                            return Err(format!(
+                                "privr: line {}: duplicate top-level field 'extends'",
+                                line_no + 1
+                            ));
+                        }
                         extends = Some(val);
                     } else {
                         return Err(format!(
@@ -499,8 +614,20 @@ impl CustomPolicy {
                 }
                 Section::Control(_) => {
                     if key == "mode" {
+                        if current_override.mode.is_some() {
+                            return Err(format!(
+                                "privr: line {}: duplicate control field 'mode'",
+                                line_no + 1
+                            ));
+                        }
                         current_override.mode = Some(parse_mode(&val)?);
                     } else if key == "desired" {
+                        if current_override.desired.is_some() {
+                            return Err(format!(
+                                "privr: line {}: duplicate control field 'desired'",
+                                line_no + 1
+                            ));
+                        }
                         current_override.desired = Some(val);
                     } else {
                         return Err(format!(
@@ -510,20 +637,25 @@ impl CustomPolicy {
                     }
                 }
                 Section::Exception => {
-                    if key == "control" {
-                        current_ex.control = val;
-                    } else if key == "accepted" {
-                        current_ex.accepted = val;
-                    } else if key == "reason" {
-                        current_ex.reason = val;
-                    } else if key == "expires" {
-                        current_ex.expires = val;
-                    } else {
+                    let slot = match key {
+                        "control" => &mut current_ex.control,
+                        "accepted" => &mut current_ex.accepted,
+                        "reason" => &mut current_ex.reason,
+                        "expires" => &mut current_ex.expires,
+                        _ => {
+                            return Err(format!(
+                                "privr: line {}: unknown exception field '{key}'",
+                                line_no + 1
+                            ));
+                        }
+                    };
+                    if slot.is_some() {
                         return Err(format!(
-                            "privr: line {}: unknown exception field '{key}'",
+                            "privr: line {}: duplicate exception field '{key}'",
                             line_no + 1
                         ));
                     }
+                    *slot = Some(val);
                 }
             }
         }
@@ -531,7 +663,7 @@ impl CustomPolicy {
         // Final flush
         match current_section {
             Section::Control(ref id) => {
-                flush_control(id, &current_override, &mut controls);
+                flush_control(id, &current_override, &mut controls)?;
             }
             Section::Exception => {
                 flush_exception(&current_ex, &mut exceptions);
@@ -563,11 +695,23 @@ impl CustomPolicy {
 
     /// Validate the policy against compiled catalogue rules.
     pub fn validate(&self) -> Result<(), String> {
-        // Control overrides must reference existing controls
-        for id in self.controls.keys() {
+        // Control overrides must reference existing controls and carry a valid override.
+        for (id, ov) in &self.controls {
             if !crate::catalog::is_known_control_id(id) {
                 return Err(format!(
                     "privr: unknown control identifier '{id}' in policy file"
+                ));
+            }
+            if ov.mode.is_none() && ov.desired.is_none() {
+                return Err(format!(
+                    "privr: empty control override for '{id}' in policy file"
+                ));
+            }
+            if let Some(desired) = &ov.desired
+                && (desired.trim().is_empty() || desired != desired.trim())
+            {
+                return Err(format!(
+                    "privr: invalid desired state '{desired}' for control '{id}' in policy file"
                 ));
             }
         }
@@ -889,5 +1033,200 @@ expires = "2028-06-30" # expiration date
             spec.remediation,
             crate::model::outcome::Remediation::AuditOnly
         );
+    }
+
+    #[test]
+    fn reject_duplicate_toml_tables_and_keys() {
+        let dup_control = r#"
+schema = 1
+extends = "baseline"
+
+[controls."windows.advertising.id"]
+mode = "enforce"
+
+[controls."windows.advertising.id"]
+mode = "ignore"
+"#;
+        assert!(
+            CustomPolicy::from_str(dup_control)
+                .expect_err("duplicate control table")
+                .contains("duplicate control override")
+        );
+
+        let dup_extends = r#"
+schema = 1
+extends = "baseline"
+extends = "strict"
+"#;
+        assert!(
+            CustomPolicy::from_str(dup_extends)
+                .expect_err("duplicate extends")
+                .contains("duplicate top-level field 'extends'")
+        );
+
+        let dup_mode = r#"
+schema = 1
+extends = "baseline"
+
+[controls."windows.advertising.id"]
+mode = "enforce"
+mode = "ignore"
+"#;
+        assert!(
+            CustomPolicy::from_str(dup_mode)
+                .expect_err("duplicate mode")
+                .contains("duplicate control field 'mode'")
+        );
+
+        let dup_expires = r#"
+schema = 1
+extends = "baseline"
+
+[[exceptions]]
+control = "windows.advertising.id"
+accepted = "enabled"
+reason = "Test"
+expires = "2027-01-01"
+expires = "2028-01-01"
+"#;
+        assert!(
+            CustomPolicy::from_str(dup_expires)
+                .expect_err("duplicate expires")
+                .contains("duplicate exception field 'expires'")
+        );
+    }
+
+    #[test]
+    fn reject_unknown_json_policy_fields() {
+        let top = r#"{"schema": 1, "extends": "baseline", "extra": true}"#;
+        assert!(CustomPolicy::from_str(top).is_err());
+
+        let control = r#"{
+            "schema": 1,
+            "extends": "baseline",
+            "controls": {
+                "windows.advertising.id": {"mode": "review", "extra": 1}
+            }
+        }"#;
+        assert!(CustomPolicy::from_str(control).is_err());
+
+        let exception = r#"{
+            "schema": 1,
+            "extends": "baseline",
+            "exceptions": [{
+                "control": "windows.advertising.id",
+                "accepted": "enabled",
+                "reason": "Test",
+                "expires": "2027-01-01",
+                "extra": "bad"
+            }]
+        }"#;
+        assert!(CustomPolicy::from_str(exception).is_err());
+    }
+
+    #[test]
+    fn reject_duplicate_keys_in_json_policy() {
+        let dup_extends = r#"{
+            "schema": 1,
+            "extends": "strict",
+            "extends": "baseline"
+        }"#;
+        assert!(
+            CustomPolicy::from_str(dup_extends)
+                .expect_err("duplicate extends")
+                .contains("duplicate key 'extends'")
+        );
+
+        let dup_control = r#"{
+            "schema": 1,
+            "extends": "baseline",
+            "controls": {
+                "windows.advertising.id": {"mode": "enforce"},
+                "windows.advertising.id": {"mode": "ignore"}
+            }
+        }"#;
+        assert!(
+            CustomPolicy::from_str(dup_control)
+                .expect_err("duplicate control")
+                .contains("duplicate key 'windows.advertising.id'")
+        );
+    }
+
+    #[test]
+    fn reject_toml_exception_without_control_or_empty_control() {
+        let missing_control = r#"
+schema = 1
+extends = "baseline"
+
+[[exceptions]]
+accepted = "enabled"
+reason = "Missing control"
+expires = "2027-01-01"
+"#;
+        assert!(CustomPolicy::from_str(missing_control).is_err());
+
+        let empty_control = r#"
+schema = 1
+extends = "baseline"
+
+[[exceptions]]
+control = ""
+accepted = "enabled"
+reason = "Empty control"
+expires = "2027-01-01"
+"#;
+        assert!(CustomPolicy::from_str(empty_control).is_err());
+    }
+
+    #[test]
+    fn reject_empty_or_whitespace_desired_and_empty_control_override() {
+        for toml in [
+            "schema = 1\nextends = \"baseline\"\n[controls.\"windows.advertising.id\"]\ndesired = \"\"\n",
+            "schema = 1\nextends = \"baseline\"\n[controls.\"windows.advertising.id\"]\ndesired = \" disabled \"\n",
+            "schema = 1\nextends = \"baseline\"\n[controls.\"windows.advertising.id\"]\n",
+        ] {
+            assert!(CustomPolicy::from_str(toml).is_err(), "{toml}");
+        }
+
+        for json in [
+            r#"{"schema":1,"extends":"baseline","controls":{"windows.advertising.id":{"desired":""}}}"#,
+            r#"{"schema":1,"extends":"baseline","controls":{"windows.advertising.id":{"desired":" disabled "}}}"#,
+            r#"{"schema":1,"extends":"baseline","controls":{"windows.advertising.id":{}}}"#,
+        ] {
+            assert!(CustomPolicy::from_str(json).is_err(), "{json}");
+        }
+    }
+
+    #[test]
+    fn parse_extends_requires_exact_profile_and_valid_version() {
+        assert_eq!(parse_extends("baseline").unwrap(), Profile::Baseline);
+        assert_eq!(
+            parse_extends("builtin:baseline").unwrap(),
+            Profile::Baseline
+        );
+        assert_eq!(
+            parse_extends("builtin:baseline@0.1").unwrap(),
+            Profile::Baseline
+        );
+        assert_eq!(
+            parse_extends("builtin:strict@1.2.3").unwrap(),
+            Profile::Strict
+        );
+        assert_eq!(
+            parse_extends("builtin:restrictive@2").unwrap(),
+            Profile::Restrictive
+        );
+
+        for invalid in [
+            "builtin:baseline-strict",
+            "builtin:baseline@",
+            "builtin:baseline@.1",
+            "builtin:baseline@1.",
+            "builtin:baseline@1..2",
+            "builtin:baseline@0.1-beta",
+            "baseline@0.1",
+        ] {
+            assert!(parse_extends(invalid).is_err(), "{invalid}");
+        }
     }
 }

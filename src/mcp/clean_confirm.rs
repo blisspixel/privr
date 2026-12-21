@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 use crate::model::residue::{PurgeMode, PurgeReport, ResiduePreviewItem, ResidueSpec, TrimStatus};
 
-use super::{tool_error, tool_success};
+use super::{optional_bool, optional_string_list, tool_error, tool_success};
 
 /// Key of the single form request in `inputRequests` and `inputResponses`.
 pub(super) const INPUT_KEY: &str = "privr_clean_confirm";
@@ -132,21 +132,6 @@ pub(super) fn declares_form_elicitation(capabilities: &Value) -> bool {
     }
 }
 
-fn string_list(arguments: &Value, key: &str) -> Vec<String> {
-    arguments
-        .get(key)
-        .and_then(Value::as_str)
-        .map(|s| s.split(',').map(|c| c.trim().to_owned()).collect())
-        .unwrap_or_default()
-}
-
-fn flag(arguments: &Value, key: &str, default: bool) -> bool {
-    arguments
-        .get(key)
-        .and_then(Value::as_bool)
-        .unwrap_or(default)
-}
-
 /// Run the `privr_clean` tool.
 pub(super) fn clean_tool(
     arguments: &Value,
@@ -154,12 +139,13 @@ pub(super) fn clean_tool(
     elicitation: Elicitation<'_>,
     host: &dyn CleanHost,
 ) -> Result<Value, (i64, String)> {
-    let dry_run = flag(arguments, "dry_run", true);
-    let polite = flag(arguments, "polite", false);
-    let trim = flag(arguments, "trim", false);
-    let category_filter = string_list(arguments, "category");
-    let control_filter = string_list(arguments, "control");
-    let accept_risks = string_list(arguments, "accept_risk");
+    let dry_run = optional_bool(arguments, "dry_run")?.unwrap_or(true);
+    let polite = optional_bool(arguments, "polite")?.unwrap_or(false);
+    let trim = optional_bool(arguments, "trim")?.unwrap_or(false);
+    let yes = optional_bool(arguments, "yes")?.unwrap_or(false);
+    let category_filter = optional_string_list(arguments, "category")?;
+    let control_filter = optional_string_list(arguments, "control")?;
+    let accept_risks = optional_string_list(arguments, "accept_risk")?;
 
     // A client that can show a form always confirms a non-preview clean
     // there, TRIM included: an agent-set "yes" must not skip the person.
@@ -171,7 +157,7 @@ pub(super) fn clean_tool(
                 "privr_clean mutating purge requires server launched with --allow-apply".to_owned(),
             ));
         }
-        if !elicit && !flag(arguments, "yes", false) {
+        if !elicit && !yes {
             return Err((
                 -32602,
                 "Explicit confirmation 'yes': true required to execute residue clean".to_owned(),

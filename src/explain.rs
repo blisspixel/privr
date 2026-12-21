@@ -978,6 +978,27 @@ mod tests {
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     const KNOWN: &str = "unknown";
 
+    /// Render against a host where the known control applies. On Linux the
+    /// probe reads an empty recording, so the result never depends on the
+    /// distribution or files of the machine running the tests.
+    fn rendered(control: &Control) -> String {
+        #[cfg(target_os = "linux")]
+        {
+            let mut host = platform::discover();
+            host.distribution = crate::model::host::Fact::Known("debian".to_owned());
+            let reader = crate::platform::linux::evidence::Reader::recorded(Default::default());
+            let context = catalog::Context {
+                host: &host,
+                linux: &reader,
+            };
+            render_with_context(control, &context, &Ui::plain())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            render(control, &platform::discover(), &Ui::plain())
+        }
+    }
+
     #[test]
     fn an_unknown_identifier_is_not_found() {
         assert!(find("platform.does.not.exist").is_err());
@@ -1017,9 +1038,8 @@ mod tests {
 
     #[test]
     fn an_explanation_carries_its_evidence() {
-        let host = platform::discover();
         let control = find(KNOWN).ok().expect("control exists");
-        let text = render(&control, &host, &Ui::plain());
+        let text = rendered(&control);
 
         // The properties that separate an explanation from an assertion.
         assert!(text.contains("Evidence"), "no evidence section");
@@ -1032,9 +1052,8 @@ mod tests {
 
     #[test]
     fn an_explanation_pairs_a_cost_with_a_remedy() {
-        let host = platform::discover();
         let control = find(KNOWN).ok().expect("control exists");
-        let text = render(&control, &host, &Ui::plain());
+        let text = rendered(&control);
 
         if control.tradeoff.is_some() {
             assert!(text.contains("What it costs"));

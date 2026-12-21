@@ -797,6 +797,66 @@ fn tidy_is_read_only_in_pipes_and_excludes_before_review() {
 }
 
 #[test]
+fn tidy_yes_approves_only_the_reviewed_selection_and_preview_still_wins() {
+    let fixture = DoctorStorage::new();
+    let cache = fixture.0.join(".cargo/registry/cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let file = cache.join("canary.crate");
+    let keep = fixture.0.join(".cargo/credentials.toml");
+    std::fs::write(&file, b"test").unwrap();
+    std::fs::write(&keep, b"secret").unwrap();
+    let cargo = "dev.residue.cargo-cache";
+    for args in [
+        vec!["--preview", "--yes"],
+        vec!["--no-input"],
+        vec!["--format", "json"],
+    ] {
+        fixture
+            .cleanup_command()
+            .args(["tidy", "--only", cargo])
+            .args(args)
+            .write_stdin("yes\n")
+            .assert()
+            .success();
+        assert!(file.exists(), "a preview must not delete");
+    }
+    let output = fixture
+        .cleanup_command()
+        .args(["tidy", "--only", cargo, "--yes"])
+        .write_stdin("")
+        .assert()
+        .success();
+    let text = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    assert!(text.contains("Approved with --yes."), "{text}");
+    assert!(
+        text.contains("Removed 4 B in 1 file (estimated 4 B)"),
+        "{text}"
+    );
+    assert!(!file.exists() && keep.exists());
+
+    std::fs::write(&file, b"again").unwrap();
+    let output = fixture
+        .cleanup_command()
+        .args(["tidy", "--only", cargo, "-y", "--format", "json"])
+        .assert()
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["preview"], false);
+    assert_eq!(report["result"]["cleanup"], "completed");
+    assert_eq!(report["result"]["files_removed"], 1);
+    assert!(report["result"]["stopped"].is_null());
+    assert!(!file.exists() && keep.exists());
+
+    let output = fixture
+        .cleanup_command()
+        .args(["tidy", "--only", cargo, "--yes"])
+        .assert()
+        .success();
+    let text = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    assert!(text.contains("Nothing selected"), "{text}");
+}
+
+#[test]
 fn tidy_only_accepts_exact_quick_ids_and_never_expands_the_selection() {
     let storage = DoctorStorage::new();
     let first = storage.0.join(".cargo/registry/cache/canary.crate");

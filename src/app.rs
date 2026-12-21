@@ -122,7 +122,7 @@ pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
     }
 
     if !cli.strict_journal
-        && matches!(cli.command, Some(Command::Tidy { .. }))
+        && matches!(cli.command, Some(Command::Tidy { yes: false, .. }))
         && (cli.no_input
             || cli.format == OutputFormat::Json
             || matches!(cli.command, Some(Command::Tidy { preview: true, .. }))
@@ -172,6 +172,7 @@ fn cleanup_choice(choice: &str) -> Option<Command> {
             exclude: vec![],
             only: vec![],
             details: false,
+            yes: false,
         });
     }
     let quick = match choice {
@@ -3400,17 +3401,21 @@ fn dispatch(
             exclude,
             only,
             details,
+            yes,
         } => {
             let interactive = !preview
                 && format == OutputFormat::Text
                 && !cli.no_input
                 && std::io::stdin().is_terminal()
                 && std::io::stdout().is_terminal();
-            let dir = if interactive || cli.strict_journal {
+            // An explicit --yes approves the reviewed selection anywhere.
+            // --preview always wins, as it does for clean.
+            let approve = interactive || (yes && !preview);
+            let dir = if approve || cli.strict_journal {
                 let Some(dir) = journal.require(err) else {
                     return 5;
                 };
-                interactive.then_some(dir)
+                approve.then_some(dir)
             } else {
                 None
             };
@@ -3421,12 +3426,14 @@ fn dispatch(
                 only,
                 details,
                 format,
+                yes,
+                undo: interactive,
             };
             match crate::tidy::run(options, dir, out, &ui) {
                 Ok(code) => code,
-                Err(message) => {
-                    let _ = writeln!(err, "privr: {message}");
-                    5
+                Err(stop) => {
+                    let _ = writeln!(err, "privr: {}", stop.message);
+                    stop.code
                 }
             }
         }
@@ -3519,8 +3526,12 @@ fn dispatch(
                 }
             }
 
-            let is_interactive =
-                !cli.no_input && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            // A JSON consumer cannot answer a prompt, and prompt text would
+            // corrupt the JSON stream, so JSON never asks.
+            let is_interactive = !cli.no_input
+                && format == OutputFormat::Text
+                && std::io::stdin().is_terminal()
+                && std::io::stdout().is_terminal();
 
             if !is_preview_mode && !yes && !is_interactive {
                 if polite || !categories.is_empty() || !controls.is_empty() || trim || elevate {

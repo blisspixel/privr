@@ -9,7 +9,7 @@
 //!   discovery unless `--allow-apply` is explicitly passed.
 
 use serde_json::{Value, json};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 
 use crate::cli::Profile;
 use crate::model::posture::{FrictionTier, WorkloadPersona};
@@ -23,6 +23,7 @@ const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 const SERVER_NAME: &str = "privr";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+const MAX_MCP_LINE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Eq, PartialEq)]
 enum ElevationDecision {
@@ -57,9 +58,24 @@ pub fn run_stdio(allow_apply: bool, input: impl BufRead, out: impl Write, err: i
     run_stdio_with_check_context(allow_apply, input, out, err, None)
 }
 
+fn drain_until_newline(input: &mut impl BufRead) -> std::io::Result<()> {
+    loop {
+        let available = input.fill_buf()?;
+        if available.is_empty() {
+            return Ok(());
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            input.consume(pos + 1);
+            return Ok(());
+        }
+        let len = available.len();
+        input.consume(len);
+    }
+}
+
 fn run_stdio_with_check_context(
     allow_apply: bool,
-    input: impl BufRead,
+    mut input: impl BufRead,
     mut out: impl Write,
     mut err: impl Write,
     check_context: Option<&crate::catalog::Context>,
@@ -70,9 +86,48 @@ fn run_stdio_with_check_context(
     );
 
     let mut version = PROTOCOL_VERSION;
-    for line in input.lines() {
-        let line = match line {
-            Ok(l) => l,
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let read = match input
+            .by_ref()
+            .take((MAX_MCP_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut buf)
+        {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                let _ = writeln!(err, "privr: error reading stdin: {e}");
+                return 1;
+            }
+        };
+
+        let ends_with_newline = buf.last() == Some(&b'\n');
+        if read > MAX_MCP_LINE_BYTES {
+            if !ends_with_newline && let Err(e) = drain_until_newline(&mut input) {
+                let _ = writeln!(err, "privr: error reading stdin: {e}");
+                return 1;
+            }
+            let _ = writeln!(
+                err,
+                "privr: json-rpc input line exceeds maximum size of {MAX_MCP_LINE_BYTES} bytes"
+            );
+            let error_response = invalid_request(
+                Value::Null,
+                &format!(
+                    "Invalid Request: message exceeds maximum size of {MAX_MCP_LINE_BYTES} bytes"
+                ),
+            );
+            if let Err(e) = writeln!(out, "{error_response}") {
+                let _ = writeln!(err, "privr: failed to write to stdout: {e}");
+                return 2;
+            }
+            let _ = out.flush();
+            continue;
+        }
+
+        let line = match std::str::from_utf8(&buf) {
+            Ok(s) => s,
             Err(e) => {
                 let _ = writeln!(err, "privr: error reading stdin: {e}");
                 return 1;
@@ -144,6 +199,24 @@ fn handle_message_with_check_context(
     )
 }
 
+fn jsonrpc_id_or_null(id: Option<&Value>) -> Value {
+    match id {
+        Some(v @ (Value::String(_) | Value::Number(_) | Value::Null)) => v.clone(),
+        _ => Value::Null,
+    }
+}
+
+fn invalid_request(id: Value, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": -32600,
+            "message": message
+        }
+    })
+}
+
 fn handle_message_with_host(
     req: &Value,
     allow_apply: bool,
@@ -152,17 +225,37 @@ fn handle_message_with_host(
     version: &mut &'static str,
     clean_host: &dyn clean_confirm::CleanHost,
 ) -> Option<Value> {
-    let id = req.get("id");
-    let method = match req.get("method").and_then(Value::as_str) {
-        Some(m) => m,
-        None => {
-            // Notification or invalid format
-            return None;
-        }
+    let Some(obj) = req.as_object() else {
+        return Some(invalid_request(
+            Value::Null,
+            "Invalid Request: expected JSON object",
+        ));
+    };
+    let id = obj.get("id");
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Some(invalid_request(
+            jsonrpc_id_or_null(id),
+            "Invalid Request: missing or unsupported 'jsonrpc' version",
+        ));
+    }
+    let Some(method) = obj.get("method").and_then(Value::as_str) else {
+        return Some(invalid_request(
+            jsonrpc_id_or_null(id),
+            "Invalid Request: missing or non-string 'method'",
+        ));
     };
 
     // If there is no id, it is a notification (e.g. notifications/initialized)
-    let req_id = id?.clone();
+    let req_id = match id {
+        None => return None,
+        Some(v @ (Value::String(_) | Value::Number(_) | Value::Null)) => v.clone(),
+        Some(_) => {
+            return Some(invalid_request(
+                Value::Null,
+                "Invalid Request: 'id' must be a string, number, or null",
+            ));
+        }
+    };
 
     let meta = &req["params"]["_meta"];
     let modern = method == "server/discover"
@@ -694,7 +787,7 @@ fn dispatch_tool(
             tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
         }
         "privr_catalog" => {
-            if let Some(platform_arg) = arguments.get("platform").and_then(Value::as_str) {
+            if let Some(platform_arg) = optional_str(&arguments, "platform")? {
                 let trimmed = platform_arg.trim();
                 let current = crate::model::host::Platform::current().as_str();
                 if !trimmed.is_empty()
@@ -706,31 +799,24 @@ fn dispatch_tool(
                     ));
                 }
             }
-            let query = arguments.get("query").and_then(Value::as_str);
+            let query = optional_str(&arguments, "query")?;
             let manifest = crate::manifest::Manifest::build(query);
             tool_success(serde_json::to_string_pretty(&manifest).unwrap_or_default())
         }
         "privr_check" => {
-            let profile_str = arguments
-                .get("profile")
-                .and_then(Value::as_str)
-                .unwrap_or("strict");
+            let profile_str = optional_str(&arguments, "profile")?.unwrap_or("strict");
             let profile = parse_profile(profile_str)?;
-            let controls: Vec<String> = arguments
-                .get("control")
-                .and_then(Value::as_str)
+            let controls: Vec<String> = optional_str(&arguments, "control")?
                 .map(|s| vec![s.to_owned()])
                 .unwrap_or_default();
-            let sections: Vec<String> = arguments
-                .get("section")
-                .and_then(Value::as_str)
+            let sections: Vec<String> = optional_str(&arguments, "section")?
                 .map(|s| vec![s.to_owned()])
                 .unwrap_or_default();
-            let loaded_policy = arguments
-                .get("policy")
-                .and_then(Value::as_str)
+            let loaded_policy = optional_str(&arguments, "policy")?
                 .map(load_mcp_policy)
                 .transpose()?;
+            let compare_arg = optional_str(&arguments, "compare")?;
+            let show_all = optional_bool(&arguments, "all")?.unwrap_or(false);
             let mut report = if let Some(pol) = &loaded_policy {
                 let host = crate::platform::discover();
                 let context = crate::catalog::Context::live(&host);
@@ -747,17 +833,13 @@ fn dispatch_tool(
                 let host = crate::platform::discover();
                 crate::report::Report::build_filtered(&host, profile.as_str(), &controls, &sections)
             };
-            if let Some(compare_val) = arguments.get("compare").and_then(Value::as_str) {
+            if let Some(compare_val) = compare_arg {
                 let prior_report = load_mcp_comparison(compare_val)?;
                 let comparison = crate::report::compare_reports(&prior_report, &report);
                 return audit_tool_result(&comparison);
             }
 
-            if !arguments
-                .get("all")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
+            if !show_all {
                 report
                     .results
                     .retain(|r| r.outcome != crate::model::outcome::Outcome::Pass);
@@ -766,9 +848,7 @@ fn dispatch_tool(
             audit_tool_result(&report)
         }
         "privr_explain" => {
-            let id = arguments
-                .get("id")
-                .and_then(Value::as_str)
+            let id = optional_str(&arguments, "id")?
                 .ok_or((-32602, "Missing required argument 'id'".to_owned()))?;
 
             if let Ok(control) = crate::explain::find(id) {
@@ -822,6 +902,20 @@ fn dispatch_tool(
             }
         }
         "privr_plan" => {
+            let filter = optional_str(&arguments, "control")?;
+            let section_filter = optional_str(&arguments, "section")?;
+            let workload = optional_str(&arguments, "workload")?
+                .map(parse_workload)
+                .transpose()?;
+            let max_friction = optional_str(&arguments, "max_friction")?
+                .map(parse_max_friction)
+                .transpose()?;
+            let profile_str = optional_str(&arguments, "profile")?.unwrap_or("strict");
+            let profile = parse_profile(profile_str)?;
+            let loaded_policy = optional_str(&arguments, "policy")?
+                .map(load_mcp_policy)
+                .transpose()?;
+
             let discovered_host;
             let live_context;
             let (host, context) = if let Some(ctx) = check_context {
@@ -832,23 +926,6 @@ fn dispatch_tool(
                 (&discovered_host, &live_context)
             };
             let all_controls = crate::catalog::all();
-            let filter = arguments.get("control").and_then(Value::as_str);
-            let section_filter = arguments.get("section").and_then(Value::as_str);
-
-            let workload = match arguments.get("workload").and_then(Value::as_str) {
-                Some(w) => Some(parse_workload(w)?),
-                None => None,
-            };
-            let max_friction = match arguments.get("max_friction").and_then(Value::as_str) {
-                Some(f) => Some(parse_max_friction(f)?),
-                None => None,
-            };
-
-            let profile_str = arguments
-                .get("profile")
-                .and_then(Value::as_str)
-                .unwrap_or("strict");
-            let profile = parse_profile(profile_str)?;
 
             let recommended_ids: Option<std::collections::BTreeSet<String>> = workload.map(|w| {
                 all_controls
@@ -864,11 +941,6 @@ fn dispatch_tool(
                     .collect()
             });
 
-            let loaded_policy = arguments
-                .get("policy")
-                .and_then(Value::as_str)
-                .map(load_mcp_policy)
-                .transpose()?;
             let plan_profile = if let Some(pol) = &loaded_policy {
                 pol.extends
             } else {
@@ -1011,16 +1083,44 @@ fn dispatch_tool(
                     "Tool 'privr_apply' is not available. The server must be launched with --allow-apply.".to_owned(),
                 );
             }
-            let confirmed = arguments
-                .get("yes")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let confirmed = optional_bool(&arguments, "yes")?.unwrap_or(false);
             if !confirmed {
                 return tool_error(
                     "Confirmation required: 'yes': true must be provided to apply changes."
                         .to_owned(),
                 );
             }
+            let filter = optional_str(&arguments, "control")?;
+            let section_filter = optional_str(&arguments, "section")?;
+            let elevate = optional_bool(&arguments, "elevate")?.unwrap_or(false);
+            let policy_arg = optional_str(&arguments, "policy")?;
+            let inline_policy = policy_arg.is_some_and(is_inline_policy);
+            let loaded_policy = policy_arg.map(load_mcp_policy).transpose()?;
+            let accept_risk = optional_string_list(&arguments, "accept_risk")?;
+
+            let profile_arg = optional_str(&arguments, "profile")?;
+            let workload_arg = optional_str(&arguments, "workload")?;
+            let has_profile_arg = profile_arg.is_some();
+            let has_workload_arg = workload_arg.is_some();
+
+            let workload = workload_arg.map(parse_workload).transpose()?;
+            let max_friction = optional_str(&arguments, "max_friction")?
+                .map(parse_max_friction)
+                .transpose()?;
+
+            let (workload, max_friction) =
+                if !has_profile_arg && !has_workload_arg && loaded_policy.is_none() {
+                    (Some(WorkloadPersona::General), max_friction)
+                } else {
+                    (workload, max_friction)
+                };
+
+            let profile_val = if let Some(pol) = &loaded_policy {
+                pol.extends
+            } else {
+                parse_profile(profile_arg.unwrap_or("strict"))?
+            };
+
             let discovered_host;
             let host = match check_context {
                 Some(ctx) => ctx.host,
@@ -1033,51 +1133,6 @@ fn dispatch_tool(
             let default_context = crate::catalog::Context::live(host);
             let context = check_context.unwrap_or(&default_context);
             let all_controls = crate::catalog::all();
-            let filter = arguments.get("control").and_then(Value::as_str);
-            let section_filter = arguments.get("section").and_then(Value::as_str);
-            let elevate = arguments
-                .get("elevate")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-
-            let policy_arg = arguments.get("policy").and_then(Value::as_str);
-            let inline_policy = policy_arg.is_some_and(is_inline_policy);
-            let loaded_policy = policy_arg.map(load_mcp_policy).transpose()?;
-
-            let accept_risk: Vec<String> = arguments
-                .get("accept_risk")
-                .and_then(Value::as_str)
-                .map(|s| s.split(',').map(|r| r.trim().to_owned()).collect())
-                .unwrap_or_default();
-
-            let has_profile_arg = arguments.get("profile").is_some();
-            let has_workload_arg = arguments.get("workload").is_some();
-
-            let workload = match arguments.get("workload").and_then(Value::as_str) {
-                Some(w) => Some(parse_workload(w)?),
-                None => None,
-            };
-            let max_friction = match arguments.get("max_friction").and_then(Value::as_str) {
-                Some(f) => Some(parse_max_friction(f)?),
-                None => None,
-            };
-
-            let (workload, max_friction) =
-                if !has_profile_arg && !has_workload_arg && loaded_policy.is_none() {
-                    (Some(WorkloadPersona::General), max_friction)
-                } else {
-                    (workload, max_friction)
-                };
-
-            let profile_val = if let Some(pol) = &loaded_policy {
-                pol.extends
-            } else {
-                let profile_str = arguments
-                    .get("profile")
-                    .and_then(Value::as_str)
-                    .unwrap_or("strict");
-                parse_profile(profile_str)?
-            };
 
             let profile_name = if let Some(pol) = &loaded_policy {
                 format!("custom (extends {})", pol.extends)
@@ -1197,7 +1252,7 @@ fn dispatch_tool(
                 let owned_args = build_elevated_mcp_apply_args(
                     workload,
                     max_friction,
-                    arguments.get("policy").and_then(Value::as_str),
+                    policy_arg,
                     has_profile_arg.then_some(profile_val),
                     &accept_risk,
                     filter,
@@ -1393,21 +1448,16 @@ fn dispatch_tool(
                     "Tool 'privr_rollback' is not available. The server must be launched with --allow-apply.".to_owned(),
                 );
             }
-            let confirmed = arguments
-                .get("yes")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let confirmed = optional_bool(&arguments, "yes")?.unwrap_or(false);
             if !confirmed {
                 return tool_error(
                     "Confirmation required: 'yes': true must be provided to rollback transaction."
                         .to_owned(),
                 );
             }
-            let tx_id = arguments
-                .get("transaction_id")
-                .and_then(Value::as_str)
+            let tx_id = optional_str(&arguments, "transaction_id")?
                 .ok_or((-32602, "Missing transaction_id".to_owned()))?;
-            let section_filter = arguments.get("section").and_then(Value::as_str);
+            let section_filter = optional_str(&arguments, "section")?;
 
             if !crate::journal::is_valid_transaction_id(tx_id) {
                 return tool_error(format!("Invalid transaction identifier '{tx_id}'."));
@@ -1506,10 +1556,7 @@ fn dispatch_tool(
             tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
         }
         "privr_recommend" => {
-            let workload_str = arguments
-                .get("workload")
-                .and_then(Value::as_str)
-                .unwrap_or("general");
+            let workload_str = optional_str(&arguments, "workload")?.unwrap_or("general");
             let workload = match workload_str.to_ascii_lowercase().as_str() {
                 "general" => crate::model::posture::WorkloadPersona::General,
                 "developer" => crate::model::posture::WorkloadPersona::Developer,
@@ -1525,7 +1572,7 @@ fn dispatch_tool(
                 }
             };
 
-            let max_friction = match arguments.get("max_friction").and_then(Value::as_str) {
+            let max_friction = match optional_str(&arguments, "max_friction")? {
                 Some(s) => match s.to_ascii_lowercase().as_str() {
                     "tier0-transparent" | "tier0" | "transparent" => {
                         Some(crate::model::posture::FrictionTier::Tier0Transparent)
@@ -1548,7 +1595,7 @@ fn dispatch_tool(
                 None => None,
             };
 
-            let dimension = match arguments.get("dimension").and_then(Value::as_str) {
+            let dimension = match optional_str(&arguments, "dimension")? {
                 Some(s) => match s.to_ascii_lowercase().as_str() {
                     "behavioral-commercial" | "behavioral" => {
                         Some(crate::model::posture::PostureDimension::BehavioralCommercial)
@@ -1598,25 +1645,16 @@ fn dispatch_tool(
             tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
         }
         "privr_simulate" => {
-            let profile_str = arguments
-                .get("profile")
-                .and_then(Value::as_str)
-                .unwrap_or("strict");
+            let profile_str = optional_str(&arguments, "profile")?.unwrap_or("strict");
             let profile = parse_profile(profile_str)?;
-            let control_filter = arguments
-                .get("control")
-                .and_then(Value::as_str)
+            let control_filter = optional_str(&arguments, "control")?
                 .map(|s| vec![s.to_owned()])
                 .unwrap_or_default();
-            let section_filter = arguments
-                .get("section")
-                .and_then(Value::as_str)
+            let section_filter = optional_str(&arguments, "section")?
                 .map(|s| vec![s.to_owned()])
                 .unwrap_or_default();
 
-            let loaded_policy = arguments
-                .get("policy")
-                .and_then(Value::as_str)
+            let loaded_policy = optional_str(&arguments, "policy")?
                 .map(load_mcp_policy)
                 .transpose()?;
 
@@ -1659,10 +1697,8 @@ fn dispatch_tool(
             tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
         }
         "privr_history" => {
-            let purge = arguments
-                .get("purge")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let purge = optional_bool(&arguments, "purge")?.unwrap_or(false);
+            let yes = optional_bool(&arguments, "yes")?.unwrap_or(false);
             if purge {
                 if !allow_apply {
                     return Err((
@@ -1671,10 +1707,6 @@ fn dispatch_tool(
                             .to_owned(),
                     ));
                 }
-                let yes = arguments
-                    .get("yes")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
                 if !yes {
                     return Err((
                         -32602,
@@ -1890,6 +1922,28 @@ fn build_elevated_mcp_apply_args(
         args.push(s.to_owned());
     }
     args
+}
+
+fn optional_str<'a>(arguments: &'a Value, key: &str) -> Result<Option<&'a str>, (i64, String)> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err((-32602, format!("Argument '{key}' must be a string"))),
+    }
+}
+
+fn optional_bool(arguments: &Value, key: &str) -> Result<Option<bool>, (i64, String)> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err((-32602, format!("Argument '{key}' must be a boolean"))),
+    }
+}
+
+fn optional_string_list(arguments: &Value, key: &str) -> Result<Vec<String>, (i64, String)> {
+    Ok(optional_str(arguments, key)?
+        .map(|s| s.split(',').map(|item| item.trim().to_owned()).collect())
+        .unwrap_or_default())
 }
 
 fn tool_success(text: String) -> Result<Value, (i64, String)> {
@@ -4162,5 +4216,121 @@ expires = "2029-01-01"
         for path in [policy, json_policy, report, oversized, valid] {
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    #[test]
+    fn wrong_typed_mcp_arguments_are_rejected_without_broadening_scope() {
+        let host = clean_confirm::tests::DisposableHost::new("typed-args", &["t1", "t2"]);
+        let mut version = PROTOCOL_VERSION;
+        let clean_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "privr_clean",
+                "arguments": {
+                    "dry_run": false,
+                    "yes": true,
+                    "control": ["t1"]
+                }
+            }
+        });
+        let clean_resp = super::handle_message_with_host(
+            &clean_req,
+            true,
+            &mut Vec::new(),
+            None,
+            &mut version,
+            &host,
+        )
+        .expect("response");
+        assert_eq!(clean_resp["result"]["isError"], true);
+        assert_eq!(host.executions.get(), 0);
+        assert_eq!(host.files_left(), 4);
+
+        for (tool, args) in [
+            ("privr_apply", json!({"yes": true, "control": ["t1"]})),
+            ("privr_apply", json!({"yes": true, "section": ["browser"]})),
+            ("privr_apply", json!({"yes": true, "policy": {"schema": 1}})),
+            ("privr_apply", json!({"yes": "true"})),
+            (
+                "privr_rollback",
+                json!({"yes": true, "transaction_id": "tx-1", "section": ["browser"]}),
+            ),
+            (
+                "privr_rollback",
+                json!({"yes": "true", "transaction_id": "tx-1"}),
+            ),
+            ("privr_check", json!({"control": ["t1"]})),
+            ("privr_check", json!({"all": "true"})),
+            ("privr_plan", json!({"policy": {}})),
+            ("privr_simulate", json!({"section": ["browser"]})),
+            ("privr_recommend", json!({"workload": 123})),
+            ("privr_catalog", json!({"query": []})),
+            ("privr_history", json!({"purge": "false"})),
+        ] {
+            let params = json!({"name": tool, "arguments": args});
+            let resp = super::handle_tools_call(
+                Some(&params),
+                true,
+                None,
+                false,
+                &clean_confirm::LiveCleanHost,
+            )
+            .expect("tool error response");
+            assert_eq!(resp["isError"], true, "{tool} with {args}");
+        }
+    }
+
+    #[test]
+    fn stdio_rejects_oversized_mcp_line_and_drains_cleanly() {
+        let mut oversized = vec![b'a'; MAX_MCP_LINE_BYTES + 1];
+        oversized.push(b'\n');
+        oversized.extend_from_slice(br#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#);
+        oversized.push(b'\n');
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(
+            run_stdio(false, oversized.as_slice(), &mut out, &mut err),
+            0
+        );
+
+        let output = String::from_utf8(out).expect("utf-8 output");
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(lines.len(), 2, "{output}");
+        let first: Value = serde_json::from_str(lines[0]).expect("first response");
+        assert_eq!(first["error"]["code"], -32600);
+        assert_eq!(first["id"], Value::Null);
+        let second: Value = serde_json::from_str(lines[1]).expect("second response");
+        assert_eq!(second["id"], 7);
+        assert_eq!(second["result"], json!({}));
+    }
+
+    #[test]
+    fn jsonrpc_framing_rejects_malformed_requests_with_invalid_request() {
+        for (req, expected_id) in [
+            (json!({"jsonrpc": "2.0", "id": 1}), json!(1)),
+            (json!({"id": 2, "method": "ping"}), json!(2)),
+            (json!([]), Value::Null),
+            (
+                json!({"jsonrpc": "1.0", "id": "abc", "method": "ping"}),
+                json!("abc"),
+            ),
+            (
+                json!({"jsonrpc": "2.0", "id": {}, "method": "ping"}),
+                Value::Null,
+            ),
+        ] {
+            let resp = super::handle_message(&req, false, &mut Vec::new())
+                .expect("invalid request response");
+            assert_eq!(resp["jsonrpc"], "2.0", "{req}");
+            assert_eq!(resp["id"], expected_id, "{req}");
+            assert_eq!(resp["error"]["code"], -32600, "{req}");
+        }
+
+        // Valid JSON-RPC 2.0 notification still returns None.
+        let notification = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        assert!(super::handle_message(&notification, false, &mut Vec::new()).is_none());
     }
 }

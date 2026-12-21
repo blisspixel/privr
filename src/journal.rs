@@ -176,7 +176,6 @@ pub(crate) fn local_storage_error(error: &std::io::Error) -> String {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn storage_failure(
     path: &Path,
     code: &'static str,
@@ -194,6 +193,29 @@ fn storage_failure(
             },
         },
     )
+}
+
+fn ensure_dir_not_symlink(dir: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            let is_link = meta.file_type().is_symlink();
+            #[cfg(windows)]
+            let is_link = {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+                is_link || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+            };
+            if is_link || !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Journal directory must be a real directory, not a symbolic link",
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 /// The base directory where transaction journals are stored.
@@ -218,27 +240,152 @@ pub fn transactions_dir() -> Result<PathBuf, std::io::Error> {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        // Check `transactions`, `state`, `privr`, and the base root itself
+        // without rejecting OS-level symlinks above it (such as `/var` ->
+        // `/private/var` on macOS).
+        let mut cursor = primary.as_path();
+        for _ in 0..4 {
+            ensure_dir_not_symlink(cursor).map_err(|_| {
+                storage_failure(
+                    &primary,
+                    "symlink",
+                    "directory component is a symbolic link",
+                    "Set XDG_DATA_HOME to an absolute, private directory without symbolic links.",
+                )
+            })?;
+            let Some(parent) = cursor.parent() else {
+                break;
+            };
+            cursor = parent;
+        }
+    }
+    #[cfg(windows)]
+    {
+        check_windows_journal_root(&primary)?;
+    }
     Ok(primary)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_windows_absolute(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        path.is_absolute()
+    }
+    #[cfg(not(windows))]
+    {
+        let Some(s) = path.to_str() else {
+            return false;
+        };
+        let bytes = s.as_bytes();
+        let has_drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+        let is_unc = bytes.len() >= 3 && bytes[0] == b'\\' && bytes[1] == b'\\';
+        has_drive || is_unc
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_absolute(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| is_windows_absolute(p))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn resolve_windows_transactions_dir(
+    local_appdata: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+) -> std::io::Result<PathBuf> {
+    if let Some(appdata) = windows_absolute(local_appdata) {
+        Ok(appdata.join("privr").join("state").join("transactions"))
+    } else if let Some(profile) = windows_absolute(userprofile) {
+        Ok(profile
+            .join("AppData")
+            .join("Local")
+            .join("privr")
+            .join("state")
+            .join("transactions"))
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Cannot resolve journal storage: set an absolute LOCALAPPDATA or USERPROFILE",
+        ))
+    }
+}
+
+#[cfg(windows)]
+fn check_windows_journal_root(dir: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use std::path::Component;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    const WINDOWS_REMEDY: &str =
+        "Set LOCALAPPDATA or USERPROFILE to an absolute, private directory without symbolic links.";
+
+    let mut path = PathBuf::new();
+    for component in dir.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => {
+                path.push(component);
+            }
+            Component::Normal(_) => {
+                path.push(component);
+                let meta = match fs::symlink_metadata(&path) {
+                    Ok(meta) => meta,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(_) => {
+                        return Err(storage_failure(
+                            &path,
+                            "metadata_unavailable",
+                            "directory metadata is inaccessible",
+                            WINDOWS_REMEDY,
+                        ));
+                    }
+                };
+                if meta.file_type().is_symlink()
+                    || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+                {
+                    return Err(storage_failure(
+                        &path,
+                        "symlink",
+                        "directory component is a symbolic link",
+                        WINDOWS_REMEDY,
+                    ));
+                }
+                if !meta.is_dir() {
+                    return Err(storage_failure(
+                        &path,
+                        "not_directory",
+                        "path component is not a directory",
+                        WINDOWS_REMEDY,
+                    ));
+                }
+            }
+            Component::CurDir | Component::ParentDir => {
+                return Err(storage_failure(
+                    dir,
+                    "invalid_path",
+                    "directory path is invalid",
+                    WINDOWS_REMEDY,
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn resolve_transactions_dir() -> std::io::Result<PathBuf> {
     #[cfg(windows)]
     {
-        Ok(if let Ok(appdata) = std::env::var("LOCALAPPDATA") {
-            PathBuf::from(appdata)
-                .join("privr")
-                .join("state")
-                .join("transactions")
-        } else if let Ok(profile) = std::env::var("USERPROFILE") {
-            PathBuf::from(profile)
-                .join("AppData")
-                .join("Local")
-                .join("privr")
-                .join("state")
-                .join("transactions")
-        } else {
-            PathBuf::from(r"C:\ProgramData\privr\state\transactions")
-        })
+        resolve_windows_transactions_dir(
+            std::env::var_os("LOCALAPPDATA"),
+            std::env::var_os("USERPROFILE"),
+        )
     }
     #[cfg(target_os = "macos")]
     {
@@ -379,35 +526,67 @@ pub fn migrate_legacy_transactions() -> Result<usize, std::io::Error> {
     let Some(legacy) = legacy_transactions_dir() else {
         return Ok(0);
     };
-    if legacy == primary || !legacy.exists() {
+    migrate_legacy_transactions_between(&legacy, &primary)
+}
+
+pub(crate) fn migrate_legacy_transactions_between(
+    legacy: &Path,
+    primary: &Path,
+) -> std::io::Result<usize> {
+    if legacy == primary {
         return Ok(0);
     }
+    ensure_dir_not_symlink(primary)?;
+    match fs::symlink_metadata(legacy) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(err),
+        Ok(_) => ensure_dir_not_symlink(legacy)?,
+    }
     let mut count = 0;
-    if let Ok(entries) = fs::read_dir(&legacy) {
-        create_journal_directory(&primary)?;
+    if let Ok(entries) = fs::read_dir(legacy) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_file()
-                && path.extension().is_some_and(|ext| ext == "json")
-                && !path.is_symlink()
-                && let Some(name) = path.file_name()
+            if !fs::symlink_metadata(&path)
+                .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
             {
-                let dest = primary.join(name);
-                if !dest.exists() {
-                    if fs::copy(&path, &dest).is_ok() {
+                continue;
+            }
+            if !path.extension().is_some_and(|ext| ext == "json") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Ok(tx) = load_transaction_in(legacy, stem) else {
+                continue;
+            };
+            let dest = primary.join(format!("{stem}.json"));
+            match fs::symlink_metadata(&dest) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    if initialize_transaction(primary, &tx).is_ok() {
                         let _ = fs::remove_file(&path);
                         count += 1;
                     }
-                } else {
-                    let _ = fs::remove_file(&path);
                 }
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Symlinks are not permitted for transaction journals",
+                    ));
+                }
+                Ok(_) => {
+                    if load_transaction_in(primary, stem).is_ok_and(|existing| existing == tx) {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+                Err(err) => return Err(err),
             }
         }
     }
-    if let Ok(mut entries) = fs::read_dir(&legacy)
+    if let Ok(mut entries) = fs::read_dir(legacy)
         && entries.next().is_none()
     {
-        let _ = fs::remove_dir(&legacy);
+        let _ = fs::remove_dir(legacy);
         if let Some(parent) = legacy.parent() {
             let _ = fs::remove_dir(parent);
         }
@@ -425,15 +604,47 @@ fn create_journal_directory(dir: &Path) -> std::io::Result<()> {
     builder.recursive(true).create(dir)
 }
 
+fn unique_tmp_path(dir: &Path, id: &str) -> PathBuf {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    dir.join(format!("{id}.tmp.{}.{nanos}.{seq}", std::process::id()))
+}
+
 pub(crate) fn initialize_transaction(
     dir: &Path,
     tx: &TransactionJournal,
 ) -> std::io::Result<PathBuf> {
     if !is_valid_transaction_id(&tx.transaction_id) {
-        return Err(std::io::Error::other("invalid transaction identifier"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Invalid transaction identifier",
+        ));
     }
+    ensure_dir_not_symlink(dir)?;
     create_journal_directory(dir)?;
-    let path = dir.join(format!("{}.json", tx.transaction_id));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(dir)?.permissions();
+        if perms.mode() & 0o077 != 0 {
+            perms.set_mode(perms.mode() & !0o077);
+            fs::set_permissions(dir, perms)?;
+        }
+    }
+    let final_path = dir.join(format!("{}.json", tx.transaction_id));
+    if final_path.is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Symlinks are not permitted for transaction journals",
+        ));
+    }
+    let content = serde_json::to_string_pretty(tx)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let tmp_path = unique_tmp_path(dir, &tx.transaction_id);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -441,9 +652,44 @@ pub(crate) fn initialize_transaction(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let file = options.open(&path)?;
-    drop(file);
-    save_transaction_in(dir, tx)
+    let write_tmp = (|| {
+        let mut file = options.open(&tmp_path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        Ok::<_, std::io::Error>(())
+    })();
+    if let Err(error) = write_tmp {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(error);
+    }
+    match fs::hard_link(&tmp_path, &final_path) {
+        Ok(()) => {
+            let _ = fs::remove_file(&tmp_path);
+            #[cfg(unix)]
+            fs::File::open(dir)?.sync_all()?;
+            Ok(final_path)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
+            let _ = fs::remove_file(&tmp_path);
+            let mut file = options.open(&final_path)?;
+            let fallback = (|| {
+                file.write_all(content.as_bytes())?;
+                file.sync_all()
+            })();
+            drop(file);
+            if let Err(error) = fallback {
+                let _ = fs::remove_file(&final_path);
+                return Err(error);
+            }
+            #[cfg(unix)]
+            fs::File::open(dir)?.sync_all()?;
+            Ok(final_path)
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            Err(err)
+        }
+    }
 }
 
 /// Write a transaction to disk atomically.
@@ -461,13 +707,16 @@ pub(crate) fn save_transaction_in(
             "Invalid transaction identifier",
         ));
     }
+    ensure_dir_not_symlink(dir)?;
     create_journal_directory(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mut perms = fs::metadata(dir)?.permissions();
-        perms.set_mode(0o700);
-        fs::set_permissions(dir, perms)?;
+        if perms.mode() & 0o077 != 0 {
+            perms.set_mode(perms.mode() & !0o077);
+            fs::set_permissions(dir, perms)?;
+        }
     }
     let final_path = dir.join(format!("{}.json", tx.transaction_id));
     if final_path.is_symlink() {
@@ -476,16 +725,7 @@ pub(crate) fn save_transaction_in(
             "Symlinks are not permitted for transaction journals",
         ));
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_path = dir.join(format!(
-        "{}.tmp.{}.{}",
-        tx.transaction_id,
-        std::process::id(),
-        nanos
-    ));
+    let tmp_path = unique_tmp_path(dir, &tx.transaction_id);
     let content = serde_json::to_string_pretty(tx)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let mut options = fs::OpenOptions::new();
@@ -527,6 +767,7 @@ pub(crate) fn load_transaction_in(
             "Invalid transaction identifier",
         ));
     }
+    ensure_dir_not_symlink(dir)?;
     let path = dir.join(format!("{id}.json"));
     if path.is_symlink() {
         return Err(std::io::Error::new(
@@ -568,6 +809,7 @@ pub(crate) fn load_transaction_in(
 
 /// Retire only the exact completed record created by this session.
 pub(crate) fn forget_completed(dir: &Path, expected: &TransactionJournal) -> std::io::Result<()> {
+    ensure_dir_not_symlink(dir)?;
     let id = &expected.transaction_id;
     if expected.operations.iter().any(|op| !op.verified)
         || expected
@@ -643,31 +885,35 @@ pub fn purge_transactions() -> Result<usize, std::io::Error> {
     purge_transactions_in(&transactions_dir()?)
 }
 
-pub(crate) fn purge_transactions_in(dir: &Path) -> Result<usize, std::io::Error> {
+fn purge_directory(dir: &Path) -> std::io::Result<usize> {
     let mut count = 0;
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_file() && path.extension().is_some_and(|ext| ext == "json") {
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+                && path.extension().is_some_and(|ext| ext == "json")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && load_transaction_in(dir, stem).is_ok()
+            {
                 fs::remove_file(&path)?;
                 count += 1;
             }
         }
     }
+    Ok(count)
+}
+
+pub(crate) fn purge_transactions_in(dir: &Path) -> Result<usize, std::io::Error> {
+    ensure_dir_not_symlink(dir)?;
+    let mut count = purge_directory(dir)?;
     if let Ok(primary) = transactions_dir()
         && dir == primary
         && let Some(legacy) = legacy_transactions_dir()
         && legacy != primary
         && legacy.exists()
-        && let Ok(legacy_entries) = fs::read_dir(&legacy)
     {
-        for entry in legacy_entries.flatten() {
-            let path = entry.path();
-            if path.is_file() && path.extension().is_some_and(|ext| ext == "json") {
-                fs::remove_file(&path)?;
-                count += 1;
-            }
-        }
+        ensure_dir_not_symlink(&legacy)?;
+        count += purge_directory(&legacy)?;
     }
     Ok(count)
 }
@@ -1079,6 +1325,232 @@ mod tests {
                 e3.transaction_id,
                 e4.transaction_id,
             ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_journal_dir_is_refused_without_changing_target_or_mode() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = TestDirectory::new();
+        let target = root.0.join("real-target");
+        fs::create_dir(&target).expect("create target dir");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).expect("set 0o755");
+        let link = root.0.join("linked-dir");
+        symlink(&target, &link).expect("create dir symlink");
+
+        let tx = empty_transaction("tx-symlink-guard");
+        assert_eq!(
+            save_transaction_in(&link, &tx).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            initialize_transaction(&link, &tx).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            load_transaction_in(&link, &tx.transaction_id)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            forget_completed(&link, &tx).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            purge_transactions_in(&link).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+
+        assert_eq!(fs::read_dir(&target).expect("read target").count(), 0);
+        let mode = fs::metadata(&target)
+            .expect("target meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
+
+        fs::remove_file(&link).expect("remove symlink");
+        fs::remove_dir(&target).expect("remove target");
+    }
+
+    #[test]
+    fn migrate_legacy_transactions_preserves_conflicts_and_unrelated_files_and_rejects_symlinks() {
+        let root = TestDirectory::new();
+        let legacy = root.0.join("legacy");
+        let primary = root.0.join("primary");
+        fs::create_dir(&legacy).expect("create legacy");
+        fs::create_dir(&primary).expect("create primary");
+
+        // 1. Valid transaction that should migrate.
+        let migrate_tx = empty_transaction("tx-migrate-ok");
+        save_transaction_in(&legacy, &migrate_tx).expect("save migrate_tx");
+
+        // 2. Identical transaction already in primary: legacy copy removed, not counted.
+        let dup_tx = empty_transaction("tx-migrate-dup");
+        save_transaction_in(&legacy, &dup_tx).expect("save legacy dup");
+        save_transaction_in(&primary, &dup_tx).expect("save primary dup");
+
+        // 3. Conflicting transaction in primary: legacy file must be preserved.
+        let mut conflict_legacy = empty_transaction("tx-migrate-conflict");
+        conflict_legacy.profile = "legacy-profile".to_owned();
+        let mut conflict_primary = empty_transaction("tx-migrate-conflict");
+        conflict_primary.profile = "primary-profile".to_owned();
+        save_transaction_in(&legacy, &conflict_legacy).expect("save legacy conflict");
+        save_transaction_in(&primary, &conflict_primary).expect("save primary conflict");
+
+        // 4. Unrelated JSON file in legacy: must remain untouched.
+        let unrelated = legacy.join("notes.json");
+        fs::write(&unrelated, br#"{"unrelated":true}"#).expect("write unrelated");
+
+        let migrated =
+            migrate_legacy_transactions_between(&legacy, &primary).expect("migrate legacy");
+        assert_eq!(migrated, 1);
+        assert_eq!(
+            load_transaction_in(&primary, "tx-migrate-ok").expect("migrated tx"),
+            migrate_tx
+        );
+        assert!(!legacy.join("tx-migrate-ok.json").exists());
+        assert!(!legacy.join("tx-migrate-dup.json").exists());
+        assert_eq!(
+            load_transaction_in(&legacy, "tx-migrate-conflict").expect("preserved legacy conflict"),
+            conflict_legacy
+        );
+        assert_eq!(
+            load_transaction_in(&primary, "tx-migrate-conflict").expect("unchanged primary"),
+            conflict_primary
+        );
+        assert_eq!(
+            fs::read(&unrelated).expect("unrelated untouched"),
+            br#"{"unrelated":true}"#
+        );
+
+        // 5. Dangling symlink at dest must be rejected and target must not be created.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let dangling_target = root.0.join("dangling-target.json");
+            let dest_link = primary.join("tx-dangling.json");
+            symlink(&dangling_target, &dest_link).expect("create dangling symlink");
+            let dangling_tx = empty_transaction("tx-dangling");
+            save_transaction_in(&legacy, &dangling_tx).expect("save dangling_tx");
+
+            let err = migrate_legacy_transactions_between(&legacy, &primary).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(!dangling_target.exists());
+            assert!(legacy.join("tx-dangling.json").exists());
+        }
+
+        fs::remove_dir_all(&legacy).expect("cleanup legacy");
+        fs::remove_dir_all(&primary).expect("cleanup primary");
+    }
+
+    #[test]
+    fn purge_transactions_skips_unrelated_json_and_symlinks() {
+        let dir = TestDirectory::new();
+        let valid = empty_transaction("tx-purge-valid");
+        save_transaction_in(&dir.0, &valid).expect("save valid tx");
+
+        let notes = dir.0.join("notes.json");
+        fs::write(&notes, br#"{"hello":"world"}"#).expect("write notes.json");
+        let invalid_name = dir.0.join("invalid.name.json");
+        fs::write(&invalid_name, b"{}").expect("write invalid.name.json");
+
+        #[cfg(unix)]
+        let link = {
+            use std::os::unix::fs::symlink;
+            let link_path = dir.0.join("link.json");
+            symlink(&notes, &link_path).expect("create symlink");
+            link_path
+        };
+
+        let count = purge_transactions_in(&dir.0).expect("purge");
+        assert_eq!(count, 1);
+        assert!(!dir.0.join("tx-purge-valid.json").exists());
+        assert!(notes.exists());
+        assert!(invalid_name.exists());
+        #[cfg(unix)]
+        assert!(fs::symlink_metadata(&link).is_ok());
+    }
+
+    #[test]
+    fn initialize_transaction_is_atomic_and_leaves_no_zero_byte_file_on_failure() {
+        let dir = TestDirectory::new();
+        let tx = empty_transaction("tx-atomic-init");
+        let path = initialize_transaction(&dir.0, &tx).expect("initial create");
+        let original_bytes = fs::read(&path).expect("read original");
+        assert!(!original_bytes.is_empty());
+
+        let mut second = tx.clone();
+        second.profile = "overwritten".to_owned();
+        let err = initialize_transaction(&dir.0, &second).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).expect("unchanged bytes"), original_bytes);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let readonly = TestDirectory::new();
+            fs::set_permissions(&readonly.0, fs::Permissions::from_mode(0o500))
+                .expect("set read-only");
+            let failed_tx = empty_transaction("tx-readonly-fail");
+            let err = initialize_transaction(&readonly.0, &failed_tx).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(!readonly.0.join("tx-readonly-fail.json").exists());
+            assert_eq!(fs::read_dir(&readonly.0).expect("read_dir").count(), 0);
+            fs::set_permissions(&readonly.0, fs::Permissions::from_mode(0o700))
+                .expect("restore writable");
+        }
+    }
+
+    #[test]
+    fn resolve_windows_transactions_dir_requires_absolute_user_root() {
+        for (local_appdata, userprofile) in [
+            (Some(""), None),
+            (Some("relative"), None),
+            (Some(r"\root-relative"), Some(r"C:drive-relative")),
+            (None, Some("")),
+            (None, Some("relative")),
+            (None, None),
+        ] {
+            let err = resolve_windows_transactions_dir(
+                local_appdata.map(Into::into),
+                userprofile.map(Into::into),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "local_appdata={local_appdata:?}, userprofile={userprofile:?}"
+            );
+        }
+
+        let from_local =
+            resolve_windows_transactions_dir(Some(r"C:\Users\Alice\AppData\Local".into()), None)
+                .expect("valid LOCALAPPDATA");
+        assert_eq!(
+            from_local,
+            PathBuf::from(r"C:\Users\Alice\AppData\Local")
+                .join("privr")
+                .join("state")
+                .join("transactions")
+        );
+
+        let from_profile = resolve_windows_transactions_dir(
+            Some("relative".into()),
+            Some(r"C:\Users\Alice".into()),
+        )
+        .expect("fallback to valid USERPROFILE");
+        assert_eq!(
+            from_profile,
+            PathBuf::from(r"C:\Users\Alice")
+                .join("AppData")
+                .join("Local")
+                .join("privr")
+                .join("state")
+                .join("transactions")
         );
     }
 }

@@ -679,6 +679,43 @@ fn bounded_text(reader: impl io::Read) -> io::Result<String> {
     Ok(text)
 }
 
+/// Stream `reader` into a new file `dest`, refusing and removing `dest` if the
+/// stream exceeds `limit` bytes.
+fn bounded_copy(reader: impl io::Read, dest: &Path, limit: u64) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(dest)?;
+    let result = (|| {
+        let copied = io::copy(&mut reader.take(limit.saturating_add(1)), &mut file)?;
+        if copied > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "download exceeded size limit",
+            ));
+        }
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(err) = result {
+        let _ = fs::remove_file(dest);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Require a zero exit status before trusting `<binary> --version` stdout.
+fn parse_version_output(output: std::process::Output) -> io::Result<String> {
+    if !output.status.success() {
+        return Err(io::Error::other("binary exited with non-zero status"));
+    }
+    String::from_utf8(output.stdout).map_err(io::Error::other)
+}
+
 /// Real `curl`, `tar`, and file replacement for the running executable.
 struct SystemReleaseHost {
     exe: PathBuf,
@@ -720,17 +757,27 @@ impl ReleaseHost for SystemReleaseHost {
         } else {
             MAX_ARCHIVE_BYTES - 1
         };
-        let status = curl()?
+        let mut child = curl()?
             .arg("--max-filesize")
             .arg(limit.to_string())
-            .args(["--max-time", "900", "--output"])
-            .arg(dest)
+            .args(["--max-time", "900"])
             .arg(url)
-            .stdout(Stdio::null())
-            .status()?;
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let copy_result = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("missing response"))
+            .and_then(|stdout| bounded_copy(stdout, dest, limit));
+        if copy_result.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        copy_result?;
         if status.success() && dest.is_file() {
             Ok(())
         } else {
+            let _ = fs::remove_file(dest);
             Err(io::Error::other("curl failed"))
         }
     }
@@ -760,7 +807,7 @@ impl ReleaseHost for SystemReleaseHost {
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()?;
-        String::from_utf8(output.stdout).map_err(io::Error::other)
+        parse_version_output(output)
     }
 
     fn replace(&mut self, new: &Path) -> Result<(), ReplaceFailure> {
@@ -1564,5 +1611,61 @@ mod tests {
             assert_eq!(stderr.lines().count(), 1);
             assert!(!stderr.contains("curl:"));
         }
+    }
+
+    #[test]
+    fn bounded_copy_enforces_limit_and_removes_partial_file_on_overflow() {
+        let dir = self_update::create_scratch_dir().expect("scratch");
+        let scratch = Scratch(dir);
+
+        let exact_path = scratch.0.join("exact.bin");
+        let exact_data = vec![b'a'; 64];
+        bounded_copy(exact_data.as_slice(), &exact_path, 64).expect("succeeds at exact limit");
+        assert_eq!(fs::read(&exact_path).expect("read exact"), exact_data);
+
+        let overflow_path = scratch.0.join("overflow.bin");
+        let overflow_data = vec![b'b'; 65];
+        let err = bounded_copy(overflow_data.as_slice(), &overflow_path, 64).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            !overflow_path.exists(),
+            "partial file must be removed on size overflow"
+        );
+    }
+
+    #[test]
+    fn parse_version_output_rejects_nonzero_exit_status() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        #[cfg(unix)]
+        let (ok_status, fail_status) = (
+            std::process::ExitStatus::from_raw(0),
+            std::process::ExitStatus::from_raw(1 << 8),
+        );
+        #[cfg(windows)]
+        let (ok_status, fail_status) = (
+            std::process::ExitStatus::from_raw(0),
+            std::process::ExitStatus::from_raw(1),
+        );
+
+        let ok_output = std::process::Output {
+            status: ok_status,
+            stdout: b"privr 0.2.0\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(
+            parse_version_output(ok_output).expect("zero exit status"),
+            "privr 0.2.0\n"
+        );
+
+        let fail_output = std::process::Output {
+            status: fail_status,
+            stdout: b"privr 0.2.0\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert!(parse_version_output(fail_output).is_err());
     }
 }

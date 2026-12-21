@@ -426,6 +426,14 @@ pub fn kde_feedback(files: &KdeFeedbackFiles) -> Resolution {
 }
 
 fn evaluate_kde_feedback(files: &KdeFeedbackFiles) -> Result<Resolution, Uncertainty> {
+    if parse_kde_admin_disabled(&files.admin_force_off)? {
+        let mut res = noted(
+            Resolution::determined(disabled(), ManagementSource::LocalPolicy),
+            "KDE administrator UserFeedback.conf sets Enabled=false (global force-off).",
+        );
+        res.write_guard = Some(crate::engine::evaluate::WriteGuard::ShadowedByMachinePolicy);
+        return Ok(res);
+    }
     let admin = parse_kde_layer(&files.admin_force_off)?;
     let system = parse_kde_layer(&files.system_kiosk)?;
     let user = parse_kde_layer(&files.user)?;
@@ -438,10 +446,12 @@ fn evaluate_kde_feedback(files: &KdeFeedbackFiles) -> Result<Resolution, Uncerta
             } else {
                 "KDE Kiosk locks Plasma global feedback to an active telemetry level."
             };
-            return Ok(noted(
+            let mut res = noted(
                 Resolution::determined(state, ManagementSource::LocalPolicy),
                 note,
-            ));
+            );
+            res.write_guard = Some(crate::engine::evaluate::WriteGuard::ShadowedByMachinePolicy);
+            return Ok(res);
         }
     }
 
@@ -464,6 +474,280 @@ fn evaluate_kde_feedback(files: &KdeFeedbackFiles) -> Result<Resolution, Uncerta
         Resolution::determined(disabled(), source),
         "Plasma global feedback is off (FeedbackLevel=0 or default); individual KDE apps may still configure feedback separately.",
     ))
+}
+
+fn parse_kde_admin_disabled(layer: &LayerBody) -> Result<bool, Uncertainty> {
+    let text = match layer {
+        LayerBody::Absent | LayerBody::File(ConfigurationFile::Absent) => return Ok(false),
+        LayerBody::Unreadable(reason) | LayerBody::File(ConfigurationFile::Uncertain(reason)) => {
+            return Err(*reason);
+        }
+        LayerBody::Directory { .. } => return Err(Uncertainty::Malformed),
+        LayerBody::File(ConfigurationFile::Mask) => return Ok(false),
+        LayerBody::File(file) => match validated_keyfile_text(file)? {
+            Some(text) => text,
+            None => return Ok(false),
+        },
+    };
+    let mut in_global = false;
+    let mut forced_off = false;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(header) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let header = header.trim();
+            in_global = matches!(header, "Global" | "Global][$i" | "Global][$i]");
+            continue;
+        }
+        if !in_global {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if matches!(key.trim(), "Enabled" | "Enabled[$i]") {
+            match value.trim().to_ascii_lowercase().as_str() {
+                "false" | "0" | "no" => forced_off = true,
+                "true" | "1" | "yes" => forced_off = false,
+                _ => return Err(Uncertainty::Malformed),
+            }
+        }
+    }
+    Ok(forced_off)
+}
+
+const KDE_TARGET_KEY: &str = "kde:PlasmaUserFeedback:Global:FeedbackLevel";
+
+fn kde_current_level(files: &KdeFeedbackFiles) -> Result<(u32, bool), String> {
+    if parse_kde_admin_disabled(&files.admin_force_off)
+        .map_err(|_| "Refused: could not read KDE administrator UserFeedback.conf.".to_owned())?
+    {
+        return Ok((0, true));
+    }
+    let admin = parse_kde_layer(&files.admin_force_off)
+        .map_err(|_| "Refused: could not read KDE administrator UserFeedback.conf.".to_owned())?;
+    let system = parse_kde_layer(&files.system_kiosk)
+        .map_err(|_| "Refused: could not read /etc/xdg/PlasmaUserFeedback.".to_owned())?;
+    let user = parse_kde_layer(&files.user)
+        .map_err(|_| "Refused: could not read user PlasmaUserFeedback.".to_owned())?;
+    for layer in [admin, system] {
+        if let Some((level, true)) = layer {
+            return Ok((level, true));
+        }
+    }
+    let level = user.or(system).map(|(l, _)| l).unwrap_or(0);
+    Ok((level, false))
+}
+
+/// Update `[Global]\nFeedbackLevel=<level>` while preserving unrelated
+/// sections, keys, and comments.
+fn set_kde_feedback_level(existing: &str, level: u32) -> String {
+    let mut out = Vec::new();
+    let mut in_global = false;
+    let mut saw_global = false;
+    let mut replaced = false;
+    let mut insert_at = None;
+    for raw_line in existing.lines() {
+        let trimmed = raw_line.trim();
+        if let Some(header) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if in_global && !replaced {
+                insert_at = Some(out.len());
+            }
+            in_global = header.trim() == "Global";
+            if in_global {
+                saw_global = true;
+            }
+            out.push(raw_line.to_owned());
+            continue;
+        }
+        if in_global
+            && let Some((key, _)) = trimmed.split_once('=')
+            && key.trim() == "FeedbackLevel"
+        {
+            if !replaced {
+                out.push(format!("FeedbackLevel={level}"));
+                replaced = true;
+            }
+            continue;
+        }
+        out.push(raw_line.to_owned());
+    }
+    if !replaced {
+        if let Some(idx) = insert_at {
+            out.insert(idx, format!("FeedbackLevel={level}"));
+        } else if saw_global {
+            out.push(format!("FeedbackLevel={level}"));
+        } else {
+            if !out.is_empty() && !out.last().is_some_and(String::is_empty) {
+                out.push(String::new());
+            }
+            out.push("[Global]".to_owned());
+            out.push(format!("FeedbackLevel={level}"));
+        }
+    }
+    let mut rendered = out.join("\n");
+    rendered.push('\n');
+    rendered
+}
+
+fn live_kde_user_config_path() -> Result<PathBuf, String> {
+    let config_root = crate::platform::xdg::user_root("XDG_CONFIG_HOME", ".config")
+        .ok_or_else(|| "Refused: cannot resolve XDG_CONFIG_HOME or HOME.".to_owned())?;
+    let home = crate::platform::xdg::home_dir();
+    if let Some(home) = home.as_deref()
+        && crate::platform::xdg::has_symlink_ancestor_under(home, &config_root)
+    {
+        return Err("Refused: config directory passes through a symbolic link.".to_owned());
+    }
+    let path = config_root.join("PlasmaUserFeedback");
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            return Err(
+                "Refused: PlasmaUserFeedback is a symbolic link or non-regular file.".to_owned(),
+            );
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("Refused: cannot inspect PlasmaUserFeedback metadata.".to_owned()),
+    }
+    Ok(path)
+}
+
+fn write_live_kde_feedback_level(level: u32) -> Result<(), String> {
+    use std::io::Write as _;
+    let path = live_kde_user_config_path()?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Refused: PlasmaUserFeedback has no parent directory.".to_owned())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|_| "Failed to prepare user config directory.".to_owned())?;
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return Err("Failed to read existing PlasmaUserFeedback.".to_owned()),
+    };
+    let updated = set_kde_feedback_level(&existing, level);
+    let tmp = parent.join(format!(
+        ".PlasmaUserFeedback.privr.{}.tmp",
+        std::process::id()
+    ));
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|_| "Failed to create temporary PlasmaUserFeedback file.".to_owned())?;
+        file.write_all(updated.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+                "Failed to write temporary PlasmaUserFeedback file.".to_owned()
+            })?;
+    }
+    std::fs::rename(&tmp, &path).map_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+        "Failed to replace PlasmaUserFeedback atomically.".to_owned()
+    })?;
+    // Out-of-band readback verification.
+    let readback = std::fs::read_to_string(&path)
+        .map_err(|_| "Failed to read back PlasmaUserFeedback after writing.".to_owned())?;
+    let parsed = parse_kde_feedback_level(&readback)
+        .map_err(|_| "PlasmaUserFeedback readback was malformed after writing.".to_owned())?;
+    if parsed.map(|(l, _)| l) != Some(level) {
+        return Err("PlasmaUserFeedback readback did not match written FeedbackLevel.".to_owned());
+    }
+    Ok(())
+}
+
+/// Apply user-scope `FeedbackLevel=0` in `$XDG_CONFIG_HOME/PlasmaUserFeedback`
+/// with preimage journaling, atomic replacement, and out-of-band verification.
+pub fn apply_kde_feedback(
+    reader: &Reader,
+    host: &crate::model::host::HostFacts,
+    prepare: &mut crate::catalog::PrepareOperation<'_>,
+) -> Result<(), String> {
+    use crate::model::host::Fact;
+    if host.session.live_session != Fact::Known(true) || host.elevated != Fact::Known(false) {
+        return Err(
+            "Refused: KDE feedback changes require an unprivileged live desktop session."
+                .to_owned(),
+        );
+    }
+    let files = reader
+        .kde_feedback()
+        .ok_or_else(|| "Refused: could not read KDE feedback configuration.".to_owned())?;
+    let (level, locked) = kde_current_level(&files)?;
+    if locked {
+        return Err("Refused: KDE feedback is locked by administrator Kiosk policy.".to_owned());
+    }
+    if level == 0 {
+        return Err("Refused: KDE Plasma global feedback is already disabled.".to_owned());
+    }
+    if !matches!(reader, Reader::Live) {
+        return Err("Refused: cannot write to a recorded KDE feedback fixture.".to_owned());
+    }
+    prepare(crate::catalog::AppliedOp {
+        target_key: KDE_TARGET_KEY.to_owned(),
+        preimage: Some(RawValue::u32(level)),
+        postimage: RawValue::u32(0),
+    })?;
+    write_live_kde_feedback_level(0)
+}
+
+/// Restore user-scope `FeedbackLevel` only when current state still matches
+/// the recorded postimage and is not Kiosk-locked.
+pub fn rollback_kde_feedback(
+    reader: &Reader,
+    host: &crate::model::host::HostFacts,
+    op: &crate::journal::OperationJournal,
+) -> Result<bool, String> {
+    use crate::model::host::Fact;
+    if host.session.live_session != Fact::Known(true) || host.elevated != Fact::Known(false) {
+        return Err(
+            "Refused: KDE feedback rollback requires an unprivileged live desktop session."
+                .to_owned(),
+        );
+    }
+    if op.target_key != KDE_TARGET_KEY {
+        return Err(format!(
+            "Refused: journal target '{}' does not match '{KDE_TARGET_KEY}'.",
+            op.target_key
+        ));
+    }
+    let expected_post = op
+        .postimage
+        .as_u32()
+        .ok_or_else(|| "Refused: journal postimage is not a u32 level.".to_owned())?;
+    let restore_to = op
+        .preimage
+        .as_ref()
+        .and_then(RawValue::as_u32)
+        .ok_or_else(|| "Refused: journal preimage is missing or not a u32 level.".to_owned())?;
+    let files = reader
+        .kde_feedback()
+        .ok_or_else(|| "Refused: could not read KDE feedback configuration.".to_owned())?;
+    let (level, locked) = kde_current_level(&files)?;
+    if !op.verified && level == restore_to {
+        return Ok(false);
+    }
+    if locked {
+        return Err(
+            "Conflict: KDE feedback is now locked by administrator Kiosk policy.".to_owned(),
+        );
+    }
+    if level != expected_post {
+        return Err(
+            "Conflict: PlasmaUserFeedback was modified externally since privr changed it."
+                .to_owned(),
+        );
+    }
+    if !matches!(reader, Reader::Live) {
+        return Err("Refused: cannot write to a recorded KDE feedback fixture.".to_owned());
+    }
+    write_live_kde_feedback_level(restore_to)?;
+    Ok(true)
 }
 
 fn parse_kde_layer(layer: &LayerBody) -> Result<Option<(u32, bool)>, Uncertainty> {
@@ -3304,6 +3588,90 @@ mod tests {
             )
             .unwrap_err()
             .contains("does not match")
+        );
+    }
+
+    #[test]
+    fn kde_feedback_apply_rollback_and_admin_force_off_guards() {
+        // Admin Enabled=false forces disabled with ShadowedByMachinePolicy.
+        let admin_disabled = kde_feedback(&KdeFeedbackFiles {
+            user: text_file(b"[Global]\nFeedbackLevel=64\n"),
+            system_kiosk: LayerBody::Absent,
+            admin_force_off: text_file(b"[Global]\nEnabled=false\n"),
+        });
+        assert_eq!(admin_disabled.state, Some(disabled()));
+        assert_eq!(admin_disabled.source, ManagementSource::LocalPolicy);
+        assert_eq!(
+            admin_disabled.write_guard,
+            Some(crate::engine::evaluate::WriteGuard::ShadowedByMachinePolicy)
+        );
+
+        // set_kde_feedback_level preserves unrelated sections, keys, and comments.
+        let orig = "# comment\n[Other]\nKeep=1\n\n[Global]\nSurveyInterval=7\nFeedbackLevel=32\n";
+        let updated = set_kde_feedback_level(orig, 0);
+        assert!(updated.contains("# comment"));
+        assert!(updated.contains("[Other]\nKeep=1"));
+        assert!(updated.contains("SurveyInterval=7"));
+        assert!(updated.contains("FeedbackLevel=0"));
+        assert!(!updated.contains("FeedbackLevel=32"));
+
+        let appended = set_kde_feedback_level("[Other]\nKeep=1\n", 0);
+        assert!(appended.contains("[Global]\nFeedbackLevel=0\n"));
+
+        let mut user_host = crate::test_context::host("ubuntu", "kde");
+        user_host.elevated = crate::model::host::Fact::Known(false);
+        let mut root_host = user_host.clone();
+        root_host.elevated = crate::model::host::Fact::Known(true);
+        let reader_with = |files: KdeFeedbackFiles| {
+            Reader::recorded_with_exposure(
+                BTreeMap::new(),
+                BTreeMap::new(),
+                ExposureRecords {
+                    kde_feedback: Some(files),
+                    ..ExposureRecords::default()
+                },
+            )
+        };
+        let mut noop = |_: crate::catalog::AppliedOp| Ok(());
+        let drifted = reader_with(KdeFeedbackFiles {
+            user: text_file(b"[Global]\nFeedbackLevel=32\n"),
+            system_kiosk: LayerBody::Absent,
+            admin_force_off: LayerBody::Absent,
+        });
+        assert!(
+            apply_kde_feedback(&drifted, &root_host, &mut noop)
+                .unwrap_err()
+                .contains("unprivileged live desktop session")
+        );
+        let locked = reader_with(KdeFeedbackFiles {
+            user: text_file(b"[Global]\nFeedbackLevel=32\n"),
+            system_kiosk: LayerBody::Absent,
+            admin_force_off: text_file(b"[Global]\nEnabled=false\n"),
+        });
+        assert!(
+            apply_kde_feedback(&locked, &user_host, &mut noop)
+                .unwrap_err()
+                .contains("locked by administrator Kiosk")
+        );
+
+        // Rollback conflict and unverified no-op guards.
+        let op = crate::journal::OperationJournal {
+            control_id: "kde.user-feedback.global".to_owned(),
+            target_key: KDE_TARGET_KEY.to_owned(),
+            preimage: Some(RawValue::u32(32)),
+            postimage: RawValue::u32(0),
+            verified: true,
+        };
+        assert!(
+            rollback_kde_feedback(&drifted, &user_host, &op)
+                .unwrap_err()
+                .contains("Conflict")
+        );
+        let mut unverified = op.clone();
+        unverified.verified = false;
+        assert_eq!(
+            rollback_kde_feedback(&drifted, &user_host, &unverified),
+            Ok(false)
         );
     }
 }

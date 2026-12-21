@@ -754,7 +754,7 @@ pub fn controls() -> Vec<Control> {
                 reversibility: Reversibility::Exact,
                 maturity: Maturity::Automated,
                 verified_through: None,
-                remediation: Remediation::AuditOnly,
+                remediation: Remediation::Automatic,
                 remediation_reason: None,
                 min_profile: Profile::Baseline,
                 requires_elevation: false,
@@ -770,8 +770,8 @@ pub fn controls() -> Vec<Control> {
             sources: &[
                 Source {
                     url: KDE_USERFEEDBACK_URL,
-                    claim: "Telemetry is disabled by default, but a user can enable it in applications. Global force-off is Enabled=false in the administrator UserFeedback file, which this control does not read.",
-                    reviewed: "2026-10-20",
+                    claim: "Telemetry is disabled by default, but a user can enable it in applications. Global force-off is Enabled=false in /etc/xdg/KDE/UserFeedback.conf.",
+                    reviewed: "2026-12-21",
                 },
                 Source {
                     url: PLASMA_FEEDBACK_KCFG_URL,
@@ -780,8 +780,12 @@ pub fn controls() -> Vec<Control> {
                 },
             ],
             probe: probe_kde_feedback,
-            apply: None,
-            rollback: None,
+            apply: Some(|ctx, prepare| {
+                crate::platform::linux::exposure::apply_kde_feedback(ctx.linux, ctx.host, prepare)
+            }),
+            rollback: Some(|ctx, op| {
+                crate::platform::linux::exposure::rollback_kde_feedback(ctx.linux, ctx.host, op)
+            }),
         },
         Control {
             spec: ControlSpec {

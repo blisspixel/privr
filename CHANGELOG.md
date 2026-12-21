@@ -6,6 +6,19 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.9.0 - 2026-12-21
+
+### Linux
+
+- Added verified, atomic user-scope `apply` and exact conflict-aware `rollback` for `kde.user-feedback.global` (`$XDG_CONFIG_HOME/PlasmaUserFeedback`), preserving unrelated sections, keys, and comments. Recognizes `Enabled=false` in `/etc/xdg/KDE/UserFeedback.conf` as global Kiosk force-off and refuses root, unconfirmed sessions, and Kiosk locks. Validated in an isolated live trial.
+
+### Security and reliability
+
+- **Journal storage:** Refuse symlinked transaction roots on macOS and Windows as well as Linux, and reject symlinked directories before changing permissions or touching files in all `*_in` helpers. Made `initialize_transaction` atomic without exposing a 0-byte placeholder. Made legacy journal migration atomic and symlink-safe without deleting conflicting or unrelated files. Limited `purge_transactions_in` to validated transaction records. Removed the Windows `C:\ProgramData` fallback and required an absolute user root.
+- **Release updates:** Stream `curl` downloads through a bounded copy so chunked responses and older `curl` builds cannot exceed size limits, and reject non-zero exit status when checking the extracted binary's version.
+- **MCP server:** Reject wrong-typed filter, policy, and boolean arguments instead of silently dropping them and widening mutation scope. Bound stdio line reads and enforce JSON-RPC 2.0 request framing.
+- **Policy parsing:** Reject duplicate keys and tables in TOML and JSON policies, unknown fields in JSON policies, malformed `[[exceptions]]` omitting `control`, empty or whitespace-padded `desired` overrides, empty control override blocks, and malformed `extends` values.
+
 ## 0.8.0 - 2026-12-21
 
 ### Linux

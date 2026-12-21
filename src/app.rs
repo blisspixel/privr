@@ -3473,25 +3473,14 @@ fn dispatch(
                     crate::platform::discover().elevated == crate::model::host::Fact::Known(true);
                 // Filtered targets need a label only, never a filesystem walk.
                 let mut progress = ui.spinner_for("Checking selected cleanup targets...", format);
-                let mut preview_items = Vec::new();
-                let total = target_specs
-                    .iter()
-                    .filter(|(_, selected, _)| *selected)
-                    .count();
-                let mut scanned = 0;
-                for (spec, selected, reason) in &target_specs {
-                    if *selected {
-                        scanned += 1;
+                let preview_items =
+                    crate::platform::inspect_residue_targets(&target_specs, |done, total, spec| {
                         progress.update_step(
-                            format!("Scanning {scanned}/{total} | {}", spec.title),
+                            format!("Scanning {done}/{total} | {}", spec.title),
                             crate::tidy::slow_hint(&spec.id),
-                            None,
+                            Some((done, total)),
                         );
-                    }
-                    let preview_item =
-                        crate::platform::inspect_residue_target(spec, *selected, reason.clone());
-                    preview_items.push(preview_item);
-                }
+                    });
 
                 progress.finish();
                 if is_preview_mode {

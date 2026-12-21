@@ -125,15 +125,18 @@ pub(crate) fn slow_hint(id: &str) -> Option<&'static str> {
 
 fn inventory(
     specs: &[ResidueSpec],
-    mut update: impl FnMut(String, Option<&'static str>),
+    mut update: impl FnMut(String, Option<&'static str>, (usize, usize)),
 ) -> Vec<Space> {
     let mut rows = Vec::new();
-    for (index, spec) in specs.iter().enumerate() {
+    let selected: Vec<_> = specs.iter().map(|s| (s.clone(), true, None)).collect();
+    let items = platform::inspect_residue_targets(&selected, |done, total, spec| {
         update(
-            format!("Scanning {}/{} | {}", index + 1, specs.len(), spec.title),
+            format!("Scanning {done}/{total} | {}", spec.title),
             slow_hint(&spec.id),
+            (done, total),
         );
-        let item = platform::inspect_residue_target(spec, true, None);
+    });
+    for item in items {
         let skipped = item.retained_reason.is_some() || !item.selected;
         if item.file_count > 0 || skipped {
             rows.push(Space {
@@ -614,8 +617,8 @@ pub(crate) fn run(
         review.fixes = fixes;
     }
     if !options.settings_only && (options.only.is_empty() || !specs.is_empty()) {
-        review.files = Some(inventory(&specs, |text, hint| {
-            progress.update_step(text, hint, None);
+        review.files = Some(inventory(&specs, |text, hint, fraction| {
+            progress.update_step(text, hint, Some(fraction));
         }));
     }
     progress.finish();

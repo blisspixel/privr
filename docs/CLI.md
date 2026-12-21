@@ -21,8 +21,8 @@ second call.
 
 ```text
 privr
-privr tidy [--preview] [--details] [--files-only | --settings-only] [--exclude <category-or-id>]...
-privr tidy [--preview] [--details] --only <id> [--only <id>]...
+privr tidy [--preview] [--yes] [--details] [--files-only | --settings-only] [--exclude <category-or-id>]...
+privr tidy [--preview] [--yes] [--details] --only <id> [--only <id>]...
 privr inspect <firefox|workspace|homebrew>
 privr check [<section>] [--details] [--profile <name> | --policy <path>] [--control <id-or-prefix>]
             [--section <name>] [--all]
@@ -81,9 +81,15 @@ the selected policy. It does not mutate, and it does not request elevation
 merely to turn an unreadable result green.
 
 Start with `privr` for a summary. It lists drift and unknown results, groups
-manual reviews and keeps exclusions separate from passing checks. Press `e`
-to see the evidence on that screen. Use `privr check --details` for IDs and
-guidance or `privr check --all` to include every result. JSON is unchanged.
+manual reviews and keeps exclusions separate from passing checks. In a
+terminal it then says "No changes made" and lists numbered next steps, one
+per line, showing only those that apply: review cleanup and fixes together,
+preview privacy changes, preview everyday cleanup, see check details, and an
+advanced thorough cleanup. Every choice still previews and asks before any
+change. Enter, end of input, unknown text and ambiguous words such as `clean`
+select nothing. The earlier letters (`b`, `d`, `c`, `e`, `t`) still select
+their listed action. Use `privr check --details` for IDs and guidance or
+`privr check --all` to include every result. JSON is unchanged.
 
 Use `privr check <section>` to focus on one section, including passing and
 inactive settings. For example, `privr check clipboard` reads Windows history
@@ -274,11 +280,22 @@ assumes every eligible automatic write succeeds and verifies on re-read.
 ## `tidy`
 
 Review quick cleanup and the lowest-friction reversible fixes together.
-This command has no unattended approval option. `--preview`, `--no-input`,
-JSON, or a redirected input or output stream always produces a preview.
-The JSON object has `schema: 1`, `preview: true` and `review`. A null
-`files` or `privacy` means that phase was not requested. Skipped rows do
-not count toward the estimate. Use `--details` to see IDs and tradeoffs.
+In a terminal `tidy` shows the review and asks once. Without `--yes`,
+`--preview`, `--no-input`, JSON, or a redirected input or output stream
+always produces a preview. The preview JSON object has `schema: 1`,
+`preview: true` and `review`. A null `files` or `privacy` means that phase
+was not requested. Skipped rows do not count toward the estimate. Use
+`--details` to see IDs and tradeoffs.
+
+`--yes` (`-y`) shows the same review and approves exactly that selection
+without a prompt, including with JSON, pipes and `--no-input`. It never
+widens eligibility: targets needing elevation or risk acknowledgement,
+admin-only drift and review items stay out. `--preview` still wins.
+Approved JSON has `preview: false`, the `review` and a `result` object with
+`cleanup` (null when no cleanup ran), removed, estimated, retained and
+denied counts, `settings_verified`, `settings_journal_kept` and `stopped`
+(null, or why the run stopped). Without a terminal to offer undo, the
+settings journal stays on disk so `privr undo` can reverse it.
 
 Use `--only` once per exact ID to limit both inspection and approval. For
 example, `privr tidy --only dev.residue.cargo-cache --only windows.advertising.id`
@@ -289,22 +306,41 @@ exclusions or phase filters are refused. An empty result never widens scope.
 Use `--exclude dev` to keep packages for offline use. Repeat the option
 for additional categories or exact quick IDs. Unknown exclusions refuse
 before scanning. Only nonempty, unskipped targets enter approval.
-The terminal compares the selected IDs, counts, file sizes in aggregate
-per target and skip status a second time. A mismatch stops the operation.
-This is a scope and estimate check. It does not freeze a live filesystem.
+Targets are scanned on a few worker threads, so one slow target such as a
+large Temp folder no longer delays the rest.
+
+After approval `tidy` does not scan the approved targets again. It confirms
+that each cache root still resolves where expected and that the reviewed
+fixes still match the settings in effect. The delete walk then rechecks every
+entry (links, age and eligibility) before removing it, and a root reached
+through a link is skipped and reported. Caches that grew or shrank since the
+review do not stop the run; the result shows what was removed next to the
+estimate.
 
 On unmanaged Windows, only verified automatic user-level drift in
 `windows.advertising.id` and `windows.browser.edge.telemetry` is eligible.
 Required Edge diagnostics remain. Other platforms check only. A completed
-cleanup precedes any fixes. A failed or interrupted cleanup exits 4 and
-prevents settings changes. A failed recheck or journal refusal exits 5.
-A declined or empty plan exits 0. Success describes the selected work
-and never certifies the whole device.
+cleanup precedes any fixes. A declined or empty plan exits 0. Success
+describes the selected work and never certifies the whole device.
+
+When an approved run stops, the message says plainly what changed:
+
+- A changed setting, an unconfirmed cache root or a journal refusal before
+  any change prints `Nothing changed: files and settings untouched.` with
+  the reason and exits 5.
+- Ctrl-C after approval and before cleanup starts prints the same line and
+  exits 130.
+- A failed or interrupted cleanup keeps its recovery record, applies no
+  settings and exits 4.
+- Any stop after cleanup ran, or after a setting was written, exits 4 and
+  never claims that nothing changed. Ctrl-C during the settings step stops
+  before the next setting.
 
 After successful verification the terminal offers `u` for up to five
 minutes. Press Enter or close to forget. Undo refuses a changed postimage.
-Files are permanent. `privr undo` in another process targets durable history,
-which may be an earlier apply. Never rely on it for a successful tidy.
+Files are permanent. After an interactive run, `privr undo` in another
+process targets durable history, which may be an earlier apply. An
+unattended `--yes` run instead keeps its settings journal for `privr undo`.
 
 ## `inspect`
 
@@ -337,8 +373,10 @@ thumbnail, shader and package caches plus supported user temporary files.
 crash dumps, command history, recent lists or elevated system maintenance.
 `--quick` conflicts with `--category`, `--trim` and `--elevate`. Narrow it with
 `--target` (alias for `--control`) or `--polite`. The default entry menu
-offers `c` for quick cleanup and `t` for thorough cleanup. Both still ask before deletion. If no eligible files are found, interactive
-quick cleanup exits without deleting anything.
+lists everyday cleanup and, labeled advanced, thorough cleanup. Both still
+ask before deletion. If no eligible files are found, interactive quick
+cleanup exits without deleting anything. JSON output never prompts; without
+`--preview` or `--yes` it fails closed like other noninteractive use.
 
 The short preview groups routine targets and shows an estimate. Press `d`
 before approval to expand the same scan. This does not approve anything.
@@ -690,6 +728,7 @@ completeness rules.
 | `3` | Incomplete result caused by unknown state, unsupported scope, missing privilege, or failed observation |
 | `4` | Apply, rollback, or update failed or was interrupted, and state may be partially changed; a release update whose verification fails also exits `4` and changes nothing |
 | `5` | Operation refused before any change was made, and nothing was changed |
+| `130` | `tidy` was interrupted with Ctrl-C after approval and before any change |
 
 When drift and incomplete results coexist, `3` wins and the JSON report retains
 both counts.
@@ -736,6 +775,13 @@ whether it is retained.
 - Unicode output degrades to ASCII when the terminal cannot render it.
 - Standard output carries results. Diagnostics go to standard error.
 - A closed pipe is not an error. `privr list | head` exits cleanly.
+- Progress goes to standard error on a terminal only. One line names the
+  phase (`Scanning`, `Cleaning`), the position, the current target and,
+  after two seconds, the elapsed time. A step that runs long adds a short
+  hint. The line is cut to the terminal width. Windows Terminal, ConEmu and
+  Ghostty also receive OSC 9;4 taskbar progress from real target counts,
+  cleared on finish, failure and interruption. `TERM=dumb`, pipes and JSON
+  get no frames or escape sequences.
 - Prompts occur only in an interactive terminal. `--no-input` disables them.
 - Noninteractive mutation without required confirmation fails closed.
 - Sensitive values never appear in arguments, prompts, progress output, or

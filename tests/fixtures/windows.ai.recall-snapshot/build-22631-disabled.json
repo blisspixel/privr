@@ -5,7 +5,7 @@
   "provenance": {
     "origin": "synthetic",
     "authored_on": "2026-10-21",
-    "description": "On Windows builds prior to 26100, Recall is not present and resolves as determined disabled."
+    "description": "On Windows builds prior to 26100, Recall is not present and resolves as inert disabled."
   },
   "host": {
     "platform": "windows",
@@ -77,6 +77,7 @@
     "source": "default",
     "uncertainty": null,
     "ineffective": null,
+    "honored": false,
     "outcome": "not_applicable",
     "support": "unsupported",
     "remediation": "none",

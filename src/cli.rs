@@ -25,6 +25,7 @@ Privacy settings:
   recommend     Suggest changes for a workload
   simulate      Preview the posture a profile would give
   list          List every setting this build can check
+  profiles      List, inspect, or validate privacy profiles
   history       Show past applies and cleans                    [log]
 
 privr itself:
@@ -550,6 +551,30 @@ pub enum Command {
         /// Internal path used by elevated child process to return output to parent.
         #[arg(long, hide = true)]
         elevated_output: Option<std::path::PathBuf>,
+    },
+    /// List built-in profiles, inspect one profile, or validate a custom policy file.
+    Profiles {
+        #[command(subcommand)]
+        action: ProfileAction,
+    },
+}
+
+/// Subcommands under `privr profiles`.
+#[derive(Subcommand, Debug)]
+pub enum ProfileAction {
+    /// List the built-in privacy profiles and their control counts.
+    List,
+    /// Show every control enforced or reviewed by a built-in profile.
+    Show {
+        /// Built-in profile name (baseline, strict, or restrictive).
+        #[arg(value_name = "PROFILE")]
+        name: String,
+    },
+    /// Validate a custom local policy file (TOML or JSON) offline.
+    Validate {
+        /// Path to the local policy file to validate.
+        #[arg(value_name = "PATH")]
+        path: PathBuf,
     },
 }
 

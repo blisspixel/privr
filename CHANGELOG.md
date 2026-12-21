@@ -6,6 +6,12 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-21
+
+- Added `privr profiles list`, `privr profiles show <name>`, and `privr profiles validate <path>` in text and JSON, implementing the profile inspection and offline policy validation commands from the CLI contract.
+- Pinned macOS cleanup walks with descriptor-relative `openat`, `fstatat(AT_SYMLINK_NOFOLLOW)`, and `unlinkat` (matching Linux), closing the macOS symlink-TOCTOU cleanup blocker.
+- Marked `windows.ai.recall-snapshots` inert (`honored: false`) on Windows builds earlier than 26100 so direct probe calls cannot return a compliant pass.
+
 ## 0.10.0 - 2026-12-21
 
 ### Security

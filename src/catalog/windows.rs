@@ -1838,7 +1838,7 @@ fn probe_recall_snapshots(ctx: &Context) -> Resolution {
     if let Fact::Known(ref ver) = ctx.host.version
         && !ver.at_least(&OsVersion::new(vec![10, 0, 26100], "10.0.26100"))
     {
-        return Resolution::determined(disabled(), ManagementSource::Default).with_note(format!(
+        return Resolution::inert(disabled(), ManagementSource::Default).with_note(format!(
             "Windows Recall is not present on Windows build {} (requires build 26100 or newer).",
             ver.display
         ));
@@ -5214,6 +5214,7 @@ mod tests {
         let empty = recording(vec![]);
         let pre_res = probe_recall_snapshots(&recorded(&pre_24h2_host, &empty));
         assert_eq!(pre_res.state, Some(disabled()));
+        assert!(!pre_res.honored);
         assert_eq!(pre_res.source, ManagementSource::Default);
         assert!(
             pre_res

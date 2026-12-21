@@ -1,6 +1,6 @@
 [package]
 name = "privr"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 description = "Privacy-first settings audit, drift detection, remediation, and rollback"
 license = "Apache-2.0"
@@ -40,3 +40,6 @@ winapi-util = "0.1.11"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.32", features = ["user", "fs", "dir"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { version = "0.32", features = ["fs", "dir"] }

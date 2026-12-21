@@ -2508,6 +2508,16 @@ mod tests {
                     Target::FstrimServiceRun,
                     Target::FstrimServiceLocal,
                     Target::FstrimServiceUsr,
+                    Target::FstrimDropinEtc,
+                    Target::FstrimDropinRun,
+                    Target::FstrimDropinLocal,
+                    Target::FstrimDropinUsr,
+                    Target::FstrimDropinLib,
+                    Target::TimerDropinEtc,
+                    Target::TimerDropinRun,
+                    Target::TimerDropinLocal,
+                    Target::TimerDropinUsr,
+                    Target::TimerDropinLib,
                 ],
             ),
             (
@@ -2807,6 +2817,16 @@ mod tests {
                     Target::FstrimServiceRun,
                     Target::FstrimServiceLocal,
                     Target::FstrimServiceUsr,
+                    Target::FstrimDropinEtc,
+                    Target::FstrimDropinRun,
+                    Target::FstrimDropinLocal,
+                    Target::FstrimDropinUsr,
+                    Target::FstrimDropinLib,
+                    Target::TimerDropinEtc,
+                    Target::TimerDropinRun,
+                    Target::TimerDropinLocal,
+                    Target::TimerDropinUsr,
+                    Target::TimerDropinLib,
                 ],
             ),
         ] {
@@ -3333,6 +3353,34 @@ mod tests {
         assert_eq!(report.results[0].outcome, Outcome::Pass);
         let json = serde_json::to_string(&report).expect("json");
         assert!(!json.contains("secret-user"));
+
+        // Any timer drop-in directory could clear OnCalendar, so the same
+        // otherwise passing recording is never a pass with one present.
+        for dropin in Target::TIMER_DROPINS {
+            let (_, report) = check(with_entries(
+                fstrim_enabled(),
+                [(dropin, crate::test_context::present_flag())],
+            ));
+            let result = &report.results[0];
+            assert_eq!(result.outcome, Outcome::Unknown, "{dropin:?}");
+            assert_eq!(report.summary.pass, 0);
+            let note = result.note.as_deref().expect("note");
+            assert!(note.contains("drop-in"));
+            assert!(!note.contains('/'));
+        }
+        // An unreadable drop-in directory stops the conclusion as well.
+        let (_, report) = check(with_entries(
+            fstrim_enabled(),
+            [(
+                Target::FstrimDropinEtc,
+                Evidence::Denied {
+                    source: ManagementSource::LocalPolicy,
+                    reason: DenialReason::Permission,
+                },
+            )],
+        ));
+        assert_eq!(report.results[0].outcome, Outcome::Unknown);
+        assert_eq!(report.summary.pass, 0);
     }
 
     fn host_with(managed: Fact<crate::model::host::Management>) -> HostFacts {

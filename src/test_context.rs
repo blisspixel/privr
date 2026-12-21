@@ -97,6 +97,7 @@ pub fn fstrim_runtime(
             absent()
         },
     )];
+    entries.extend(Target::TIMER_DROPINS.map(|target| (target, absent())));
     for target in [
         Target::FstrimServiceEtc,
         Target::FstrimServiceRun,

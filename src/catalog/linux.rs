@@ -334,10 +334,27 @@ fn fstrim_runnable(ctx: &Context) -> Resolution {
             Resolution::determined(disabled(), ManagementSource::Default),
             "The timer is enabled, but no fstrim.service unit file was found, so the timer has nothing to start.",
         ),
-        Ok(FstrimFragment::Loadable) => {
-            Resolution::determined(enabled(), ManagementSource::LocalPolicy)
+        Ok(FstrimFragment::Loadable) => match timer_dropins(ctx) {
+            Ok(false) => Resolution::determined(enabled(), ManagementSource::LocalPolicy),
+            Ok(true) => noted(
+                Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::LocalPolicy),
+                "The timer is enabled, but a drop-in directory for it exists. A drop-in can clear or replace the schedule, and drop-in contents are not read, so periodic TRIM is not established.",
+            ),
+            Err(reason) => Resolution::uncertain(reason, ManagementSource::LocalPolicy),
+        },
+    }
+}
+
+/// Whether any timer drop-in directory exists. A drop-in can set
+/// `OnCalendar=` to empty and leave an enabled timer with no schedule, so its
+/// presence alone stops an enabled conclusion. An unread path does too.
+fn timer_dropins(ctx: &Context) -> Result<bool, Uncertainty> {
+    for target in Target::TIMER_DROPINS {
+        if ctx.linux.exists(target)? {
+            return Ok(true);
         }
     }
+    Ok(false)
 }
 
 fn noted(mut resolution: Resolution, note: &str) -> Resolution {

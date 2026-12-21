@@ -48,9 +48,44 @@ pub enum Target {
     /// `/run/systemd/system`, present only when systemd is the running init
     /// system (sd_booted).
     SystemdRuntime,
+    /// `/etc/systemd/system/fstrim.timer.d`, a unit drop-in directory for the timer.
+    FstrimDropinEtc,
+    /// `/run/systemd/system/fstrim.timer.d`, a unit drop-in directory for the timer.
+    FstrimDropinRun,
+    /// `/usr/local/lib/systemd/system/fstrim.timer.d`, a unit drop-in directory for the timer.
+    FstrimDropinLocal,
+    /// `/usr/lib/systemd/system/fstrim.timer.d`, a unit drop-in directory for the timer.
+    FstrimDropinUsr,
+    /// `/lib/systemd/system/fstrim.timer.d`, a unit drop-in directory for the timer.
+    FstrimDropinLib,
+    /// `/etc/systemd/system/timer.d`, a type drop-in directory for the timer.
+    TimerDropinEtc,
+    /// `/run/systemd/system/timer.d`, a type drop-in directory for the timer.
+    TimerDropinRun,
+    /// `/usr/local/lib/systemd/system/timer.d`, a type drop-in directory for the timer.
+    TimerDropinLocal,
+    /// `/usr/lib/systemd/system/timer.d`, a type drop-in directory for the timer.
+    TimerDropinUsr,
+    /// `/lib/systemd/system/timer.d`, a type drop-in directory for the timer.
+    TimerDropinLib,
 }
 
 impl Target {
+    /// The timer drop-in directories in the unit search path: the per-unit
+    /// `fstrim.timer.d` and the type-wide `timer.d`.
+    pub const TIMER_DROPINS: [Self; 10] = [
+        Self::FstrimDropinEtc,
+        Self::FstrimDropinRun,
+        Self::FstrimDropinLocal,
+        Self::FstrimDropinUsr,
+        Self::FstrimDropinLib,
+        Self::TimerDropinEtc,
+        Self::TimerDropinRun,
+        Self::TimerDropinLocal,
+        Self::TimerDropinUsr,
+        Self::TimerDropinLib,
+    ];
+
     fn path(self) -> Option<PathBuf> {
         Some(match self {
             Self::DebianPopcon => "/etc/popularity-contest.conf".into(),
@@ -76,6 +111,16 @@ impl Target {
             Self::FstrimServiceUsr => "/usr/lib/systemd/system/fstrim.service".into(),
             Self::FstrimServiceLib => "/lib/systemd/system/fstrim.service".into(),
             Self::SystemdRuntime => "/run/systemd/system".into(),
+            Self::FstrimDropinEtc => "/etc/systemd/system/fstrim.timer.d".into(),
+            Self::FstrimDropinRun => "/run/systemd/system/fstrim.timer.d".into(),
+            Self::FstrimDropinLocal => "/usr/local/lib/systemd/system/fstrim.timer.d".into(),
+            Self::FstrimDropinUsr => "/usr/lib/systemd/system/fstrim.timer.d".into(),
+            Self::FstrimDropinLib => "/lib/systemd/system/fstrim.timer.d".into(),
+            Self::TimerDropinEtc => "/etc/systemd/system/timer.d".into(),
+            Self::TimerDropinRun => "/run/systemd/system/timer.d".into(),
+            Self::TimerDropinLocal => "/usr/local/lib/systemd/system/timer.d".into(),
+            Self::TimerDropinUsr => "/usr/lib/systemd/system/timer.d".into(),
+            Self::TimerDropinLib => "/lib/systemd/system/timer.d".into(),
         })
     }
 
@@ -88,6 +133,16 @@ impl Target {
                 | Self::FstrimLib
                 | Self::FstrimVendor
                 | Self::SystemdRuntime
+                | Self::FstrimDropinEtc
+                | Self::FstrimDropinRun
+                | Self::FstrimDropinLocal
+                | Self::FstrimDropinUsr
+                | Self::FstrimDropinLib
+                | Self::TimerDropinEtc
+                | Self::TimerDropinRun
+                | Self::TimerDropinLocal
+                | Self::TimerDropinUsr
+                | Self::TimerDropinLib
         )
     }
 }

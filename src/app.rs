@@ -163,24 +163,21 @@ pub fn run(cli: Cli, out: &mut impl Write, err: &mut impl Write) -> i32 {
 }
 
 /// Menu choices only select a scope. The normal CLI still previews and asks.
-fn cleanup_choice(choice: &str) -> Option<Command> {
-    if matches!(choice, "b" | "both") {
-        return Some(Command::Tidy {
-            preview: false,
-            files_only: false,
-            settings_only: false,
-            exclude: vec![],
-            only: vec![],
-            details: false,
-            yes: false,
-        });
+fn tidy_command() -> Command {
+    Command::Tidy {
+        preview: false,
+        files_only: false,
+        settings_only: false,
+        exclude: vec![],
+        only: vec![],
+        details: false,
+        yes: false,
     }
-    let quick = match choice {
-        "c" | "caches" | "quick" => true,
-        "t" | "thorough" | "clean" | "purge" => false,
-        _ => return None,
-    };
-    Some(Command::Clean {
+}
+
+/// Quick or thorough cleanup without approval, risk acknowledgement or TRIM.
+fn clean_command(quick: bool) -> Command {
+    Command::Clean {
         details: false,
         quick,
         polite: false,
@@ -193,7 +190,7 @@ fn cleanup_choice(choice: &str) -> Option<Command> {
         trim: false,
         elevate: false,
         elevated_output: None,
-    })
+    }
 }
 
 /// Details only expand the already inspected plan. They never approve it.
@@ -828,224 +825,139 @@ fn dispatch(
                         && std::io::stdin().is_terminal()
                         && std::io::stdout().is_terminal()
                     {
-                        if report.summary.drift > 0 {
-                            let prompt_text = if can_mutate {
-                                "[b] both  [y] fixes  [d] plan  [c] quick clean  [t] thorough  [e] details  [Q] quit  "
-                            } else {
-                                "[d] plan  [e] details  [Q] quit  "
-                            };
-                            let _ =
-                                write!(out, "{}", ui.paint(crate::ui::style::HEADING, prompt_text));
+                        let menu = crate::menu::actions(report.summary.drift > 0, can_mutate);
+                        let ask = |out: &mut dyn Write, menu: &[crate::menu::Action]| {
+                            let _ = write!(
+                                out,
+                                "{}",
+                                ui.paint(crate::ui::style::HEADING, &crate::menu::render(menu))
+                            );
                             let _ = out.flush();
-
                             let mut input = String::new();
-                            if std::io::stdin().read_line(&mut input).is_ok() {
-                                let mut trimmed = input.trim().to_lowercase();
-                                if matches!(trimmed.as_str(), "e" | "details" | "explain") {
-                                    let overview = report.to_text(&ui, false);
-                                    let _ = write!(out, "\n{overview}\n");
-                                    let _ = out.flush();
-                                    let next_prompt = if can_mutate {
-                                        "[b] both  [y] fixes  [d] plan  [c] quick clean  [t] thorough  [Q] quit  "
-                                    } else {
-                                        "[d] plan  [Q] quit  "
-                                    };
+                            // End of input or a read error selects nothing.
+                            match std::io::stdin().read_line(&mut input) {
+                                Ok(n) if n > 0 => crate::menu::parse(&input, menu),
+                                _ => None,
+                            }
+                        };
+                        let mut choice = ask(out, &menu);
+                        if choice == Some(crate::menu::Action::Details) {
+                            let details = if report.summary.drift == 0 && !report.complete {
+                                narrate_concealed(&report, &ui)
+                            } else {
+                                report.to_text(&ui, false)
+                            };
+                            let _ = write!(out, "\n{details}");
+                            let _ = out.flush();
+                            let rest: Vec<_> = menu
+                                .iter()
+                                .copied()
+                                .filter(|a| *a != crate::menu::Action::Details)
+                                .collect();
+                            choice = ask(out, &rest);
+                        }
+                        let followup =
+                            |command: Command, mut out: &mut dyn Write, mut err: &mut dyn Write| {
+                                combine_check_followup_code(
+                                    report.exit_code(),
+                                    run(
+                                        Cli {
+                                            format,
+                                            color: cli.color,
+                                            no_input: cli.no_input,
+                                            strict_journal: cli.strict_journal,
+                                            command: Some(command),
+                                        },
+                                        &mut out,
+                                        &mut err,
+                                    ),
+                                )
+                            };
+                        match choice {
+                            Some(crate::menu::Action::Tidy) => {
+                                return followup(tidy_command(), out, err);
+                            }
+                            Some(crate::menu::Action::QuickClean) => {
+                                return followup(clean_command(true), out, err);
+                            }
+                            Some(crate::menu::Action::ThoroughClean) => {
+                                return followup(clean_command(false), out, err);
+                            }
+                            Some(crate::menu::Action::Plan) => {
+                                let plan_code = dispatch(
+                                    Cli {
+                                        format,
+                                        color: cli.color,
+                                        no_input: cli.no_input,
+                                        strict_journal: cli.strict_journal,
+                                        command: Some(Command::Plan {
+                                            profile,
+                                            policy: None,
+                                            workload,
+                                            max_friction: None,
+                                            controls: controls.clone(),
+                                            sections: sections.clone(),
+                                        }),
+                                    },
+                                    out,
+                                    err,
+                                    journal,
+                                    check_context,
+                                );
+                                if plan_code == 0 && can_mutate {
+                                    let apply_prompt = format!(
+                                        "Apply these changes now? [y/N] {APPROVAL_SCOPE}: "
+                                    );
                                     let _ = write!(
                                         out,
                                         "{}",
-                                        ui.paint(crate::ui::style::HEADING, next_prompt)
+                                        ui.paint(crate::ui::style::HEADING, &apply_prompt)
                                     );
                                     let _ = out.flush();
-                                    input.clear();
-                                    if std::io::stdin().read_line(&mut input).is_ok() {
-                                        trimmed = input.trim().to_lowercase();
-                                    }
-                                }
-                                if can_mutate
-                                    && matches!(trimmed.as_str(), "y" | "yes" | "a" | "apply")
-                                {
-                                    return run(
-                                        Cli {
-                                            format,
-                                            color: cli.color,
-                                            no_input: cli.no_input,
-                                            strict_journal: cli.strict_journal,
-                                            command: Some(Command::Apply {
-                                                profile,
-                                                policy: None,
-                                                workload,
-                                                max_friction: None,
-                                                dry_run: false,
-                                                yes: false,
-                                                interactive_sections: false,
-                                                accept_risk: Vec::new(),
-                                                force: false,
-                                                controls,
-                                                sections,
-                                                elevate: false,
-                                                elevated_output: None,
-                                            }),
-                                        },
-                                        out,
-                                        err,
-                                    );
-                                } else if can_mutate && let Some(command) = cleanup_choice(&trimmed)
-                                {
-                                    return combine_check_followup_code(
-                                        report.exit_code(),
-                                        run(
-                                            Cli {
-                                                format,
-                                                color: cli.color,
-                                                no_input: cli.no_input,
-                                                strict_journal: cli.strict_journal,
-                                                command: Some(command),
-                                            },
-                                            out,
-                                            err,
-                                        ),
-                                    );
-                                } else if trimmed == "d"
-                                    || trimmed == "diff"
-                                    || trimmed == "p"
-                                    || trimmed == "plan"
-                                {
-                                    let plan_code = dispatch(
-                                        Cli {
-                                            format,
-                                            color: cli.color,
-                                            no_input: cli.no_input,
-                                            strict_journal: cli.strict_journal,
-                                            command: Some(Command::Plan {
-                                                profile,
-                                                policy: None,
-                                                workload,
-                                                max_friction: None,
-                                                controls: controls.clone(),
-                                                sections: sections.clone(),
-                                            }),
-                                        },
-                                        out,
-                                        err,
-                                        journal,
-                                        check_context,
-                                    );
-                                    if plan_code == 0 && can_mutate {
-                                        let apply_prompt = format!(
-                                            "Apply these changes now? [y/N] {APPROVAL_SCOPE}: "
-                                        );
-                                        let _ = write!(
-                                            out,
-                                            "{}",
-                                            ui.paint(crate::ui::style::HEADING, &apply_prompt)
-                                        );
-                                        let _ = out.flush();
-                                        let mut plan_input = String::new();
-                                        let read = std::io::stdin()
-                                            .read_line(&mut plan_input)
-                                            .map(|_| plan_input.clone());
-                                        match interpret_confirmation(read) {
-                                            Ok(true) => {
-                                                return run(
-                                                    Cli {
-                                                        format,
-                                                        color: cli.color,
-                                                        no_input: cli.no_input,
-                                                        strict_journal: cli.strict_journal,
-                                                        command: Some(Command::Apply {
-                                                            profile,
-                                                            policy: None,
-                                                            workload,
-                                                            max_friction: None,
-                                                            dry_run: false,
-                                                            yes: true,
-                                                            interactive_sections: false,
-                                                            accept_risk: Vec::new(),
-                                                            force: false,
-                                                            controls,
-                                                            sections,
-                                                            elevate: false,
-                                                            elevated_output: None,
-                                                        }),
-                                                    },
-                                                    out,
-                                                    err,
-                                                );
-                                            }
-                                            Ok(false) => {}
-                                            Err(code) => {
-                                                let _ = writeln!(
-                                                    err,
-                                                    "privr: failed to read confirmation input"
-                                                );
-                                                return code;
-                                            }
+                                    let mut plan_input = String::new();
+                                    let read = std::io::stdin()
+                                        .read_line(&mut plan_input)
+                                        .map(|_| plan_input.clone());
+                                    match interpret_confirmation(read) {
+                                        Ok(true) => {
+                                            return run(
+                                                Cli {
+                                                    format,
+                                                    color: cli.color,
+                                                    no_input: cli.no_input,
+                                                    strict_journal: cli.strict_journal,
+                                                    command: Some(Command::Apply {
+                                                        profile,
+                                                        policy: None,
+                                                        workload,
+                                                        max_friction: None,
+                                                        dry_run: false,
+                                                        yes: true,
+                                                        interactive_sections: false,
+                                                        accept_risk: Vec::new(),
+                                                        force: false,
+                                                        controls,
+                                                        sections,
+                                                        elevate: false,
+                                                        elevated_output: None,
+                                                    }),
+                                                },
+                                                out,
+                                                err,
+                                            );
+                                        }
+                                        Ok(false) => {}
+                                        Err(code) => {
+                                            let _ = writeln!(
+                                                err,
+                                                "privr: failed to read confirmation input"
+                                            );
+                                            return code;
                                         }
                                     }
                                 }
                             }
-                        } else if !report.complete {
-                            let prompt_text = if can_mutate {
-                                "[c] quick clean  [t] thorough  [e] details  [Q] quit  "
-                            } else {
-                                "[e] details  [Q] quit  "
-                            };
-                            let _ =
-                                write!(out, "{}", ui.paint(crate::ui::style::HEADING, prompt_text));
-                            let _ = out.flush();
-                            let mut input = String::new();
-                            if std::io::stdin().read_line(&mut input).is_ok() {
-                                let trimmed = input.trim().to_lowercase();
-                                if matches!(trimmed.as_str(), "e" | "details" | "explain") {
-                                    let _ = write!(out, "\n{}", narrate_concealed(&report, &ui));
-                                    let _ = out.flush();
-                                } else if can_mutate && let Some(command) = cleanup_choice(&trimmed)
-                                {
-                                    return combine_check_followup_code(
-                                        report.exit_code(),
-                                        run(
-                                            Cli {
-                                                format,
-                                                color: cli.color,
-                                                no_input: cli.no_input,
-                                                strict_journal: cli.strict_journal,
-                                                command: Some(command),
-                                            },
-                                            out,
-                                            err,
-                                        ),
-                                    );
-                                }
-                            }
-                        } else if can_mutate {
-                            let prompt_text =
-                                "[c] quick clean  [t] thorough  [e] details  [Q] quit  ";
-                            let _ =
-                                write!(out, "{}", ui.paint(crate::ui::style::HEADING, prompt_text));
-                            let _ = out.flush();
-                            let mut input = String::new();
-                            if std::io::stdin().read_line(&mut input).is_ok() {
-                                let trimmed = input.trim().to_lowercase();
-                                if matches!(trimmed.as_str(), "e" | "details" | "explain") {
-                                    let _ = write!(out, "{}", report.to_text(&ui, false));
-                                } else if can_mutate && let Some(command) = cleanup_choice(&trimmed)
-                                {
-                                    return combine_check_followup_code(
-                                        report.exit_code(),
-                                        run(
-                                            Cli {
-                                                format,
-                                                color: cli.color,
-                                                no_input: cli.no_input,
-                                                strict_journal: cli.strict_journal,
-                                                command: Some(command),
-                                            },
-                                            out,
-                                            err,
-                                        ),
-                                    );
-                                }
-                            }
+                            Some(crate::menu::Action::Details) | None => {}
                         }
                     }
                 }
@@ -3569,11 +3481,12 @@ fn dispatch(
                 let mut scanned = 0;
                 for (spec, selected, reason) in &target_specs {
                     if *selected {
-                        progress.update(format!(
-                            "Scanned {scanned}/{total} | Checking {}",
-                            spec.title
-                        ));
                         scanned += 1;
+                        progress.update_step(
+                            format!("Scanning {scanned}/{total} | {}", spec.title),
+                            crate::tidy::slow_hint(&spec.id),
+                            None,
+                        );
                     }
                     let preview_item =
                         crate::platform::inspect_residue_target(spec, *selected, reason.clone());
@@ -3698,7 +3611,7 @@ fn dispatch(
                     if progress.is_active()
                         && let Some(label) = cleanup_progress(snapshot, &local)
                     {
-                        progress.update(label);
+                        progress.update_step(label, None, Some(cleanup_fraction(snapshot)));
                     }
                 }) {
                     Ok(report) => report,
@@ -3825,15 +3738,20 @@ pub(crate) fn cleanup_progress(
         .iter()
         .find(|t| t.status == CleanupStatus::Running)?;
     let title = &targets.iter().find(|t| t.id == current.id)?.title;
-    let done = snapshot
+    let (finished, total) = cleanup_fraction(snapshot);
+    Some(format!("Cleaning {}/{total} | {title}", finished + 1))
+}
+
+/// Targets that finished, in any state, out of all targets in the run. Real
+/// counts only: no byte or time estimate is turned into a percentage.
+pub(crate) fn cleanup_fraction(snapshot: &crate::model::residue::CleanupJournal) -> (usize, usize) {
+    use crate::model::residue::CleanupStatus;
+    let finished = snapshot
         .targets
         .iter()
-        .filter(|t| t.status == CleanupStatus::Completed)
+        .filter(|t| !matches!(t.status, CleanupStatus::Pending | CleanupStatus::Running))
         .count();
-    Some(format!(
-        "{done}/{} complete | Cleaning {title}",
-        snapshot.targets.len()
-    ))
+    (finished, snapshot.targets.len())
 }
 
 fn run_elevated_clean(
@@ -5448,15 +5366,17 @@ desired = "disabled"
         snapshot.targets[0].status = CleanupStatus::Completed;
         snapshot.targets[1].status = CleanupStatus::Running;
         let label = cleanup_progress(&snapshot, &targets).unwrap();
-        assert!(label.contains("1/3 complete") && label.contains(&targets[1].title));
+        assert!(label.starts_with("Cleaning 2/3 | ") && label.contains(&targets[1].title));
         assert!(!label.contains('%'));
+        assert_eq!(cleanup_fraction(&snapshot), (1, 3));
         snapshot.targets[1].status = CleanupStatus::Failed;
         snapshot.targets[2].status = CleanupStatus::Running;
         assert!(
             cleanup_progress(&snapshot, &targets)
                 .unwrap()
-                .contains("1/3 complete")
+                .starts_with("Cleaning 3/3 | ")
         );
+        assert_eq!(cleanup_fraction(&snapshot), (2, 3));
         let mut report = empty_purge_report(PurgeMode::Aggressive);
         let render = |report: &PurgeReport| {
             crate::report::render_purge_report(&crate::ui::Ui::plain(), report, None, false)
@@ -5494,14 +5414,20 @@ desired = "disabled"
     }
 
     #[test]
-    fn cleanup_choices_preserve_the_prompt_and_never_request_trim() {
-        for (key, expected) in [("c", true), ("quick", true), ("t", false), ("clean", false)] {
-            assert!(matches!(cleanup_choice(key), Some(Command::Clean {
-                quick, yes: false, elevate: false, trim: false, ..
-            }) if quick == expected));
+    fn menu_commands_preview_and_never_request_approval_or_trim() {
+        for quick in [true, false] {
+            assert!(matches!(clean_command(quick), Command::Clean {
+                quick: q, yes: false, elevate: false, trim: false, preview: false, ..
+            } if q == quick));
         }
-        assert!(cleanup_choice("q").is_none());
-        assert!(cleanup_choice("").is_none());
+        assert!(matches!(
+            tidy_command(),
+            Command::Tidy {
+                yes: false,
+                preview: false,
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -572,6 +572,8 @@ fn purge_path_under(
     max_depth: usize,
     cancellation: &crate::platform::cancellation::Cancellation,
 ) -> (usize, u64, usize, usize) {
+    use std::os::unix::fs::MetadataExt;
+
     if cancellation.requested() {
         return (0, 0, 0, 0);
     }
@@ -599,7 +601,8 @@ fn purge_path_under(
                 return (0, 0, 0, 0);
             }
         }
-        let len = meta.len();
+        // A file with other hard links frees no space when this link goes.
+        let len = if meta.nlink() == 1 { meta.len() } else { 0 };
         match fs::remove_file(path) {
             Ok(()) => return (1, len, 0, 0),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return (0, 0, 0, 1),
@@ -660,7 +663,12 @@ fn purge_path_under(
                         continue;
                     }
                 }
-                let len = entry_meta.len();
+                // A file with other hard links frees no space when this link goes.
+                let len = if entry_meta.nlink() == 1 {
+                    entry_meta.len()
+                } else {
+                    0
+                };
                 match fs::remove_file(&entry_path) {
                     Ok(()) => {
                         removed += 1;
@@ -693,7 +701,10 @@ fn purge_path_under(
                     bytes += sub_bytes;
                     retained += sub_ret;
                     denied += sub_den;
-                    if !cancellation.requested() {
+                    // Keep subdirectories under file-filtered rules, as the
+                    // preview never lists them for removal.
+                    if !cancellation.requested() && filter.is_none() && sub_ret == 0 && sub_den == 0
+                    {
                         let _ = fs::remove_dir(&entry_path);
                     }
                 }
@@ -964,6 +975,76 @@ mod tests {
             Path::new("relative")
         ));
         assert!(outside.join("Caches").join("pip").join("keep.bin").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn unique_temp_base(label: &str) -> PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp = fs::canonicalize(std::env::temp_dir()).expect("canonical temp");
+        let base = temp.join(format!(
+            "privr-macos-{label}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        base
+    }
+
+    #[test]
+    fn file_filtered_rules_keep_subdirectories() {
+        let base = unique_temp_base("purge-filtered-dirs");
+        let root = base.join("codex");
+        fs::create_dir_all(root.join(".tmp").join("session").join("empty")).expect("create tmp");
+        fs::create_dir_all(root.join("cache")).expect("create cache");
+        fs::write(root.join(".tmp").join("session").join("a.bin"), b"aa").expect("write");
+        fs::write(root.join("cache").join("b.bin"), b"bbb").expect("write");
+
+        let result = purge_path(
+            &root,
+            Some(codex_log_filter),
+            Some(codex_recurse_filter),
+            true,
+            MAX_DEPTH,
+            &crate::platform::cancellation::Cancellation::default(),
+        );
+        assert_eq!(result, (2, 5, 0, 0));
+        assert!(!root.join(".tmp").join("session").join("a.bin").exists());
+        assert!(!root.join("cache").join("b.bin").exists());
+        assert!(root.join(".tmp").join("session").join("empty").is_dir());
+        assert!(root.join("cache").is_dir());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn hard_linked_files_reclaim_no_bytes() {
+        let base = unique_temp_base("purge-hardlink");
+        let root = base.join("root");
+        let outside = base.join("outside");
+        fs::create_dir_all(&root).expect("create root");
+        fs::create_dir_all(&outside).expect("create outside");
+        fs::write(outside.join("shared.bin"), b"shared").expect("write shared");
+        fs::hard_link(outside.join("shared.bin"), root.join("linked.bin")).expect("hard link");
+        fs::write(root.join("own.bin"), b"own").expect("write own");
+
+        let result = purge_path(
+            &root,
+            None,
+            None,
+            true,
+            MAX_DEPTH,
+            &crate::platform::cancellation::Cancellation::default(),
+        );
+        assert_eq!(result, (2, 3, 0, 0), "only the sole-link file frees bytes");
+        assert_eq!(
+            fs::read(outside.join("shared.bin")).expect("read"),
+            b"shared"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

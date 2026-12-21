@@ -117,15 +117,22 @@ fn targets(options: &Options) -> Result<Vec<ResidueSpec>, &'static str> {
     Ok(specs.into_iter().map(|(s, _, _)| s).collect())
 }
 
-fn inventory(specs: &[ResidueSpec], mut update: impl FnMut(String)) -> Vec<Space> {
+/// A hint for a target known to take a long time to scan.
+pub(crate) fn slow_hint(id: &str) -> Option<&'static str> {
+    (id == "windows.residue.temp")
+        .then_some("Large Temp folders are slow. Skip with --exclude temp.")
+}
+
+fn inventory(
+    specs: &[ResidueSpec],
+    mut update: impl FnMut(String, Option<&'static str>),
+) -> Vec<Space> {
     let mut rows = Vec::new();
     for (index, spec) in specs.iter().enumerate() {
-        update(format!(
-            "Scanning {}/{} | {}",
-            index + 1,
-            specs.len(),
-            spec.title
-        ));
+        update(
+            format!("Scanning {}/{} | {}", index + 1, specs.len(), spec.title),
+            slow_hint(&spec.id),
+        );
         let item = platform::inspect_residue_target(spec, true, None);
         let skipped = item.retained_reason.is_some() || !item.selected;
         if item.file_count > 0 || skipped {
@@ -547,12 +554,10 @@ impl Steps for Live<'_> {
             false,
             self.dir,
             |tx| {
-                if let Some(text) = tx
-                    .cleanup
-                    .as_ref()
-                    .and_then(|s| crate::app::cleanup_progress(s, approved))
+                if let Some(snapshot) = tx.cleanup.as_ref()
+                    && let Some(text) = crate::app::cleanup_progress(snapshot, approved)
                 {
-                    progress.update(text);
+                    progress.update_step(text, None, Some(crate::app::cleanup_fraction(snapshot)));
                 }
                 last = Some(tx.clone());
             },
@@ -609,7 +614,9 @@ pub(crate) fn run(
         review.fixes = fixes;
     }
     if !options.settings_only && (options.only.is_empty() || !specs.is_empty()) {
-        review.files = Some(inventory(&specs, |text| progress.update(text)));
+        review.files = Some(inventory(&specs, |text, hint| {
+            progress.update_step(text, hint, None);
+        }));
     }
     progress.finish();
     let Some(dir) = dir else {

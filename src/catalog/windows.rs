@@ -2369,16 +2369,16 @@ pub fn controls() -> Vec<Control> {
         toggle_control(
             "windows.capability.activity",
             "capability",
-            "App activity tracking",
-            "Windows apps can track your in-app actions and resume states across app sessions.",
-            "App activity tracking records usage workflows across applications. \
-             Disabling this restricts apps to local session data.",
-            Some("Cross-app timeline resumption is disabled."),
-            Some("Normal document and project saving within each app continues to work."),
+            "Motion activity access",
+            "Windows apps can read motion activity from device sensors, such as walking or driving.",
+            "Motion activity reveals movement patterns and daily routines. \
+             Denying it keeps this sensor data from apps.",
+            Some("Apps that count steps or detect movement lose motion data."),
+            Some("Other app permissions and normal app use are unaffected."),
             &[
                 Source {
                     url: PRIVACY_CSP,
-                    claim: "Documents user activity capability access.",
+                    claim: "Documents motion capability access for apps.",
                     reviewed: "2026-09-21",
                 },
                 Source {

@@ -87,13 +87,64 @@ pub struct PopconFiles {
     pub etc_dropin: LayerBody,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NmRuntime {
+    pub enabled: bool,
+    pub available: bool,
+    pub uri: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NmRuntimeRecord {
+    NotRunning,
+    Unreadable(Uncertainty),
+    Loaded(NmRuntime),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum GSettingsKey {
+    RememberRecentFiles,
+    RememberAppUsage,
+    ReportTechnicalProblems,
+}
+
+impl GSettingsKey {
+    fn schema_and_key(self) -> (&'static str, &'static str) {
+        match self {
+            Self::RememberRecentFiles => ("org.gnome.desktop.privacy", "remember-recent-files"),
+            Self::RememberAppUsage => ("org.gnome.desktop.privacy", "remember-app-usage"),
+            Self::ReportTechnicalProblems => {
+                ("org.gnome.desktop.privacy", "report-technical-problems")
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GSettingsRecord {
+    Value { enabled: bool, writable: bool },
+    SchemaMissing,
+    Unreadable(Uncertainty),
+}
+
+#[derive(Clone, Debug)]
+pub struct KdeFeedbackFiles {
+    pub user: LayerBody,
+    pub system_kiosk: LayerBody,
+    pub admin_force_off: LayerBody,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ExposureRecords {
     pub network_manager: Option<NmFiles>,
+    pub nm_runtime: Option<NmRuntimeRecord>,
     pub avahi: Option<AvahiFiles>,
+    pub avahi_config_newer: Option<bool>,
     pub resolved: Option<ResolvedRecord>,
     pub thumbnails: Option<ThumbnailRecord>,
     pub popcon: Option<PopconFiles>,
+    pub gsettings: BTreeMap<GSettingsKey, GSettingsRecord>,
+    pub kde_feedback: Option<KdeFeedbackFiles>,
 }
 
 pub fn popcon(files: &PopconFiles) -> Resolution {
@@ -110,13 +161,65 @@ pub fn popcon(files: &PopconFiles) -> Resolution {
 }
 
 pub fn network_manager(reader: &Reader) -> Resolution {
-    match reader.network_manager() {
+    let files = reader.network_manager();
+    let runtime = reader.nm_runtime();
+    if let Some(NmRuntimeRecord::Loaded(rt)) = runtime {
+        return nm_from_runtime(&rt, files.as_ref());
+    }
+    match files {
         None => uncertain(Uncertainty::Undetermined),
         Some(files) if !files.installed => not_installed("NetworkManager is not installed."),
-        Some(files) => match connectivity(&files) {
-            Ok(state) => state,
-            Err(reason) => uncertain(reason),
+        Some(files) => match runtime {
+            Some(NmRuntimeRecord::Unreadable(reason)) => {
+                // Never pass from files when the running daemon could not be
+                // queried: a file edit may not have been reloaded yet.
+                match connectivity(&files) {
+                    Ok(res) if res.state.as_ref().is_some_and(|s| s == &enabled()) => res,
+                    _ => uncertain(reason),
+                }
+            }
+            Some(NmRuntimeRecord::NotRunning) | None => match connectivity(&files) {
+                Ok(state) => state,
+                Err(reason) => uncertain(reason),
+            },
+            Some(NmRuntimeRecord::Loaded(_)) => unreachable!(),
         },
+    }
+}
+
+fn nm_from_runtime(rt: &NmRuntime, files: Option<&NmFiles>) -> Resolution {
+    let file_state = files
+        .and_then(|f| connectivity(f).ok())
+        .and_then(|r| r.state);
+    if rt.available && rt.enabled {
+        let uri_note = match publishable_uri(rt.uri.trim()) {
+            Ok(uri) if !uri.is_empty() => format!(" (connectivity uri {uri})"),
+            _ => String::new(),
+        };
+        let stale_note = if file_state.as_ref().is_some_and(|s| s == &disabled()) {
+            "; on-disk configuration disables checking but has not been reloaded"
+        } else {
+            ""
+        };
+        noted(
+            Resolution::determined(enabled(), ManagementSource::LocalPolicy),
+            format!("loaded daemon enables checking{uri_note}{stale_note}"),
+        )
+    } else {
+        let reload_note = if file_state.as_ref().is_some_and(|s| s == &enabled()) {
+            "; on-disk configuration enables checking on reload"
+        } else {
+            ""
+        };
+        let reason = if !rt.available {
+            "connectivity check unavailable in loaded daemon"
+        } else {
+            "loaded daemon reports connectivity checking disabled"
+        };
+        noted(
+            Resolution::determined(disabled(), ManagementSource::LocalPolicy),
+            format!("{reason}{reload_note}"),
+        )
     }
 }
 
@@ -124,11 +227,145 @@ pub fn avahi(reader: &Reader) -> Resolution {
     match reader.avahi() {
         None => uncertain(Uncertainty::Undetermined),
         Some(files) if !files.installed => not_installed("avahi-daemon is not installed."),
-        Some(files) => match publishing(&files) {
+        Some(files) => match publishing(&files, reader.avahi_config_newer()) {
             Ok(state) => state,
             Err(reason) => uncertain(reason),
         },
     }
+}
+
+pub fn gsettings(
+    reader: &Reader,
+    host: &crate::model::host::HostFacts,
+    key: GSettingsKey,
+) -> Resolution {
+    match reader.gsettings(key, host) {
+        None => uncertain(Uncertainty::Undetermined),
+        Some(GSettingsRecord::SchemaMissing) => {
+            undetermined_with("GNOME privacy schema is not installed on this host.")
+        }
+        Some(GSettingsRecord::Unreadable(reason)) => uncertain(reason),
+        Some(GSettingsRecord::Value {
+            enabled: is_enabled,
+            writable,
+        }) => {
+            let state = if is_enabled { enabled() } else { disabled() };
+            if writable {
+                Resolution::determined(state, ManagementSource::User)
+            } else {
+                noted(
+                    Resolution::determined(state, ManagementSource::LocalPolicy),
+                    "locked by dconf administrator policy",
+                )
+            }
+        }
+    }
+}
+
+pub fn kde_feedback(files: &KdeFeedbackFiles) -> Resolution {
+    match evaluate_kde_feedback(files) {
+        Ok(res) => res,
+        Err(reason) => uncertain(reason),
+    }
+}
+
+fn evaluate_kde_feedback(files: &KdeFeedbackFiles) -> Result<Resolution, Uncertainty> {
+    let admin = parse_kde_layer(&files.admin_force_off)?;
+    let system = parse_kde_layer(&files.system_kiosk)?;
+    let user = parse_kde_layer(&files.user)?;
+
+    for layer in [admin, system] {
+        if let Some((level, true)) = layer {
+            let state = if level == 0 { disabled() } else { enabled() };
+            let note = if level == 0 {
+                "KDE Kiosk locks Plasma global feedback to off; review individual KDE applications separately."
+            } else {
+                "KDE Kiosk locks Plasma global feedback to an active telemetry level."
+            };
+            return Ok(noted(
+                Resolution::determined(state, ManagementSource::LocalPolicy),
+                note,
+            ));
+        }
+    }
+
+    let (level, source) = if let Some((level, _)) = user {
+        (level, ManagementSource::User)
+    } else if let Some((level, _)) = system {
+        (level, ManagementSource::LocalPolicy)
+    } else {
+        (0, ManagementSource::Default)
+    };
+
+    if level > 0 {
+        return Ok(noted(
+            Resolution::determined(enabled(), source),
+            format!("PlasmaUserFeedback sets FeedbackLevel={level}."),
+        ));
+    }
+
+    Ok(noted(
+        Resolution::determined(disabled(), source),
+        "Plasma global feedback is off (FeedbackLevel=0 or default); individual KDE apps may still configure feedback separately.",
+    ))
+}
+
+fn parse_kde_layer(layer: &LayerBody) -> Result<Option<(u32, bool)>, Uncertainty> {
+    match layer {
+        LayerBody::Absent | LayerBody::File(ConfigurationFile::Absent) => Ok(None),
+        LayerBody::Unreadable(reason) | LayerBody::File(ConfigurationFile::Uncertain(reason)) => {
+            Err(*reason)
+        }
+        LayerBody::Directory { .. } => Err(Uncertainty::Malformed),
+        LayerBody::File(ConfigurationFile::Mask) => Ok(None),
+        LayerBody::File(file) => match validated_keyfile_text(file)? {
+            Some(text) => parse_kde_feedback_level(text),
+            None => Ok(None),
+        },
+    }
+}
+
+fn parse_kde_feedback_level(text: &str) -> Result<Option<(u32, bool)>, Uncertainty> {
+    let mut in_global = false;
+    let mut section_locked = false;
+    let mut found = None;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(header) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let header = header.trim();
+            if header == "Global" {
+                in_global = true;
+                section_locked = false;
+            } else if header == "Global][$i" || header == "Global][$i]" {
+                in_global = true;
+                section_locked = true;
+            } else {
+                in_global = false;
+                section_locked = false;
+            }
+            continue;
+        }
+        if !in_global {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let key_locked = if key == "FeedbackLevel" {
+            false
+        } else if key == "FeedbackLevel[$i]" {
+            true
+        } else {
+            continue;
+        };
+        let level: u32 = value.trim().parse().map_err(|_| Uncertainty::Malformed)?;
+        found = Some((level, section_locked || key_locked));
+    }
+    Ok(found)
 }
 
 pub fn resolved_llmnr(reader: &Reader) -> Resolution {
@@ -326,7 +563,7 @@ const AVAHI_MAX_LINE_BYTES: usize = 1022;
 /// static service files and D-Bus clients still publish services. A
 /// stopped daemon has not been shown to be configured off: the next start
 /// uses these settings, so it stays unknown unless publishing is disabled.
-fn publishing(files: &AvahiFiles) -> Result<Resolution, Uncertainty> {
+fn publishing(files: &AvahiFiles, config_newer: Option<bool>) -> Result<Resolution, Uncertainty> {
     if let Activity::Unknown(reason) = files.active {
         return Err(reason);
     }
@@ -381,6 +618,11 @@ fn publishing(files: &AvahiFiles) -> Result<Resolution, Uncertainty> {
         yes_no(workstation)
     );
     if disable_publishing {
+        if files.active == Activity::Active && config_newer == Some(true) {
+            return Ok(undetermined_with(format!(
+                "{note}. avahi-daemon.conf was modified after avahi-daemon started; restart avahi-daemon for publish changes to take effect."
+            )));
+        }
         return Ok(noted(
             Resolution::determined(disabled(), disable_source),
             note,
@@ -975,6 +1217,36 @@ pub fn parse_dbus_string(text: &str) -> Option<String> {
     Some(rest.to_owned())
 }
 
+fn parse_dbus_bool(text: &str) -> Option<bool> {
+    match text.trim().strip_prefix("b ")?.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_dbus_u64(text: &str) -> Option<u64> {
+    text.trim().strip_prefix("t ")?.trim().parse().ok()
+}
+
+fn parse_dbus_plain_string(text: &str) -> Option<String> {
+    let rest = text.trim().strip_prefix("s ")?.trim();
+    let rest = rest.strip_prefix('"')?;
+    let rest = rest.strip_suffix('"')?;
+    if rest.contains(['\\', '"']) || rest.len() > MAX_URI_BYTES {
+        return None;
+    }
+    Some(rest.to_owned())
+}
+
+fn parse_gsettings_bool(stdout: &str) -> Option<bool> {
+    match stdout.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
 pub fn parse_link_object_paths(tree: &str) -> Vec<String> {
     let mut paths = Vec::new();
     let marker = "/org/freedesktop/resolve1/link/_";
@@ -1128,6 +1400,146 @@ pub fn read_live_resolved() -> Option<ResolvedRecord> {
     })
 }
 
+pub fn read_live_nm_runtime() -> Option<NmRuntimeRecord> {
+    let Some(binary) = ["/usr/bin/busctl", "/bin/busctl"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+    else {
+        return Some(NmRuntimeRecord::Unreadable(Uncertainty::Undetermined));
+    };
+    let get = |prop: &str| {
+        busctl(
+            binary,
+            &[
+                "get-property",
+                "org.freedesktop.NetworkManager",
+                "/org/freedesktop/NetworkManager",
+                "org.freedesktop.NetworkManager",
+                prop,
+            ],
+        )
+    };
+    let (enabled_reply, available_reply, uri_reply) = match (
+        get("ConnectivityCheckEnabled"),
+        get("ConnectivityCheckAvailable"),
+        get("ConnectivityCheckUri"),
+    ) {
+        (Ok(e), Ok(a), Ok(u)) => (e, a, u),
+        (Err(r), _, _) | (_, Err(r), _) | (_, _, Err(r)) => {
+            return Some(NmRuntimeRecord::Unreadable(r));
+        }
+    };
+    let (BusReply::Text(e), BusReply::Text(a), BusReply::Text(u)) =
+        (enabled_reply, available_reply, uri_reply)
+    else {
+        return Some(NmRuntimeRecord::NotRunning);
+    };
+    let (Some(enabled), Some(available), Some(uri)) = (
+        parse_dbus_bool(&e),
+        parse_dbus_bool(&a),
+        parse_dbus_plain_string(&u),
+    ) else {
+        return Some(NmRuntimeRecord::Unreadable(Uncertainty::Malformed));
+    };
+    Some(NmRuntimeRecord::Loaded(NmRuntime {
+        enabled,
+        available,
+        uri,
+    }))
+}
+
+pub fn read_live_avahi_config_newer() -> Option<bool> {
+    let binary = ["/usr/bin/busctl", "/bin/busctl"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())?;
+    let BusReply::Text(text) = busctl(
+        binary,
+        &[
+            "get-property",
+            "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice",
+            "org.freedesktop.systemd1.Service",
+            "ExecMainStartTimestamp",
+        ],
+    )
+    .ok()?
+    else {
+        return None;
+    };
+    let start_usec = parse_dbus_u64(&text)?;
+    if start_usec == 0 {
+        return None;
+    }
+    let mtime = std::fs::symlink_metadata("/etc/avahi/avahi-daemon.conf")
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let mtime_usec = u64::try_from(mtime.as_micros()).ok()?;
+    Some(mtime_usec > start_usec)
+}
+
+pub fn read_live_gsettings(
+    key: GSettingsKey,
+    host: &crate::model::host::HostFacts,
+) -> Option<GSettingsRecord> {
+    use crate::model::host::Fact;
+    // Never run gsettings as root or outside a confirmed live user session:
+    // running as root reads root's dconf database rather than the user's.
+    if host.session.live_session != Fact::Known(true) || host.elevated != Fact::Known(false) {
+        return None;
+    }
+    let Some(binary) = ["/usr/bin/gsettings", "/bin/gsettings"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+    else {
+        return Some(GSettingsRecord::Unreadable(Uncertainty::Undetermined));
+    };
+    let (schema, name) = key.schema_and_key();
+    let get = match Command::new(binary).args(["get", schema, name]).output() {
+        Ok(out) => out,
+        Err(_) => return Some(GSettingsRecord::Unreadable(Uncertainty::Undetermined)),
+    };
+    if get.stdout.len() > MAX_COMMAND_BYTES || get.stderr.len() > MAX_COMMAND_BYTES {
+        return Some(GSettingsRecord::Unreadable(Uncertainty::Undetermined));
+    }
+    if !get.status.success() {
+        let stderr = String::from_utf8_lossy(&get.stderr).to_ascii_lowercase();
+        if stderr.contains("no such schema") || stderr.contains("no such key") {
+            return Some(GSettingsRecord::SchemaMissing);
+        }
+        return Some(GSettingsRecord::Unreadable(Uncertainty::Undetermined));
+    }
+    let Some(enabled) = parse_gsettings_bool(&String::from_utf8_lossy(&get.stdout)) else {
+        return Some(GSettingsRecord::Unreadable(Uncertainty::Malformed));
+    };
+    let writable_out = match Command::new(binary)
+        .args(["writable", schema, name])
+        .output()
+    {
+        Ok(out) if out.status.success() && out.stdout.len() <= MAX_COMMAND_BYTES => out,
+        _ => return Some(GSettingsRecord::Unreadable(Uncertainty::Undetermined)),
+    };
+    let Some(writable) = parse_gsettings_bool(&String::from_utf8_lossy(&writable_out.stdout))
+    else {
+        return Some(GSettingsRecord::Unreadable(Uncertainty::Malformed));
+    };
+    Some(GSettingsRecord::Value { enabled, writable })
+}
+
+pub fn read_live_kde_feedback() -> Option<KdeFeedbackFiles> {
+    let user = match crate::platform::xdg::user_root("XDG_CONFIG_HOME", ".config") {
+        Some(root) => live_file(&root.join("PlasmaUserFeedback").to_string_lossy()),
+        None => LayerBody::Unreadable(Uncertainty::Undetermined),
+    };
+    Some(KdeFeedbackFiles {
+        user,
+        system_kiosk: live_file("/etc/xdg/PlasmaUserFeedback"),
+        admin_force_off: live_file("/etc/xdg/KDE/UserFeedback.conf"),
+    })
+}
+
 pub fn read_live_thumbnails() -> Option<ThumbnailRecord> {
     Some(match thumbnail_directory() {
         Ok(path) => match std::fs::symlink_metadata(&path) {
@@ -1243,7 +1655,8 @@ fn resolved_from_bus() -> Result<ResolvedRecord, Uncertainty> {
         .into_iter()
         .find(|path| Path::new(path).is_file())
     else {
-        return Ok(ResolvedRecord::NotPresent);
+        // Without busctl we cannot tell whether systemd-resolved is running.
+        return Err(Uncertainty::Undetermined);
     };
     let llmnr = busctl(
         binary,
@@ -2373,5 +2786,210 @@ mod tests {
             assert_eq!(outcome, Outcome::Unknown);
             assert_ne!(outcome, Outcome::Pass);
         }
+    }
+
+    #[test]
+    fn networkmanager_live_dbus_prevents_stale_file_false_pass_and_resolves_denied_intern() {
+        let disabled_files = NmFiles {
+            installed: true,
+            vendor_main: LayerBody::Absent,
+            vendor_dropin: LayerBody::Absent,
+            run_dropin: LayerBody::Absent,
+            etc_main: text_file(b"[connectivity]\nenabled=false\n"),
+            etc_dropin: LayerBody::Absent,
+            intern: LayerBody::Absent,
+        };
+        // False-pass guard: on-disk files say disabled, but loaded daemon still probes.
+        let reader = Reader::recorded_with_exposure(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ExposureRecords {
+                network_manager: Some(disabled_files.clone()),
+                nm_runtime: Some(NmRuntimeRecord::Loaded(NmRuntime {
+                    enabled: true,
+                    available: true,
+                    uri: "http://ping.example.test/nm-check.txt".to_owned(),
+                })),
+                ..ExposureRecords::default()
+            },
+        );
+        let res = network_manager(&reader);
+        assert_eq!(res.state, Some(enabled()));
+        assert!(res.note.unwrap().contains("has not been reloaded"));
+
+        // False-pass guard: unreadable D-Bus never lets files report disabled.
+        let reader = Reader::recorded_with_exposure(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ExposureRecords {
+                network_manager: Some(disabled_files),
+                nm_runtime: Some(NmRuntimeRecord::Unreadable(Uncertainty::Undetermined)),
+                ..ExposureRecords::default()
+            },
+        );
+        let res = network_manager(&reader);
+        assert_eq!(res.state, None);
+        assert_eq!(res.uncertainty, Some(Uncertainty::Undetermined));
+
+        // Denied intern.conf is resolved cleanly when D-Bus reports the loaded state.
+        let denied_intern = NmFiles {
+            installed: true,
+            vendor_main: LayerBody::Absent,
+            vendor_dropin: LayerBody::Absent,
+            run_dropin: LayerBody::Absent,
+            etc_main: LayerBody::Absent,
+            etc_dropin: LayerBody::Absent,
+            intern: LayerBody::Unreadable(Uncertainty::Denied),
+        };
+        let reader = Reader::recorded_with_exposure(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ExposureRecords {
+                network_manager: Some(denied_intern),
+                nm_runtime: Some(NmRuntimeRecord::Loaded(NmRuntime {
+                    enabled: false,
+                    available: true,
+                    uri: "http://ping.example.test/nm-check.txt".to_owned(),
+                })),
+                ..ExposureRecords::default()
+            },
+        );
+        let res = network_manager(&reader);
+        assert_eq!(res.state, Some(disabled()));
+    }
+
+    #[test]
+    fn avahi_modified_after_daemon_start_never_passes() {
+        let files = AvahiFiles {
+            installed: true,
+            active: Activity::Active,
+            vendor_main: LayerBody::Absent,
+            vendor_dropin: LayerBody::Absent,
+            run_dropin: LayerBody::Absent,
+            etc_main: text_file(b"[publish]\ndisable-publishing=yes\n"),
+            etc_dropin: LayerBody::Absent,
+        };
+        let reader = Reader::recorded_with_exposure(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ExposureRecords {
+                avahi: Some(files.clone()),
+                avahi_config_newer: Some(true),
+                ..ExposureRecords::default()
+            },
+        );
+        let res = avahi(&reader);
+        assert_eq!(res.state, None);
+        assert_eq!(res.uncertainty, Some(Uncertainty::Undetermined));
+        assert!(
+            res.note
+                .unwrap()
+                .contains("modified after avahi-daemon started")
+        );
+
+        let reader = Reader::recorded_with_exposure(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ExposureRecords {
+                avahi: Some(files),
+                avahi_config_newer: Some(false),
+                ..ExposureRecords::default()
+            },
+        );
+        assert_eq!(avahi(&reader).state, Some(disabled()));
+    }
+
+    #[test]
+    fn gsettings_probe_distinguishes_user_values_dconf_locks_and_errors() {
+        let host = crate::test_context::host("ubuntu", "gnome");
+        let check = |record: GSettingsRecord| {
+            let mut map = BTreeMap::new();
+            map.insert(GSettingsKey::RememberRecentFiles, record);
+            let reader = Reader::recorded_with_exposure(
+                BTreeMap::new(),
+                BTreeMap::new(),
+                ExposureRecords {
+                    gsettings: map,
+                    ..ExposureRecords::default()
+                },
+            );
+            gsettings(&reader, &host, GSettingsKey::RememberRecentFiles)
+        };
+        let locked_off = check(GSettingsRecord::Value {
+            enabled: false,
+            writable: false,
+        });
+        assert_eq!(locked_off.state, Some(disabled()));
+        assert_eq!(locked_off.source, ManagementSource::LocalPolicy);
+
+        let user_on = check(GSettingsRecord::Value {
+            enabled: true,
+            writable: true,
+        });
+        assert_eq!(user_on.state, Some(enabled()));
+        assert_eq!(user_on.source, ManagementSource::User);
+
+        let missing = check(GSettingsRecord::SchemaMissing);
+        assert_eq!(missing.state, None);
+        assert_eq!(missing.uncertainty, Some(Uncertainty::Undetermined));
+
+        let malformed = check(GSettingsRecord::Unreadable(Uncertainty::Malformed));
+        assert_eq!(malformed.state, None);
+        assert_eq!(malformed.uncertainty, Some(Uncertainty::Malformed));
+    }
+
+    #[test]
+    fn kde_feedback_reads_plasma_user_feedback_and_kiosk_locks() {
+        let drift = kde_feedback(&KdeFeedbackFiles {
+            user: text_file(b"[Global]\nFeedbackLevel=32\n"),
+            system_kiosk: LayerBody::Absent,
+            admin_force_off: LayerBody::Absent,
+        });
+        assert_eq!(drift.state, Some(enabled()));
+        assert_eq!(drift.source, ManagementSource::User);
+
+        let kiosk_off = kde_feedback(&KdeFeedbackFiles {
+            user: text_file(b"[Global]\nFeedbackLevel=64\n"),
+            system_kiosk: LayerBody::Absent,
+            admin_force_off: text_file(b"[Global][$i]\nFeedbackLevel=0\n"),
+        });
+        assert_eq!(kiosk_off.state, Some(disabled()));
+        assert_eq!(kiosk_off.source, ManagementSource::LocalPolicy);
+
+        let malformed = kde_feedback(&KdeFeedbackFiles {
+            user: text_file(b"[Global]\nFeedbackLevel=high\n"),
+            system_kiosk: LayerBody::Absent,
+            admin_force_off: LayerBody::Absent,
+        });
+        assert_eq!(malformed.state, None);
+        assert_eq!(malformed.uncertainty, Some(Uncertainty::Malformed));
+
+        let denied = kde_feedback(&KdeFeedbackFiles {
+            user: LayerBody::Unreadable(Uncertainty::Denied),
+            system_kiosk: LayerBody::Absent,
+            admin_force_off: LayerBody::Absent,
+        });
+        assert_eq!(denied.state, None);
+        assert_eq!(denied.uncertainty, Some(Uncertainty::Denied));
+    }
+
+    #[test]
+    fn dbus_and_gsettings_parsers_reject_unexpected_values() {
+        assert_eq!(parse_dbus_bool("b true\n"), Some(true));
+        assert_eq!(parse_dbus_bool("b false\n"), Some(false));
+        assert_eq!(parse_dbus_bool("b maybe\n"), None);
+        assert_eq!(
+            parse_dbus_u64("t 1797871004332627\n"),
+            Some(1_797_871_004_332_627)
+        );
+        assert_eq!(parse_dbus_u64("t -1\n"), None);
+        assert_eq!(
+            parse_dbus_plain_string("s \"http://ping.example/check\"\n").as_deref(),
+            Some("http://ping.example/check")
+        );
+        assert_eq!(parse_dbus_plain_string("s \"bad\\\"quote\""), None);
+        assert_eq!(parse_gsettings_bool("true\n"), Some(true));
+        assert_eq!(parse_gsettings_bool("false\n"), Some(false));
+        assert_eq!(parse_gsettings_bool("1\n"), None);
     }
 }

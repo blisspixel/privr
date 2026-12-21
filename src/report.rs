@@ -1025,7 +1025,15 @@ impl Report {
             ));
         } else if self.summary.drift > 0 {
             out.push('\n');
-            let next = "Next: 'privr apply' shows the fixes and applies the ones you approve, with one admin prompt for those that need it (undo with 'privr undo'). 'privr clean --quick' previews caches and user temp files. For manual settings, run 'privr explain privacy'.";
+            let has_auto = self.results.iter().any(|r| {
+                r.outcome == Outcome::Drift
+                    && r.remediation == crate::model::outcome::Remediation::Automatic
+            });
+            let next = if has_auto {
+                "Next: 'privr apply' shows the fixes and applies the ones you approve, with one admin prompt for those that need it (undo with 'privr undo'). 'privr clean --quick' previews caches and user temp files. For manual settings, run 'privr explain privacy'."
+            } else {
+                "Next: these findings are read-only on this platform; run 'privr explain <id>' for details or 'privr explain privacy' for manual steps. 'privr clean --quick' previews caches."
+            };
             out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(next, 0)));
             out.push('\n');
         } else if self.complete {

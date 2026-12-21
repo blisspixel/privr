@@ -225,8 +225,25 @@ fn desktop_from(names: &str) -> Fact<String> {
             "kde" => "kde",
             "xfce" => "xfce",
             "lxqt" => "lxqt",
+            "lxde" => "lxde",
             "mate" => "mate",
-            "x-cinnamon" => "x-cinnamon",
+            "x-cinnamon" | "cinnamon" => "x-cinnamon",
+            "budgie" | "budgie-desktop" => "budgie",
+            "pantheon" => "pantheon",
+            "cosmic" => "cosmic",
+            "hyprland" => "hyprland",
+            "sway" => "sway",
+            "niri" => "niri",
+            "river" => "river",
+            "labwc" => "labwc",
+            "wayfire" => "wayfire",
+            "i3" => "i3",
+            "openbox" => "openbox",
+            "awesome" => "awesome",
+            "bspwm" => "bspwm",
+            "qtile" => "qtile",
+            "deepin" => "deepin",
+            "enlightenment" => "enlightenment",
             _ => continue,
         };
         if recognized.is_some_and(|previous| previous != token) {
@@ -672,5 +689,22 @@ VERSION_ID="24.04"
             privilege_from_status(&"x".repeat(MAX_DISCOVERY_BYTES + 1)),
             Fact::Unknown
         );
+    }
+
+    #[test]
+    fn modern_wayland_and_x11_compositors_are_recognized_without_echoing_unknown_names() {
+        for (raw, expected) in [
+            ("Hyprland", "hyprland"),
+            ("sway", "sway"),
+            ("niri", "niri"),
+            ("COSMIC", "cosmic"),
+            ("ubuntu:GNOME", "gnome"),
+            ("Budgie-Desktop", "budgie"),
+            ("Cinnamon", "x-cinnamon"),
+        ] {
+            assert_eq!(desktop_from(raw), Fact::Known(expected.to_owned()), "{raw}");
+        }
+        assert_eq!(desktop_from("Hyprland:GNOME"), Fact::Unknown);
+        assert_eq!(desktop_from("my-private-wm"), Fact::Unknown);
     }
 }

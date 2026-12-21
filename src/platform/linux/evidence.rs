@@ -5,7 +5,8 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use super::exposure::{
-    self, AvahiFiles, ExposureRecords, NmFiles, PopconFiles, ResolvedRecord, ThumbnailRecord,
+    self, AvahiFiles, ExposureRecords, GSettingsKey, GSettingsRecord, KdeFeedbackFiles, NmFiles,
+    NmRuntimeRecord, PopconFiles, ResolvedRecord, ThumbnailRecord,
 };
 use super::systemd::{self, ConfigurationEvidence, ConfigurationFamily};
 use crate::engine::evaluate::Uncertainty;
@@ -200,10 +201,42 @@ impl Reader {
         }
     }
 
+    pub fn nm_runtime(&self) -> Option<NmRuntimeRecord> {
+        match self {
+            Self::Live => exposure::read_live_nm_runtime(),
+            Self::Recorded(recording) => recording.exposure.nm_runtime.clone(),
+        }
+    }
+
     pub fn avahi(&self) -> Option<AvahiFiles> {
         match self {
             Self::Live => exposure::read_live_avahi(),
             Self::Recorded(recording) => recording.exposure.avahi.clone(),
+        }
+    }
+
+    pub fn avahi_config_newer(&self) -> Option<bool> {
+        match self {
+            Self::Live => exposure::read_live_avahi_config_newer(),
+            Self::Recorded(recording) => recording.exposure.avahi_config_newer,
+        }
+    }
+
+    pub fn gsettings(
+        &self,
+        key: GSettingsKey,
+        host: &crate::model::host::HostFacts,
+    ) -> Option<GSettingsRecord> {
+        match self {
+            Self::Live => exposure::read_live_gsettings(key, host),
+            Self::Recorded(recording) => recording.exposure.gsettings.get(&key).cloned(),
+        }
+    }
+
+    pub fn kde_feedback(&self) -> Option<KdeFeedbackFiles> {
+        match self {
+            Self::Live => exposure::read_live_kde_feedback(),
+            Self::Recorded(recording) => recording.exposure.kde_feedback.clone(),
         }
     }
 

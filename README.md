@@ -116,8 +116,9 @@ Windows is the most complete. privr checks clipboard history and sync without
 reading copied items. When sync is off, both `check` and `explain` show
 that automatic upload is inactive. The Windows desktop preview is a source
 build. It checks on open, adapts to narrow windows and offers manual CLI updates.
-Cleanup reports locked files and denied access separately. Explorer visibility
-is a guided review. Linux and macOS checks and cleanup are
+Cleanup reports locked files and denied access separately. `privr tidy`
+deletes without a second scan after approval and says plainly when a run
+stopped before changing anything. Explorer visibility is a guided review. Linux and macOS checks and cleanup are
 experimental. See [current coverage and limits](ROADMAP.md#current-state)
 and [release history](CHANGELOG.md).
 

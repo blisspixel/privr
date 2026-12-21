@@ -71,7 +71,10 @@ fn thumbnail_cache_paths() -> Vec<PathBuf> {
 fn mesa_shader_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(cache) = xdg_cache_home() {
+        // Legacy Mesa directory, Mesa 24+ single-file fossilize DB, and RADV.
         v.push(cache.join("mesa_shader_cache"));
+        v.push(cache.join("mesa_shader_cache_db"));
+        v.push(cache.join("radv_builtin_shaders"));
     }
     v
 }

@@ -27,6 +27,7 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 - A cleanup whose first progress record cannot be saved is a refusal (exit 5), not a partial run.
 - Windows account information and motion capability toggles honor the AppPrivacy machine policy. Force allow never passes and refuses a per-user write. The motion control now describes motion activity.
 - Linux: an unreachable system bus reads Unknown instead of not installed. Distribution controls match os-release `ID_LIKE`. Desktop controls read Unknown under SSH or sudo instead of not applicable, which also applies to a headless host checked over SSH. fstrim timer drop-ins prevent a pass.
+- Linux: recognize modern Wayland and X11 compositors (`hyprland`, `sway`, `niri`, `cosmic`, `i3`, and others) so GNOME and KDE controls are not applicable there. Read NetworkManager live connectivity over D-Bus (preventing stale-file false passes and resolving non-root access), check Avahi config freshness against daemon start time, read GNOME `org.gnome.desktop.privacy` GSettings and dconf locks in live unprivileged sessions, read KDE `PlasmaUserFeedback` and Kiosk locks, include Mesa 24+ `mesa_shader_cache_db` and RADV shader caches, and show honest read-only next-step guidance when no automated fixes exist.
 - A higher-precedence source that was never read can no longer be skipped in favor of a lower one.
 - `explain` shows no reading when the check did not read one.
 

@@ -20,6 +20,18 @@ observation distinct from an empty result.
 
 ## Current evidence
 
+**v0.9.0, Linux (Omarchy/Hyprland, isolated trials).**
+- In an isolated temp `$XDG_CONFIG_HOME`, `privr check`, `plan`, `apply --yes`,
+  re-`check`, and `undo --yes` on `kde.user-feedback.global` updated
+  `FeedbackLevel` from `32` (drift) to `0` (verified pass) and restored `32`,
+  preserving comments and unrelated sections/keys in `PlasmaUserFeedback`.
+- Against a disposable offline Cargo workspace (`cargo build --offline`),
+  `privr inspect workspace --format json` matched `cargo clean --dry-run`
+  (`24 files`, `4,619,479 B` / `4.4 MiB`), and refused with null totals under
+  `CARGO_TARGET_DIR` (`configured`), an ancestor `.cargo/config.toml`
+  (`configured`), missing `CACHEDIR.TAG` (`unknown`), and a symlinked `target`
+  (`linked`) ([#151](https://github.com/blisspixel/privr/issues/151)).
+
 **v0.8.0, Linux (Omarchy/Hyprland, isolated trials).**
 - In an isolated ephemeral `dbus-run-session` with temporary XDG roots,
   `privr check`, `plan`, `apply --yes`, re-`check`, and `undo --yes` on

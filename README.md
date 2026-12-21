@@ -5,9 +5,10 @@
 privr is an offline command-line tool for Windows, macOS, and Linux.
 It previews local cleanup, checks privacy settings, and explains the evidence.
 On Windows it can apply supported changes and check which policy wins.
-On Linux, GNOME `org.gnome.desktop.privacy` user settings support verified
-apply and undo in an unprivileged live session; other Linux and Mac settings
-are read-only. The short check groups available manual steps by settings pane.
+On Linux, GNOME `org.gnome.desktop.privacy` and KDE `PlasmaUserFeedback`
+user settings support verified apply and undo in an unprivileged live
+session; other Linux and Mac settings are read-only. The short check groups
+available manual steps by settings pane.
 Cleanup permanently deletes files.
 
 No telemetry, ads, account, or background service. Installation and updates

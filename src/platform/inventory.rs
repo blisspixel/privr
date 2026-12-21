@@ -249,6 +249,49 @@ fn brew() -> Check<Count> {
     Err(State::Unsupported)
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn measure_dir(path: Option<PathBuf>) -> Check<Count> {
+    let path = path.ok_or(State::Unknown)?;
+    let mut count = Count::default();
+    count.walk(&path, 0)?;
+    Ok(count)
+}
+
+fn package_locations() -> Vec<Location> {
+    #[cfg(target_os = "linux")]
+    {
+        let cache = super::xdg::user_root("XDG_CACHE_HOME", ".cache");
+        vec![
+            location(
+                "pacman package cache",
+                measure_dir(Some(PathBuf::from("/var/cache/pacman/pkg"))),
+            ),
+            location(
+                "yay AUR cache",
+                measure_dir(cache.as_ref().map(|c| c.join("yay"))),
+            ),
+            location(
+                "paru AUR cache",
+                measure_dir(cache.as_ref().map(|c| c.join("paru"))),
+            ),
+            location(
+                "APT archive cache",
+                measure_dir(Some(PathBuf::from("/var/cache/apt/archives"))),
+            ),
+            location(
+                "DNF cache",
+                measure_dir(Some(PathBuf::from("/var/cache/dnf"))),
+            ),
+            location(
+                "DNF5 cache",
+                measure_dir(Some(PathBuf::from("/var/cache/libdnf5"))),
+            ),
+        ]
+    }
+    #[cfg(not(target_os = "linux"))]
+    vec![location("Linux package caches", Err(State::Unsupported))]
+}
+
 pub(crate) fn inspect(scope: Inspection) -> Inventory {
     let (locations, guidance) = match scope {
         Inspection::Firefox => (
@@ -274,6 +317,10 @@ pub(crate) fn inspect(scope: Inspection) -> Inventory {
         Inspection::Homebrew => (
             vec![location("Homebrew downloads", brew())],
             "Total cached downloads can exceed removable bytes. On a trusted Mac compare with brew cleanup -n. No package manager was run.",
+        ),
+        Inspection::Packages => (
+            package_locations(),
+            "Read-only estimates of standard Linux package caches. No package manager was run and nothing was deleted. Use your distribution's own tool to prune safely (for example 'paccache -rk2', 'sudo apt-get clean', or 'sudo dnf clean packages').",
         ),
     };
     Inventory {
@@ -312,5 +359,10 @@ mod tests {
         let unknown = location("Example", Err(State::Limit));
         assert_eq!(unknown.bytes, None);
         assert_eq!(unknown.files, None);
+        assert_eq!(measure_dir(None).unwrap_err(), State::Unknown);
+        let report = inspect(Inspection::Packages);
+        assert_eq!(report.schema, 1);
+        assert!(!report.locations.is_empty());
+        assert!(report.guidance.contains("No package manager was run"));
     }
 }

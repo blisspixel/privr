@@ -643,30 +643,47 @@ pub fn render_residue_explanation(ui: &Ui) -> String {
         2,
     ));
     out.push('\n');
-    out.push_str(&ui.wrap(
+    #[cfg(windows)]
+    let examples = [
         "- Jump Lists and Recent Items: AutomaticDestinations and CustomDestinations track opened \
          files, pinned paths, and execution timestamps for taskbar shortcuts.",
-        4,
-    ));
-    out.push('\n');
-    out.push_str(&ui.wrap(
         "- Windows Activity History: ConnectedDevicesPlatform (ActivitiesCache.db) logs chronological \
          app access timelines, document metadata, and cross-device clipboard history payloads.",
-        4,
-    ));
-    out.push('\n');
-    out.push_str(&ui.wrap(
         "- CryptoAPI Cache: CryptnetUrlCache stores CRL and OCSP certificate revocation checks, \
          revealing domains and HTTPS endpoints contacted by background services and applications.",
-        4,
-    ));
-    out.push('\n');
-    out.push_str(&ui.wrap(
         "- Shell Caches: File Explorer thumbnail and icon databases (thumbcache_*.db, iconcache_*.db) \
          persist scaled image previews and application icons indefinitely.",
-        4,
-    ));
-    out.push_str("\n\n");
+    ];
+    #[cfg(target_os = "linux")]
+    let examples = [
+        "- FreeDesktop Thumbnails: $XDG_CACHE_HOME/thumbnails persists scaled image and video \
+         previews even after the source files are removed or unmounted.",
+        "- GTK Recent Files: $XDG_DATA_HOME/recently-used.xbel logs recently opened file paths, \
+         application names, and access timestamps across desktop apps.",
+        "- GPU Shader Caches: $XDG_CACHE_HOME/mesa_shader_cache, mesa_shader_cache_db, and \
+         radv_builtin_shaders accumulate compiled graphics shaders over time.",
+        "- Browser and Developer Caches: HTTP caches (cache2, Cache) and package caches (Cargo, \
+         npm, pip, Go) retain web assets and downloaded archives.",
+    ];
+    #[cfg(target_os = "macos")]
+    let examples = [
+        "- Browser Web Caches: Safari, Firefox, Chrome, Brave, and Edge cache directories retain \
+         copies of page resources and media outside cookies and history.",
+        "- Developer Package Caches: Cargo, npm, pip, Go, and Homebrew download caches accumulate \
+         archives that rebuild on demand.",
+        "- Application and Agent Caches: Editor caches (VS Code, Discord) and local agent scratch \
+         or debug logs accumulate over time.",
+    ];
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let examples = [
+        "- Browser Web Caches: HTTP caches retain copies of page resources outside cookies and history.",
+        "- Developer Package Caches: Language package managers accumulate downloaded archives.",
+    ];
+    for item in examples {
+        out.push_str(&ui.wrap(item, 4));
+        out.push('\n');
+    }
+    out.push('\n');
 
     out.push_str(&format!(
         "{}\n",
@@ -680,21 +697,31 @@ pub fn render_residue_explanation(ui: &Ui) -> String {
         2,
     ));
     out.push('\n');
-    out.push_str(&ui.wrap(
+    #[cfg(windows)]
+    let (thorough_copy, polite_copy) = (
         "- Thorough Mode (the default; serialized as \"aggressive\" in schema-1 JSON): Removes \
          supported caches, recent activity, saved ConsoleHost command history, Jump Lists, and \
          package archives. One preview and confirmation approves permanent cleanup. Coverage \
          depends on the compiled platform targets; this is not a claim that all traces are gone.",
-        4,
-    ));
-    out.push('\n');
-    out.push_str(&ui.wrap(
         "- Polite Mode (--polite): Purges strictly disposable operational residue (system temp files, \
          DirectX/GPU shader caches, browser web caches, WER error reporting queues, and AI agent debug logs) \
          while retaining convenience caches whose recreation is computationally expensive or disrupts \
          daily workflow (Explorer thumbnail previews, Jump Lists, command line history, and developer package caches).",
-        4,
-    ));
+    );
+    #[cfg(not(windows))]
+    let (thorough_copy, polite_copy) = (
+        "- Thorough Mode (the default; serialized as \"aggressive\" in schema-1 JSON): Removes \
+         supported caches, recent-file records, supported command history, and developer package \
+         caches. One preview and confirmation approves permanent cleanup. Coverage depends on \
+         the compiled platform targets; this is not a claim that all traces are gone.",
+        "- Polite Mode (--polite): Purges strictly disposable operational residue (GPU shader \
+         caches, browser web caches, editor caches, and AI agent debug logs) while retaining \
+         convenience caches whose recreation disrupts daily workflow (thumbnail previews, recent \
+         files, command history, and developer package caches).",
+    );
+    out.push_str(&ui.wrap(thorough_copy, 4));
+    out.push('\n');
+    out.push_str(&ui.wrap(polite_copy, 4));
     out.push_str("\n\n");
 
     out.push_str(&format!(
@@ -1224,7 +1251,12 @@ mod tests {
         assert!(text.contains("2. Thorough Mode vs Polite Mode: Intentional Distinction"));
         assert!(text.contains("3. Scientific Sanitization vs Legacy Cleaner Antipatterns"));
         assert!(text.contains("4. AI Agent & Developer Workspace Hygiene"));
+        #[cfg(windows)]
         assert!(text.contains("ConnectedDevicesPlatform"));
+        #[cfg(target_os = "linux")]
+        assert!(text.contains("recently-used.xbel"));
+        #[cfg(target_os = "macos")]
+        assert!(text.contains("Browser Web Caches"));
         assert!(flat.contains("serialized as \"aggressive\" in schema-1 JSON"));
         assert!(!text.contains('\u{1b}'));
     }
@@ -1347,6 +1379,15 @@ mod tests {
             "inking",
         ] {
             assert!(!text.contains(unsupported), "{unsupported}");
+        }
+        let residue = render_residue_explanation(&Ui::plain());
+        for unsupported in [
+            "Jump Lists",
+            "ActivitiesCache",
+            "CryptnetUrlCache",
+            "thumbcache",
+        ] {
+            assert!(!residue.contains(unsupported), "{unsupported}");
         }
     }
 }

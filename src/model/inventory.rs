@@ -11,7 +11,6 @@ pub(crate) enum State {
     Unknown,
     Limit,
     Configured,
-    #[cfg(not(target_os = "macos"))]
     Unsupported,
 }
 
@@ -25,7 +24,6 @@ impl State {
             Self::Unknown => "ownership or layout unclear",
             Self::Limit => "inspection limit reached",
             Self::Configured => "custom or shared output skipped",
-            #[cfg(not(target_os = "macos"))]
             Self::Unsupported => "unsupported platform",
         }
     }

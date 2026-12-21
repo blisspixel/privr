@@ -20,6 +20,19 @@ observation distinct from an empty result.
 
 ## Current evidence
 
+**v0.8.0, Linux (Omarchy/Hyprland, isolated trials).**
+- In an isolated ephemeral `dbus-run-session` with temporary XDG roots,
+  `privr check`, `plan`, `apply --yes`, re-`check`, and `undo --yes` on
+  `gnome.history.recent-files` transitioned `org.gnome.desktop.privacy
+  remember-recent-files` from `true` (drift) to `false` (verified pass) and
+  restored it to `true` cleanly.
+- Against a disposable offline Chromium profile populated by `/usr/bin/chromium`
+  in headless mode, `privr clean --target browser.residue.chromium-cache --yes`
+  removed all 9 cache files (261 B) while preserving `Bookmarks` (matching
+  SHA-256) and the `Default` profile databases intact. Full GNOME/KDE desktop
+  and Flatpak/Snap comparisons ([#148](https://github.com/blisspixel/privr/issues/148))
+  remain open.
+
 **v0.7.0, Linux (Ryzen 7 7840U, tmpfs).** A synthetic home with 90,000 small
 files across the Cargo, npm and pip caches previewed in 0.05 seconds with
 parallel target scans, against 0.15 seconds for v0.6.0, warm cache, five runs

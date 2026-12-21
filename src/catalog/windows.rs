@@ -625,6 +625,115 @@ impl Toggle {
     }
 }
 
+/// Whether this edition is one Microsoft documents the Pro-and-above
+/// policies for. `None` when the edition is unknown.
+fn is_pro_or_higher(host: &HostFacts) -> Option<bool> {
+    host.edition.known().map(|edition| {
+        PRO_OR_HIGHER_EDITIONS
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(edition))
+    })
+}
+
+/// The machine policy that can override a per-user capability toggle.
+///
+/// The Policy CSP documents each `LetAppsAccess<X>` value as 0 for user in
+/// control, 1 for force allow, and 2 for force deny, with per-app lists of
+/// package family names that override the default for the listed apps.
+/// Force allow wins over the per-user `Deny`, so a per-user read alone can
+/// report a capability as off while every app can use it.
+struct AppPrivacyPolicy {
+    /// The default for all apps.
+    default: Target,
+    /// Apps that may use the capability whatever the default says.
+    force_allow_apps: Target,
+    /// Apps left to the per-user setting whatever the default says.
+    user_in_control_apps: Target,
+}
+
+/// What the machine policy settles about a capability.
+enum PolicyVerdict {
+    /// The policy governs the state, or leaves it uncertain.
+    Governs(Resolution),
+    /// The per-user value decides, with a note on why the policy does not.
+    UserDecides(Option<&'static str>),
+}
+
+impl AppPrivacyPolicy {
+    fn verdict(&self, ctx: &Context) -> PolicyVerdict {
+        let source = read_source(ctx.host, &self.default);
+        let default = ctx.registry.read(&self.default, source);
+        // A policy we could not read might be forcing access on, so nothing
+        // but a clean read may fall through to the per-user value.
+        if let Some(resolution) = unreadable(&default, source) {
+            return PolicyVerdict::Governs(resolution);
+        }
+        let force_deny = match default {
+            Evidence::Present { value, .. } => match value.as_u32() {
+                Some(0) => false,
+                Some(1) => {
+                    return PolicyVerdict::Governs(
+                        Resolution::determined(enabled(), source)
+                            .guarded(WriteGuard::ShadowedByMachinePolicy)
+                            .with_note(
+                                "A machine policy forces access on for all apps, so the \
+                                 per-user setting has no effect.",
+                            ),
+                    );
+                }
+                Some(2) => true,
+                _ => {
+                    return PolicyVerdict::Governs(Resolution::uncertain(
+                        Uncertainty::Malformed,
+                        source,
+                    ));
+                }
+            },
+            _ => false,
+        };
+
+        let allow_source = read_source(ctx.host, &self.force_allow_apps);
+        let allow = ctx.registry.read(&self.force_allow_apps, allow_source);
+        if let Some(resolution) = unreadable(&allow, allow_source) {
+            return PolicyVerdict::Governs(resolution);
+        }
+        if matches!(allow, Evidence::Present { .. }) {
+            return PolicyVerdict::Governs(
+                Resolution::uncertain(Uncertainty::Undetermined, allow_source).with_note(
+                    "A machine policy lists apps that are always allowed this access, so it \
+                     is not off for every app.",
+                ),
+            );
+        }
+        if !force_deny {
+            return PolicyVerdict::UserDecides(None);
+        }
+        // Microsoft documents the policy for Pro and above. Elsewhere, or when
+        // the edition is unknown, it is not credited, and the per-user value,
+        // which applies if the policy does not, decides.
+        if is_pro_or_higher(ctx.host) != Some(true) {
+            return PolicyVerdict::UserDecides(Some(
+                "A machine policy denies this access, but Microsoft documents it for Pro and \
+                 higher editions only, so the per-user setting is reported.",
+            ));
+        }
+        let listed_source = read_source(ctx.host, &self.user_in_control_apps);
+        let listed = ctx.registry.read(&self.user_in_control_apps, listed_source);
+        if let Some(resolution) = unreadable(&listed, listed_source) {
+            return PolicyVerdict::Governs(resolution);
+        }
+        if matches!(listed, Evidence::Present { .. }) {
+            return PolicyVerdict::UserDecides(Some(
+                "A machine policy denies this access but leaves some apps to the per-user \
+                 setting, so the per-user setting is reported.",
+            ));
+        }
+        PolicyVerdict::Governs(
+            Resolution::determined(disabled(), source).guarded(WriteGuard::ShadowedByMachinePolicy),
+        )
+    }
+}
+
 /// A setting that is a string value meaning on or off (e.g. Deny vs Allow).
 struct StringToggle {
     target: Target,
@@ -632,10 +741,25 @@ struct StringToggle {
     private_value: &'static str,
     /// The state that applies when no value is stored.
     absent_means: &'static str,
+    /// The documented machine policy that overrides the per-user value, if any.
+    policy: Option<AppPrivacyPolicy>,
 }
 
 impl StringToggle {
     fn probe(&self, ctx: &Context) -> Resolution {
+        let note = match self.policy.as_ref().map(|policy| policy.verdict(ctx)) {
+            Some(PolicyVerdict::Governs(resolution)) => return resolution,
+            Some(PolicyVerdict::UserDecides(note)) => note,
+            None => None,
+        };
+        let resolution = self.probe_user(ctx);
+        match note {
+            Some(note) => resolution.with_note(note),
+            None => resolution,
+        }
+    }
+
+    fn probe_user(&self, ctx: &Context) -> Resolution {
         match ctx.registry.read(&self.target, ManagementSource::User) {
             Evidence::Present { value, .. } => match value.as_str_lossy() {
                 Some(stored) => Resolution::determined(
@@ -659,6 +783,17 @@ impl StringToggle {
     }
 
     fn apply(&self, ctx: &Context, prepare: &mut super::PrepareOperation) -> Result<(), String> {
+        // The evaluator already withholds remediation here. This is the second,
+        // independent check at the point of writing.
+        if let Some(PolicyVerdict::Governs(_)) =
+            self.policy.as_ref().map(|policy| policy.verdict(ctx))
+        {
+            return Err(
+                "Refused: a machine-wide app privacy policy governs this access, so the \
+                 per-user value privr writes would not change what is in effect."
+                    .to_owned(),
+            );
+        }
         let current = ctx.registry.read(&self.target, ManagementSource::User);
         let preimage = match current {
             Evidence::Present { value, .. } => {
@@ -768,7 +903,16 @@ const WIFI_DATA_ACCESS: StringToggle = StringToggle {
     ),
     private_value: "Deny",
     absent_means: "enabled",
+    // The Privacy Policy CSP documents no LetAppsAccess value for this
+    // capability.
+    policy: None,
 };
+
+const APP_PRIVACY_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy";
+
+const fn app_privacy_value(name: &'static str) -> Target {
+    Target::new(Hive::LocalMachine, APP_PRIVACY_POLICY, name, View::Native)
+}
 
 const ACCOUNT_INFO_ACCESS: StringToggle = StringToggle {
     target: Target::new(
@@ -779,6 +923,13 @@ const ACCOUNT_INFO_ACCESS: StringToggle = StringToggle {
     ),
     private_value: "Deny",
     absent_means: "enabled",
+    policy: Some(AppPrivacyPolicy {
+        default: app_privacy_value("LetAppsAccessAccountInfo"),
+        force_allow_apps: app_privacy_value("LetAppsAccessAccountInfo_ForceAllowTheseApps"),
+        user_in_control_apps: app_privacy_value(
+            "LetAppsAccessAccountInfo_UserInControlOfTheseApps",
+        ),
+    }),
 };
 
 const APP_ACTIVITY_ACCESS: StringToggle = StringToggle {
@@ -790,6 +941,13 @@ const APP_ACTIVITY_ACCESS: StringToggle = StringToggle {
     ),
     private_value: "Deny",
     absent_means: "enabled",
+    // Microsoft documents the activity capability as motion activity, which
+    // the LetAppsAccessMotion policy governs.
+    policy: Some(AppPrivacyPolicy {
+        default: app_privacy_value("LetAppsAccessMotion"),
+        force_allow_apps: app_privacy_value("LetAppsAccessMotion_ForceAllowTheseApps"),
+        user_in_control_apps: app_privacy_value("LetAppsAccessMotion_UserInControlOfTheseApps"),
+    }),
 };
 
 const LLMNR_MULTICAST: Target = Target::new(
@@ -1849,6 +2007,8 @@ const NCSI_DOCS: &str =
     "https://learn.microsoft.com/windows-server/networking/ncsi/ncsi-frequently-asked-questions";
 const PRIVACY_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-privacy";
+const APP_CAPABILITY_DOCS: &str =
+    "https://learn.microsoft.com/windows/apps/package-and-deploy/app-capability-declarations";
 const TEXTINPUT_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-textinput";
 const SEARCH_CSP: &str =
@@ -2187,11 +2347,21 @@ pub fn controls() -> Vec<Control> {
              email, and display picture to all installed store apps without specific consent.",
             Some("Apps cannot automatically populate your name or profile picture."),
             Some("You can enter account credentials or sign in manually within apps as needed."),
-            &[Source {
-                url: PRIVACY_CSP,
-                claim: "Documents user account information capability access.",
-                reviewed: "2026-09-21",
-            }],
+            &[
+                Source {
+                    url: PRIVACY_CSP,
+                    claim: "Documents user account information capability access.",
+                    reviewed: "2026-09-21",
+                },
+                Source {
+                    url: PRIVACY_CSP,
+                    claim: "Documents LetAppsAccessAccountInfo under \
+                            Software\\Policies\\Microsoft\\Windows\\AppPrivacy as 0 user in \
+                            control, 1 force allow, and 2 force deny, with per-app lists \
+                            that override the default, for Pro and higher editions.",
+                    reviewed: "2026-12-21",
+                },
+            ],
             |ctx| ACCOUNT_INFO_ACCESS.probe(ctx),
             Some(|ctx, prepare| ACCOUNT_INFO_ACCESS.apply(ctx, prepare)),
             Some(|ctx, op| ACCOUNT_INFO_ACCESS.rollback(ctx, op)),
@@ -2205,11 +2375,26 @@ pub fn controls() -> Vec<Control> {
              Disabling this restricts apps to local session data.",
             Some("Cross-app timeline resumption is disabled."),
             Some("Normal document and project saving within each app continues to work."),
-            &[Source {
-                url: PRIVACY_CSP,
-                claim: "Documents user activity capability access.",
-                reviewed: "2026-09-21",
-            }],
+            &[
+                Source {
+                    url: PRIVACY_CSP,
+                    claim: "Documents user activity capability access.",
+                    reviewed: "2026-09-21",
+                },
+                Source {
+                    url: PRIVACY_CSP,
+                    claim: "Documents LetAppsAccessMotion under \
+                            Software\\Policies\\Microsoft\\Windows\\AppPrivacy as 0 user in \
+                            control, 1 force allow, and 2 force deny, with per-app lists \
+                            that override the default, for Pro and higher editions.",
+                    reviewed: "2026-12-21",
+                },
+                Source {
+                    url: APP_CAPABILITY_DOCS,
+                    claim: "Documents the activity device capability as motion activity.",
+                    reviewed: "2026-12-21",
+                },
+            ],
             |ctx| APP_ACTIVITY_ACCESS.probe(ctx),
             Some(|ctx, prepare| APP_ACTIVITY_ACCESS.apply(ctx, prepare)),
             Some(|ctx, op| APP_ACTIVITY_ACCESS.rollback(ctx, op)),
@@ -4387,13 +4572,14 @@ mod tests {
                 source,
                 value: from.clone(),
             };
-            let entries = [
+            let mut entries = vec![
                 (target, before.clone()),
                 absent_at(ADVERTISING_POLICY),
                 edge_installed("158.0.0.0"),
                 absent_at(EDGE_DIAGNOSTIC_MACHINE),
                 absent_at(EDGE_METRICS_OBSOLETE),
             ];
+            entries.extend(app_privacy_policies_absent());
             let registry = Registry::Sandbox(std::sync::Mutex::new(
                 entries
                     .into_iter()
@@ -4475,6 +4661,290 @@ mod tests {
             u32_at(ADVERTISING_USER, 0),
         ]);
         assert!(control.verify_change(&recorded(&host, &registry)).is_ok());
+    }
+
+    /// Every app privacy policy value the capability toggles read, recorded
+    /// as absent.
+    fn app_privacy_policies_absent() -> Vec<(Target, Evidence)> {
+        [&ACCOUNT_INFO_ACCESS, &APP_ACTIVITY_ACCESS]
+            .into_iter()
+            .filter_map(|toggle| toggle.policy.as_ref())
+            .flat_map(|policy| {
+                [
+                    policy.default,
+                    policy.force_allow_apps,
+                    policy.user_in_control_apps,
+                ]
+            })
+            .map(absent_at)
+            .collect()
+    }
+
+    /// The capability controls governed by a documented app privacy policy.
+    fn policy_governed_capabilities() -> [(&'static str, &'static StringToggle); 2] {
+        [
+            ("windows.capability.account-info", &ACCOUNT_INFO_ACCESS),
+            ("windows.capability.activity", &APP_ACTIVITY_ACCESS),
+        ]
+    }
+
+    /// Recorded reads for one capability: the per-user value, the policy
+    /// default, and the two per-app lists the probe consults.
+    fn capability_entries(
+        toggle: &StringToggle,
+        user: &str,
+        default: (Target, Evidence),
+        force_allow: Option<(Target, Evidence)>,
+        user_in_control: Option<(Target, Evidence)>,
+    ) -> Vec<(Target, Evidence)> {
+        let policy = toggle.policy.as_ref().expect("documented policy");
+        vec![
+            string_at(toggle.target, user),
+            default,
+            force_allow.unwrap_or_else(|| absent_at(policy.force_allow_apps)),
+            user_in_control.unwrap_or_else(|| absent_at(policy.user_in_control_apps)),
+        ]
+    }
+
+    #[test]
+    fn a_force_allow_app_privacy_policy_overrides_a_per_user_deny() {
+        // The false pass this guards: the per-user value says Deny, but the
+        // machine policy forces access on for every app.
+        for (id, toggle) in policy_governed_capabilities() {
+            let policy = toggle.policy.as_ref().expect("documented policy");
+            for host in [windows_host(), managed_host(), unknown_management_host()] {
+                let entries =
+                    capability_entries(toggle, "Deny", u32_at(policy.default, 1), None, None);
+                let result = run(id, &host, entries.clone());
+                assert_ne!(result.outcome, Outcome::Pass, "{id}");
+                assert_ne!(result.remediation, Remediation::Automatic, "{id}");
+                if host.managed == windows_host().managed {
+                    assert_eq!(result.outcome, Outcome::Drift, "{id}");
+                    assert_eq!(
+                        result.management_source,
+                        ManagementSource::LocalPolicy,
+                        "{id}"
+                    );
+                }
+
+                // The writer refuses on its own, independent of the evaluator.
+                let registry = recording(entries);
+                let ctx = recorded(&host, &registry);
+                let refusal = toggle
+                    .apply(&ctx, &mut |_| Err("prepared despite policy".to_owned()))
+                    .unwrap_err();
+                assert!(refusal.starts_with("Refused"), "{id}: {refusal}");
+                assert!(
+                    control(id)
+                        .apply_verified(&ctx, &mut |_| Err("prepared despite policy".to_owned()))
+                        .is_err(),
+                    "{id}"
+                );
+            }
+            // Force allow is credited on every edition, since crediting it
+            // can only withhold a pass.
+            let mut host = windows_host();
+            host.edition = Fact::Known("Core".to_owned());
+            let result = run(
+                id,
+                &host,
+                capability_entries(toggle, "Deny", u32_at(policy.default, 1), None, None),
+            );
+            assert_eq!(result.outcome, Outcome::Drift, "{id}");
+            assert_ne!(result.remediation, Remediation::Automatic, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_force_deny_app_privacy_policy_passes_from_the_policy_source() {
+        for (id, toggle) in policy_governed_capabilities() {
+            let policy = toggle.policy.as_ref().expect("documented policy");
+            let host = windows_host();
+            let result = run(
+                id,
+                &host,
+                capability_entries(toggle, "Allow", u32_at(policy.default, 2), None, None),
+            );
+            assert_eq!(result.outcome, Outcome::Pass, "{id}");
+            assert_eq!(
+                result.management_source,
+                ManagementSource::LocalPolicy,
+                "{id}"
+            );
+
+            // Microsoft documents the policy for Pro and above only. Elsewhere
+            // the per-user value decides.
+            for edition in [Fact::Known("Core".to_owned()), Fact::Unknown] {
+                let mut host = windows_host();
+                host.edition = edition;
+                let allowed = run(
+                    id,
+                    &host,
+                    capability_entries(toggle, "Allow", u32_at(policy.default, 2), None, None),
+                );
+                assert_eq!(allowed.outcome, Outcome::Drift, "{id}");
+                let denied = run(
+                    id,
+                    &host,
+                    capability_entries(toggle, "Deny", u32_at(policy.default, 2), None, None),
+                );
+                assert_eq!(denied.outcome, Outcome::Pass, "{id}");
+                assert_eq!(denied.management_source, ManagementSource::User, "{id}");
+            }
+
+            // Apps left to the user follow the per-user value.
+            let listed = Some(string_at(
+                policy.user_in_control_apps,
+                "Contoso.App_8wekyb3d8bbwe",
+            ));
+            let allowed = run(
+                id,
+                &host,
+                capability_entries(
+                    toggle,
+                    "Allow",
+                    u32_at(policy.default, 2),
+                    None,
+                    listed.clone(),
+                ),
+            );
+            assert_eq!(allowed.outcome, Outcome::Drift, "{id}");
+            let denied = run(
+                id,
+                &host,
+                capability_entries(toggle, "Deny", u32_at(policy.default, 2), None, listed),
+            );
+            assert_eq!(denied.outcome, Outcome::Pass, "{id}");
+            assert_eq!(denied.management_source, ManagementSource::User, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_user_in_control_app_privacy_policy_falls_through_to_the_user_value() {
+        for (id, toggle) in policy_governed_capabilities() {
+            let policy = toggle.policy.as_ref().expect("documented policy");
+            let host = windows_host();
+            for default in [absent_at(policy.default), u32_at(policy.default, 0)] {
+                let denied = run(
+                    id,
+                    &host,
+                    capability_entries(toggle, "Deny", default.clone(), None, None),
+                );
+                assert_eq!(denied.outcome, Outcome::Pass, "{id}");
+                assert_eq!(denied.management_source, ManagementSource::User, "{id}");
+                let allowed = run(
+                    id,
+                    &host,
+                    capability_entries(toggle, "Allow", default, None, None),
+                );
+                assert_eq!(allowed.outcome, Outcome::Drift, "{id}");
+                assert_eq!(allowed.remediation, Remediation::Automatic, "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn unreadable_or_malformed_app_privacy_policy_is_unknown() {
+        for (id, toggle) in policy_governed_capabilities() {
+            let policy = toggle.policy.as_ref().expect("documented policy");
+            let host = windows_host();
+            for default in [
+                denied_at(policy.default),
+                undetermined_at(policy.default),
+                string_at(policy.default, "2"),
+                u32_at(policy.default, 3),
+                (
+                    policy.default,
+                    Evidence::Present {
+                        source: ManagementSource::Unknown,
+                        value: RawValue::new(crate::model::evidence::ValueKind::U32, vec![2, 0]),
+                    },
+                ),
+            ] {
+                let result = run(
+                    id,
+                    &host,
+                    capability_entries(toggle, "Deny", default.clone(), None, None),
+                );
+                assert_eq!(result.outcome, Outcome::Unknown, "{id}: {default:?}");
+                assert_ne!(result.remediation, Remediation::Automatic, "{id}");
+            }
+            // An unreadable per-app list might be allowing access.
+            for default in [absent_at(policy.default), u32_at(policy.default, 2)] {
+                let result = run(
+                    id,
+                    &host,
+                    capability_entries(
+                        toggle,
+                        "Deny",
+                        default,
+                        Some(denied_at(policy.force_allow_apps)),
+                        None,
+                    ),
+                );
+                assert_eq!(result.outcome, Outcome::Unknown, "{id}");
+            }
+            let result = run(
+                id,
+                &host,
+                capability_entries(
+                    toggle,
+                    "Deny",
+                    u32_at(policy.default, 2),
+                    None,
+                    Some(denied_at(policy.user_in_control_apps)),
+                ),
+            );
+            assert_eq!(result.outcome, Outcome::Unknown, "{id}");
+            // A policy read the recording never captured is not absence.
+            let result = run(id, &host, vec![string_at(toggle.target, "Deny")]);
+            assert_eq!(result.outcome, Outcome::Unknown, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_force_allow_app_list_withholds_a_pass() {
+        // Listed apps keep access whatever the default or the per-user value
+        // says, so the capability is not off for every app.
+        for (id, toggle) in policy_governed_capabilities() {
+            let policy = toggle.policy.as_ref().expect("documented policy");
+            let host = windows_host();
+            for default in [
+                absent_at(policy.default),
+                u32_at(policy.default, 0),
+                u32_at(policy.default, 2),
+            ] {
+                let entries = capability_entries(
+                    toggle,
+                    "Deny",
+                    default,
+                    Some(string_at(
+                        policy.force_allow_apps,
+                        "Contoso.App_8wekyb3d8bbwe",
+                    )),
+                    None,
+                );
+                let result = run(id, &host, entries.clone());
+                assert_ne!(result.outcome, Outcome::Pass, "{id}");
+                assert_eq!(result.outcome, Outcome::Unknown, "{id}");
+                assert_ne!(result.remediation, Remediation::Automatic, "{id}");
+                let registry = recording(entries);
+                assert!(
+                    toggle
+                        .apply(&recorded(&host, &registry), &mut |_| Err(
+                            "prepared despite policy".to_owned()
+                        ))
+                        .unwrap_err()
+                        .starts_with("Refused"),
+                    "{id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wifi_data_has_no_documented_app_privacy_policy() {
+        assert!(WIFI_DATA_ACCESS.policy.is_none());
     }
 
     #[test]

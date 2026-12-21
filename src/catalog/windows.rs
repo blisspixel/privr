@@ -3014,6 +3014,7 @@ mod tests {
             architecture: Fact::Known(Architecture::X86_64),
             edition: Fact::Known("Professional".to_owned()),
             distribution: Fact::NotPresent,
+            distribution_like: Vec::new(),
             managed: Fact::Known(crate::model::host::Management::Unmanaged),
             write_model: Fact::Known(WriteModel::Mutable),
             container: Fact::Known(ContainerKind::None),

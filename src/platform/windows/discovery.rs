@@ -352,6 +352,7 @@ pub fn discover() -> HostFacts {
         edition: edition(),
         // Windows has no distribution concept.
         distribution: Fact::NotPresent,
+        distribution_like: Vec::new(),
         managed: managed(),
         // Windows system configuration is mutable in the sense this field
         // means: edits to machine state persist across reboots.

@@ -78,6 +78,7 @@ pub fn discover() -> HostFacts {
         architecture: architecture(),
         edition: Fact::NotPresent,
         distribution: Fact::NotPresent,
+        distribution_like: Vec::new(),
         managed: Fact::Unknown,
         write_model: Fact::Known(WriteModel::Mutable),
         container: Fact::Known(ContainerKind::None),

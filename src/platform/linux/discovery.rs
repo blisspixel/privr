@@ -21,6 +21,7 @@ const MAX_DISCOVERY_BYTES: usize = 64 * 1024;
 #[derive(Default)]
 struct OsRelease {
     id: Option<String>,
+    id_like: Vec<String>,
     version_id: Option<String>,
     pretty_name: Option<String>,
     name: Option<String>,
@@ -45,12 +46,21 @@ fn parse_os_release(content: &str) -> OsRelease {
         let val = release_value(raw_val);
         match key {
             "ID" => {
-                release.id = val.filter(|value| {
-                    !value.is_empty()
-                        && value.bytes().all(|ch| {
-                            ch.is_ascii_lowercase() || ch.is_ascii_digit() || b"._-".contains(&ch)
-                        })
-                });
+                release.id = val.filter(|value| valid_id(value));
+            }
+            // Space-separated parent identifiers. One malformed entry voids
+            // the whole declaration rather than leaving a partial ancestry.
+            "ID_LIKE" => {
+                release.id_like = val
+                    .map(|value| {
+                        value
+                            .split(' ')
+                            .filter(|entry| !entry.is_empty())
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|entries| entries.iter().all(|entry| valid_id(entry)))
+                    .unwrap_or_default();
             }
             "VERSION_ID" => release.version_id = val,
             "PRETTY_NAME" => release.pretty_name = val.filter(|value| !value.is_empty()),
@@ -59,6 +69,15 @@ fn parse_os_release(content: &str) -> OsRelease {
         }
     }
     release
+}
+
+/// The os-release identifier alphabet: lowercase letters, digits, `.`, `_`,
+/// and `-`.
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || b"._-".contains(&ch))
 }
 
 /// Decode a single literal assignment without expansion or shell execution.
@@ -155,6 +174,14 @@ fn distribution(release: Option<&OsRelease>) -> Fact<String> {
     release
         .and_then(|r| r.id.clone())
         .map_or(Fact::Unknown, Fact::Known)
+}
+
+/// Declared ancestry, kept only alongside a known identifier.
+fn distribution_like(release: Option<&OsRelease>) -> Vec<String> {
+    release
+        .filter(|r| r.id.is_some())
+        .map(|r| r.id_like.clone())
+        .unwrap_or_default()
 }
 
 fn architecture() -> Fact<Architecture> {
@@ -300,6 +327,7 @@ pub fn discover() -> HostFacts {
         architecture: architecture(),
         edition: Fact::NotPresent,
         distribution: distribution(rel.as_ref()),
+        distribution_like: distribution_like(rel.as_ref()),
         managed: Fact::Unknown,
         write_model: write_model(),
         container: container(),
@@ -401,6 +429,7 @@ VERSION_ID="24.04"
     fn version_decodes_standard_versions() {
         let sample = OsRelease {
             id: Some("fedora".to_string()),
+            id_like: Vec::new(),
             version_id: Some("40".to_string()),
             pretty_name: Some("Fedora Linux 40".to_string()),
             name: Some("Fedora".to_string()),
@@ -447,6 +476,60 @@ VERSION_ID="24.04"
             read_bounded(path).expect_err("missing file").kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn declared_ancestry_is_parsed_only_when_every_entry_is_an_identifier() {
+        let release = parse_os_release("ID=rocky\nID_LIKE=\"rhel centos fedora\"\n");
+        assert_eq!(
+            distribution_like(Some(&release)),
+            ["rhel", "centos", "fedora"]
+        );
+        let release = parse_os_release("ID=devuan\nID_LIKE=debian\n");
+        assert_eq!(distribution_like(Some(&release)), ["debian"]);
+        for raw in [
+            "\"debian Ubuntu\"",
+            "\"debian ../x\"",
+            "debian ubuntu",
+            "\"$X\"",
+            "\"\"",
+        ] {
+            let release = parse_os_release(&format!("ID=example\nID_LIKE={raw}\n"));
+            assert!(distribution_like(Some(&release)).is_empty(), "{raw}");
+        }
+        // Ancestry never stands in for an identifier that could not be read.
+        let release = parse_os_release("ID=\"Bad\"\nID_LIKE=debian\n");
+        assert!(distribution_like(Some(&release)).is_empty());
+        assert!(distribution_like(None).is_empty());
+    }
+
+    #[test]
+    fn a_debian_derivative_reports_popcon_drift_not_not_applicable() {
+        use crate::model::outcome::Outcome;
+        use crate::platform::linux::exposure::{
+            ExposureRecords, LayerBody, PopconFiles, text_file,
+        };
+        use crate::report::Report;
+
+        let release = parse_os_release("ID=devuan\nID_LIKE=debian\n");
+        let mut host = crate::test_context::host("devuan", "gnome");
+        host.distribution = distribution(Some(&release));
+        host.distribution_like = distribution_like(Some(&release));
+        let records = ExposureRecords {
+            popcon: Some(PopconFiles {
+                installed: true,
+                default_conf: text_file(b"PARTICIPATE=\"no\"\n"),
+                etc_main: text_file(b"PARTICIPATE=\"yes\"\n"),
+                etc_dropin: LayerBody::Absent,
+            }),
+            ..ExposureRecords::default()
+        };
+        let reader = crate::test_context::reader_with_exposure([], records);
+        let context = crate::test_context::context(&host, &reader);
+        let id = "debian.popularity-contest.participation".to_owned();
+        let report = Report::build_with_context(&context, Some("baseline"), None, &[id], &[]);
+        assert_eq!(report.results.len(), 1);
+        assert_eq!(report.results[0].outcome, Outcome::Drift);
     }
 
     #[test]

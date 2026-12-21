@@ -240,7 +240,15 @@ pub(crate) fn observe(
         if known.success {
             let log = run_git(
                 host,
-                &["log", "--format=%H%x1f%s", REMOTE_REF, "--not", commit],
+                &[
+                    "log",
+                    "--no-show-signature",
+                    "--format=%H%x1f%s",
+                    REMOTE_REF,
+                    "--not",
+                    commit,
+                    "--",
+                ],
                 "listing commits not installed",
             )?;
             if !log.success {
@@ -589,14 +597,9 @@ pub(crate) fn run_with(
 
     if decision == Decision::FastForwardAndInstall {
         let merged = host
-            .git(&["merge", "--ff-only", REMOTE_REF])
+            .git(&["merge", "--ff-only", &observation.origin_main])
             .is_ok_and(|output| output.success);
-        let head = host
-            .git(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-            .ok()
-            .filter(|output| output.success)
-            .and_then(|output| valid_commit(&output.stdout));
-        if !merged || head.as_deref() != Some(observation.origin_main.as_str()) {
+        if !merged {
             let _ = writeln!(
                 err,
                 "privr: fast-forward to origin/main failed or could not be verified. Check git status in the checkout. Nothing was installed."
@@ -611,13 +614,42 @@ pub(crate) fn run_with(
                 4,
             );
         }
-        if text {
-            let _ = writeln!(
-                out,
-                "Checkout fast-forwarded to {}.",
-                short(&observation.origin_main)
-            );
-        }
+    }
+
+    let head = host
+        .git(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .ok()
+        .filter(|output| output.success)
+        .and_then(|output| valid_commit(&output.stdout));
+    let clean = host
+        .git(&[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+        ])
+        .is_ok_and(|output| output.success && output.stdout.trim().is_empty());
+    if head.as_deref() != Some(observation.origin_main.as_str()) || !clean {
+        let _ = writeln!(
+            err,
+            "privr: checkout state could not be verified at origin/main before installing. Check git status in the checkout. Nothing was installed."
+        );
+        return finish(
+            out,
+            options,
+            checkout,
+            &observation,
+            UpdateResult::Failed,
+            None,
+            4,
+        );
+    }
+    if decision == Decision::FastForwardAndInstall && text {
+        let _ = writeln!(
+            out,
+            "Checkout fast-forwarded to {}.",
+            short(&observation.origin_main)
+        );
     }
 
     let _ = out.flush();
@@ -995,7 +1027,15 @@ mod tests {
                 ok(&format!("{}\n", c.installed)),
             )
             .on(
-                &["log", "--format=%H%x1f%s", REMOTE_REF, "--not", c.installed],
+                &[
+                    "log",
+                    "--no-show-signature",
+                    "--format=%H%x1f%s",
+                    REMOTE_REF,
+                    "--not",
+                    c.installed,
+                    "--",
+                ],
                 ok(c.log),
             )
     }
@@ -1020,7 +1060,10 @@ mod tests {
             .responses
             .iter()
             .find(|(k, _)| k.first().is_some_and(|a| a == "log"))
-            .and_then(|(k, _)| k.last().cloned());
+            .and_then(|(k, _)| {
+                let pos = k.iter().position(|a| a == "--not")?;
+                k.get(pos + 1).cloned()
+            });
         let mut out = Vec::new();
         let mut err = Vec::new();
         let answer = answer.to_owned();
@@ -1113,6 +1156,15 @@ mod tests {
                 commit: B.to_owned(),
                 subject: "fix: something".to_owned()
             }])
+        );
+        assert!(
+            host.calls.iter().any(|call| {
+                call == &format!(
+                    "git log --no-show-signature --format=%H%x1f%s {REMOTE_REF} --not {A} --"
+                )
+            }),
+            "git log must pass --no-show-signature and --: {:?}",
+            host.calls
         );
     }
 
@@ -1357,7 +1409,7 @@ mod tests {
                 &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
                 ok(B),
             )
-            .on(&["merge", "--ff-only", REMOTE_REF], ok(""));
+            .on(&["merge", "--ff-only", B], ok(""));
         let (code, stdout, stderr) = drive(
             &mut host,
             Some(false),
@@ -1370,16 +1422,61 @@ mod tests {
         let merge = host
             .calls
             .iter()
-            .position(|c| c.starts_with("git merge --ff-only"));
+            .position(|c| c == &format!("git merge --ff-only {B}"));
         let install = host.calls.iter().position(|c| c == "cargo install");
         assert!(merge.is_some() && install.is_some() && merge < install);
     }
 
     #[test]
     fn unverified_fast_forward_stops_before_installing() {
-        let mut host =
-            recorded(&Checkout::default()).on(&["merge", "--ff-only", REMOTE_REF], ok(""));
+        let mut host = recorded(&Checkout::default()).on(&["merge", "--ff-only", B], ok(""));
         // HEAD still reads A after the merge.
+        let (code, _, stderr) = drive(
+            &mut host,
+            Some(false),
+            &options(false, true, false, OutputFormat::Text),
+            "",
+        );
+        assert_eq!(code, 4);
+        assert!(stderr.contains("could not be verified"));
+        assert!(!host.ran("cargo install"));
+    }
+
+    #[test]
+    fn install_only_stops_before_installing_when_head_or_status_drifts() {
+        // HEAD drifts after observe() before cargo install runs.
+        let mut host = recorded(&Checkout {
+            head: B,
+            ..Checkout::default()
+        })
+        .on(
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+            ok(C),
+        );
+        let (code, _, stderr) = drive(
+            &mut host,
+            Some(false),
+            &options(false, true, false, OutputFormat::Text),
+            "",
+        );
+        assert_eq!(code, 4);
+        assert!(stderr.contains("could not be verified"));
+        assert!(!host.ran("cargo install"));
+
+        // Tracked tree becomes dirty after observe() before cargo install runs.
+        let mut host = recorded(&Checkout {
+            head: B,
+            ..Checkout::default()
+        })
+        .on(
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+            ],
+            ok(" M src/lib.rs\n"),
+        );
         let (code, _, stderr) = drive(
             &mut host,
             Some(false),

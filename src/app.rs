@@ -263,8 +263,103 @@ fn explicit_elevation_required(
             .any(|id| crate::model::id_selector_matches(&control.spec.id, id))
 }
 
+fn find_explicit_elevation_blocker<'a>(
+    candidates: impl IntoIterator<Item = &'a crate::catalog::Control>,
+    elevated: bool,
+    selected: &[String],
+) -> Option<String> {
+    candidates
+        .into_iter()
+        .find(|control| explicit_elevation_required(control, elevated, selected))
+        .map(|control| control.spec.id.clone())
+}
+
+fn is_high_friction_deferred(
+    yes: bool,
+    friction: FrictionTier,
+    control_id: &str,
+    accept_risk: &[String],
+) -> bool {
+    yes && friction >= FrictionTier::Tier2WorkflowAltering
+        && !accept_risk.iter().any(|r| r == control_id)
+}
+
+fn is_interactive_prompt(
+    format: OutputFormat,
+    no_input: bool,
+    stdin_tty: bool,
+    stdout_tty: bool,
+) -> bool {
+    format == OutputFormat::Text && !no_input && stdin_tty && stdout_tty
+}
+
+fn load_comparison_report(
+    compare_path: &std::path::Path,
+    err: &mut dyn Write,
+) -> Result<crate::report::Report, i32> {
+    let content =
+        match crate::policy::read_bounded_text(compare_path, crate::policy::MAX_INPUT_FILE_BYTES) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = writeln!(
+                    err,
+                    "privr: cannot read comparison report from '{}': {e}",
+                    compare_path.display()
+                );
+                return Err(2);
+            }
+        };
+    let prior_report: crate::report::Report = match serde_json::from_str(&content) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = writeln!(
+                err,
+                "privr: invalid or incompatible comparison report in '{}': {e}",
+                compare_path.display()
+            );
+            return Err(2);
+        }
+    };
+    if prior_report.schema != crate::report::SCHEMA {
+        let _ = writeln!(
+            err,
+            "privr: unsupported comparison report schema {} in '{}' (expected schema {})",
+            prior_report.schema,
+            compare_path.display(),
+            crate::report::SCHEMA
+        );
+        return Err(2);
+    }
+    Ok(prior_report)
+}
+
+fn rollback_operations<F>(
+    ops: &[&crate::journal::OperationJournal],
+    mut run_one: F,
+) -> Result<usize, (String, String, usize)>
+where
+    F: FnMut(&crate::journal::OperationJournal) -> Option<Result<bool, String>>,
+{
+    let mut restored = 0;
+    for op in ops.iter().rev() {
+        match run_one(op) {
+            Some(Ok(changed)) => {
+                restored += usize::from(changed);
+            }
+            Some(Err(e)) => {
+                return Err((op.control_id.clone(), e, restored));
+            }
+            None => {}
+        }
+    }
+    Ok(restored)
+}
+
 /// Scope of approval when confirming all sections at once.
 const APPROVAL_SCOPE: &str = "(y: all sections, s: section-by-section, d: details, q: quit) [N]";
+
+/// Prompt shown after an interactive bare `privr` -> `Plan` follow-up.
+const PLAN_FOLLOWUP_APPLY_PROMPT: &str = "Apply these changes now? [y/N]: ";
 
 fn section_stop_line(applied: usize, deferred: usize) -> String {
     format!("stopped {applied} sections applied, {deferred} deferred")
@@ -714,6 +809,14 @@ fn dispatch(
                 None => None,
             };
 
+            let prior_report = match compare {
+                Some(ref compare_path) => match load_comparison_report(compare_path, err) {
+                    Ok(report) => Some(report),
+                    Err(code) => return code,
+                },
+                None => None,
+            };
+
             let profile_str = if let Some(pol) = &loaded_policy {
                 Some(pol.extends.as_str())
             } else if profile.is_none() && workload.is_none() {
@@ -764,29 +867,7 @@ fn dispatch(
                 }
             };
 
-            if let Some(compare_path) = compare {
-                let content = match std::fs::read_to_string(&compare_path) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let _ = writeln!(
-                            err,
-                            "privr: cannot read comparison report from '{}': {e}",
-                            compare_path.display()
-                        );
-                        return 2;
-                    }
-                };
-                let prior_report: crate::report::Report = match serde_json::from_str(&content) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        let _ = writeln!(
-                            err,
-                            "privr: invalid or incompatible comparison report in '{}': {e}",
-                            compare_path.display()
-                        );
-                        return 2;
-                    }
-                };
+            if let Some(prior_report) = prior_report {
                 let comparison = crate::report::compare_reports(&prior_report, &report);
                 match format {
                     OutputFormat::Json => {
@@ -905,13 +986,13 @@ fn dispatch(
                                     check_context,
                                 );
                                 if plan_code == 0 && can_mutate {
-                                    let apply_prompt = format!(
-                                        "Apply these changes now? [y/N] {APPROVAL_SCOPE}: "
-                                    );
                                     let _ = write!(
                                         out,
                                         "{}",
-                                        ui.paint(crate::ui::style::HEADING, &apply_prompt)
+                                        ui.paint(
+                                            crate::ui::style::HEADING,
+                                            PLAN_FOLLOWUP_APPLY_PROMPT
+                                        )
                                     );
                                     let _ = out.flush();
                                     let mut plan_input = String::new();
@@ -1396,8 +1477,12 @@ fn dispatch(
             });
 
             use std::io::IsTerminal;
-            let is_interactive =
-                !cli.no_input && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            let is_interactive = is_interactive_prompt(
+                format,
+                cli.no_input,
+                std::io::stdin().is_terminal(),
+                std::io::stdout().is_terminal(),
+            );
 
             if !yes {
                 if !is_interactive {
@@ -1847,6 +1932,7 @@ fn dispatch(
 
             // Check if machine-scope changes require elevation:
             let mut requires_elevation_drift = 0;
+            let mut elevation_drift_controls = Vec::new();
             for c in &all_controls {
                 let matches_control = controls.is_empty()
                     || controls
@@ -1896,12 +1982,7 @@ fn dispatch(
                 {
                     continue;
                 }
-                let is_risk_accepted =
-                    force || accept_risk.iter().any(|r| r == "all" || *r == c.spec.id);
-                if !force
-                    && c.spec.friction >= FrictionTier::Tier2WorkflowAltering
-                    && !is_risk_accepted
-                {
+                if is_high_friction_deferred(yes, c.spec.friction, &c.spec.id, &accept_risk) {
                     continue;
                 }
                 let resolution = c.observe(&context);
@@ -1931,8 +2012,15 @@ fn dispatch(
                     && eval.remediation == crate::model::outcome::Remediation::Automatic
                 {
                     requires_elevation_drift += 1;
+                    elevation_drift_controls.push(c);
                 }
             }
+
+            let precheck_explicit_elevation_failure = find_explicit_elevation_blocker(
+                elevation_drift_controls.iter().copied(),
+                is_elevated,
+                &controls,
+            );
 
             let mut perform_elevation = elevate;
             if !perform_elevation && !is_elevated && requires_elevation_drift > 0 && !yes {
@@ -2071,6 +2159,14 @@ fn dispatch(
                 }
             }
 
+            if let Some(failed_id) = precheck_explicit_elevation_failure {
+                let _ = writeln!(
+                    err,
+                    "privr: failed to apply {failed_id}: applying this control requires administrative privileges (pass --elevate or run as Administrator)"
+                );
+                return 4;
+            }
+
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default();
@@ -2183,16 +2279,10 @@ fn dispatch(
                     if eval.exception == crate::model::outcome::Exception::Active {
                         continue;
                     }
-                    let is_risk_accepted =
-                        force || accept_risk.iter().any(|r| r == "all" || r == &c.spec.id);
-                    if !is_interactive
-                        && yes
-                        && c.spec.friction >= FrictionTier::Tier2WorkflowAltering
-                        && !is_risk_accepted
-                    {
+                    if is_high_friction_deferred(yes, c.spec.friction, &c.spec.id, &accept_risk) {
                         let _ = writeln!(
                             err,
-                            "privr: deferring high-friction control '{}': pass --accept-risk {} or --force to apply",
+                            "privr: deferring high-friction control '{}': pass --accept-risk {} to apply",
                             c.spec.id, c.spec.id
                         );
                         continue;
@@ -2388,8 +2478,12 @@ fn dispatch(
             }
 
             use std::io::IsTerminal;
-            let is_interactive =
-                !cli.no_input && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            let is_interactive = is_interactive_prompt(
+                format,
+                cli.no_input,
+                std::io::stdin().is_terminal(),
+                std::io::stdout().is_terminal(),
+            );
 
             if !yes {
                 if !is_interactive {
@@ -2612,32 +2706,29 @@ fn dispatch(
                     }
                 }
             }
-            let mut restored = 0;
             let mut restore_progress =
                 ui.spinner_for("Restoring previous privacy settings...", format);
-
-            for op in matching_ops.iter().rev() {
-                if let Some(c) = all_controls
+            let rollback_result = rollback_operations(&matching_ops, |op| {
+                all_controls
                     .iter()
                     .find(|item| item.spec.id == op.control_id)
-                {
-                    match c.rollback(&context, op) {
-                        Some(Ok(changed)) => {
-                            restored += usize::from(changed);
-                        }
-                        Some(Err(e)) => {
-                            let _ = writeln!(
-                                err,
-                                "privr: conflict during rollback of {}: {e}",
-                                c.spec.id
-                            );
-                            return 5;
-                        }
-                        None => {}
-                    }
-                }
-            }
+                    .and_then(|c| c.rollback(&context, op))
+            });
             restore_progress.finish();
+            let restored = match rollback_result {
+                Ok(restored) => restored,
+                Err((control_id, e, restored)) => {
+                    if restored > 0 {
+                        let _ = writeln!(
+                            err,
+                            "privr: conflict during rollback of {control_id}: {e}. Restored {restored} prior change(s) before failing."
+                        );
+                        return 4;
+                    }
+                    let _ = writeln!(err, "privr: conflict during rollback of {control_id}: {e}");
+                    return 5;
+                }
+            };
 
             let rep = RollbackReport {
                 schema: 1,
@@ -2677,9 +2768,12 @@ fn dispatch(
             };
             if purge {
                 use std::io::IsTerminal;
-                let is_interactive = !cli.no_input
-                    && std::io::stdin().is_terminal()
-                    && std::io::stdout().is_terminal();
+                let is_interactive = is_interactive_prompt(
+                    format,
+                    cli.no_input,
+                    std::io::stdin().is_terminal(),
+                    std::io::stdout().is_terminal(),
+                );
                 if !yes {
                     if !is_interactive {
                         let _ = writeln!(
@@ -5802,5 +5896,285 @@ desired = "disabled"
             );
             assert!(stdout.contains("nothing could be evaluated"));
         }
+    }
+
+    #[test]
+    fn yes_force_and_accept_risk_all_never_authorize_high_friction_controls() {
+        let id = "windows.security.llmnr";
+        let all_wildcard = vec!["all".to_owned()];
+        let prefix = vec!["windows.security".to_owned()];
+        let exact = vec![id.to_owned()];
+
+        for tier in [
+            FrictionTier::Tier2WorkflowAltering,
+            FrictionTier::Tier3IncompatibleOrTradeoff,
+        ] {
+            assert!(
+                is_high_friction_deferred(true, tier, id, &[]),
+                "--yes alone must defer {tier:?}"
+            );
+            assert!(
+                is_high_friction_deferred(true, tier, id, &all_wildcard),
+                "--accept-risk all must not authorize {tier:?}"
+            );
+            assert!(
+                is_high_friction_deferred(true, tier, id, &prefix),
+                "prefix selector must not authorize {tier:?}"
+            );
+            assert!(
+                !is_high_friction_deferred(true, tier, id, &exact),
+                "exact control ID must authorize {tier:?}"
+            );
+        }
+
+        assert!(!is_high_friction_deferred(
+            true,
+            FrictionTier::Tier1Cosmetic,
+            id,
+            &[]
+        ));
+    }
+
+    #[test]
+    fn rollback_operations_distinguishes_partial_failure_from_initial_refusal() {
+        let op1 = crate::journal::OperationJournal {
+            control_id: "test.control.first".to_owned(),
+            target_key: "loc1".to_owned(),
+            preimage: None,
+            postimage: crate::model::evidence::RawValue::u32(0),
+            verified: true,
+        };
+        let op2 = crate::journal::OperationJournal {
+            control_id: "test.control.second".to_owned(),
+            target_key: "loc2".to_owned(),
+            preimage: None,
+            postimage: crate::model::evidence::RawValue::u32(0),
+            verified: true,
+        };
+        let ops = [&op1, &op2];
+
+        // First reversed operation (op2) fails before any state is restored -> refusal (exit 5).
+        let refusal = rollback_operations(&ops, |op| {
+            if op.control_id == "test.control.second" {
+                Some(Err("postimage mismatch".to_owned()))
+            } else {
+                Some(Ok(true))
+            }
+        });
+        let (failed_id, _, restored) = refusal.expect_err("expected refusal");
+        assert_eq!(failed_id, "test.control.second");
+        assert_eq!(restored, 0);
+        let refusal_exit = if restored > 0 { 4 } else { 5 };
+        assert_eq!(refusal_exit, 5);
+
+        // First reversed operation (op2) restores 1 change, then op1 fails -> partial failure (exit 4).
+        let partial = rollback_operations(&ops, |op| {
+            if op.control_id == "test.control.second" {
+                Some(Ok(true))
+            } else {
+                Some(Err("write denied".to_owned()))
+            }
+        });
+        let (failed_id, _, restored) = partial.expect_err("expected partial failure");
+        assert_eq!(failed_id, "test.control.first");
+        assert_eq!(restored, 1);
+        let partial_exit = if restored > 0 { 4 } else { 5 };
+        assert_eq!(partial_exit, 4);
+    }
+
+    #[test]
+    fn check_compare_rejects_oversized_and_unsupported_schema_reports() {
+        let dir = crate::journal::TestDirectory::new();
+
+        // Oversized (>1 MiB) comparison file exits 2 before probing.
+        let oversized = dir.0.join("oversized.json");
+        let big = vec![b' '; usize::try_from(crate::policy::MAX_INPUT_FILE_BYTES).unwrap() + 1];
+        std::fs::write(&oversized, &big).expect("write oversized file");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_with_check_context(
+            Cli {
+                color: crate::cli::ColorWhen::Never,
+                format: OutputFormat::Text,
+                no_input: true,
+                strict_journal: false,
+                command: Some(Command::Check {
+                    topic: None,
+                    details: false,
+                    profile: None,
+                    policy: None,
+                    workload: None,
+                    controls: Vec::new(),
+                    sections: Vec::new(),
+                    all: false,
+                    compare: Some(oversized),
+                }),
+            },
+            &mut out,
+            &mut err,
+            &dir.0,
+            None,
+        );
+        assert_eq!(code, 2);
+        assert!(out.is_empty());
+        let err_str = String::from_utf8(err).expect("utf-8");
+        assert!(err_str.contains("larger than"), "{err_str}");
+
+        // Report with unsupported schema: 99 exits 2.
+        let bad_schema = dir.0.join("schema99.json");
+        let report_json = serde_json::json!({
+            "schema": 99,
+            "complete": true,
+            "truncated": false,
+            "profile": "strict",
+            "platform": "linux",
+            "carried": 0,
+            "summary": {
+                "pass": 0, "drift": 0, "review": 0, "unknown": 0,
+                "error": 0, "not_checked": 0, "not_applicable": 0, "not_selected": 0
+            },
+            "posture": { "dimensions": {} },
+            "sources": [],
+            "results": []
+        });
+        std::fs::write(&bad_schema, report_json.to_string()).expect("write schema99");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_with_check_context(
+            Cli {
+                color: crate::cli::ColorWhen::Never,
+                format: OutputFormat::Text,
+                no_input: true,
+                strict_journal: false,
+                command: Some(Command::Check {
+                    topic: None,
+                    details: false,
+                    profile: None,
+                    policy: None,
+                    workload: None,
+                    controls: Vec::new(),
+                    sections: Vec::new(),
+                    all: false,
+                    compare: Some(bad_schema),
+                }),
+            },
+            &mut out,
+            &mut err,
+            &dir.0,
+            None,
+        );
+        assert_eq!(code, 2);
+        assert!(out.is_empty());
+        let err_str = String::from_utf8(err).expect("utf-8");
+        assert!(
+            err_str.contains("unsupported comparison report schema 99"),
+            "{err_str}"
+        );
+    }
+
+    #[test]
+    fn json_format_without_yes_never_prompts_and_exits_2_with_empty_stdout() {
+        assert!(!is_interactive_prompt(
+            OutputFormat::Json,
+            false,
+            true,
+            true
+        ));
+        assert!(is_interactive_prompt(OutputFormat::Text, false, true, true));
+        assert!(!is_interactive_prompt(OutputFormat::Text, true, true, true));
+
+        let dir = crate::journal::TestDirectory::new();
+        for cmd in [
+            Command::Apply {
+                profile: None,
+                policy: None,
+                workload: None,
+                max_friction: None,
+                dry_run: false,
+                yes: false,
+                interactive_sections: false,
+                accept_risk: Vec::new(),
+                force: false,
+                controls: Vec::new(),
+                sections: Vec::new(),
+                elevate: false,
+                elevated_output: None,
+            },
+            Command::Rollback {
+                transaction_id: Some("tx-20261101-120000-1".to_owned()),
+                sections: Vec::new(),
+                yes: false,
+                elevate: false,
+                elevated_output: None,
+            },
+            Command::History {
+                purge: true,
+                yes: false,
+            },
+        ] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = run_with_check_context(
+                Cli {
+                    color: crate::cli::ColorWhen::Never,
+                    format: OutputFormat::Json,
+                    no_input: false,
+                    strict_journal: false,
+                    command: Some(cmd),
+                },
+                &mut out,
+                &mut err,
+                &dir.0,
+                None,
+            );
+            assert_eq!(code, 2, "stderr: {}", String::from_utf8_lossy(&err));
+            assert!(
+                out.is_empty(),
+                "expected empty stdout, got: {}",
+                String::from_utf8_lossy(&out)
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_user_and_machine_explicit_selection_blocks_before_mutation() {
+        let all = crate::catalog::all();
+        let user = all
+            .iter()
+            .find(|c| !c.requires_elevation())
+            .expect("user-scope control");
+        let machine = all
+            .iter()
+            .find(|c| c.requires_elevation())
+            .expect("machine-scope control");
+        let selected = vec![user.spec.id.clone(), machine.spec.id.clone()];
+
+        assert_eq!(
+            find_explicit_elevation_blocker([user, machine], false, &selected),
+            Some(machine.spec.id.clone()),
+            "mixed user + machine selection must block before mutating user controls"
+        );
+        assert_eq!(
+            find_explicit_elevation_blocker([user, machine], true, &selected),
+            None,
+            "elevated session may proceed"
+        );
+        assert_eq!(
+            find_explicit_elevation_blocker([user], false, std::slice::from_ref(&user.spec.id)),
+            None,
+            "user-only selection must not block"
+        );
+    }
+
+    #[test]
+    fn plan_followup_apply_prompt_matches_yes_no_confirmation() {
+        assert_eq!(
+            PLAN_FOLLOWUP_APPLY_PROMPT,
+            "Apply these changes now? [y/N]: "
+        );
+        assert!(!PLAN_FOLLOWUP_APPLY_PROMPT.contains(APPROVAL_SCOPE));
+        assert!(!PLAN_FOLLOWUP_APPLY_PROMPT.contains("[N]"));
+        assert!(!PLAN_FOLLOWUP_APPLY_PROMPT.contains("s:"));
+        assert!(!PLAN_FOLLOWUP_APPLY_PROMPT.contains("d:"));
     }
 }

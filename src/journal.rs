@@ -121,7 +121,7 @@ pub fn is_valid_transaction_id(id: &str) -> bool {
 /// This diagnostic is safe to include in a report or tool response.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct StorageWarning {
-    code: &'static str,
+    pub(crate) code: &'static str,
     condition: &'static str,
     remedy: &'static str,
 }
@@ -192,6 +192,16 @@ fn storage_failure(
                 remedy,
             },
         },
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn symlink_storage_error_for_test(path: &Path) -> std::io::Error {
+    storage_failure(
+        path,
+        "symlink",
+        "directory component is a symbolic link",
+        "Select a private directory without symbolic links.",
     )
 }
 

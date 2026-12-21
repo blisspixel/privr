@@ -115,11 +115,14 @@ choosing a toolkit.
    `rollback` with Kiosk `Enabled=false` enforcement, and harden journal
    storage, release downloads, MCP argument/framing validation, and TOML/JSON
    policy parsing.
-9. **Next.** Complete the Home and Pro trials above, native cancellation,
-   full GNOME, Plasma and Mac checks, and a real MCP host confirmation
-   [#88](https://github.com/blisspixel/privr/issues/88). Keep the scripted
-   and host results distinct.
-10. **After validation.** Expand cleanup one target at a time using the
+9. **0.10.** Harden elevation, self-update, source update, storage path
+   redaction, split-consent risk checks, partial rollback reporting, bounded
+   comparison reads, JSON non-prompting, and comparison/dimension text output.
+10. **Next.** Complete the Home and Pro trials above, native cancellation,
+    full GNOME, Plasma and Mac checks, and a real MCP host confirmation
+    [#88](https://github.com/blisspixel/privr/issues/88). Keep the scripted
+    and host results distinct.
+11. **After validation.** Expand cleanup one target at a time using the
    [admission criteria and failure matrix](docs/CACHE_PRIVACY_PLAN.md#target-admission-criteria).
    Never automate browser history or site storage with unknown sync scope.
 

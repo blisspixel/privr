@@ -12,7 +12,7 @@ pub(crate) const TOP_LEVEL_HELP: &str = "\
 
 Start here:
   (no command)  Check this machine and suggest the next step
-  inspect       Measure Firefox, workspace or Mac package caches without cleanup
+  inspect       Measure Firefox, workspace or package caches without cleanup
   tidy          Review quick cleanup and low-impact privacy fixes together
   clean         Preview and clean caches, temp files, and system leftovers  [purge]
 
@@ -699,5 +699,13 @@ mod tests {
     fn usage_names_the_command_not_the_executable() {
         let help = Cli::command().render_help().to_string();
         assert!(help.contains("Usage: privr [OPTIONS] [COMMAND]"), "{help}");
+    }
+
+    #[test]
+    fn inspect_help_summary_is_platform_neutral() {
+        assert!(
+            TOP_LEVEL_HELP.contains("Measure Firefox, workspace or package caches without cleanup")
+        );
+        assert!(!TOP_LEVEL_HELP.contains("Mac package caches"));
     }
 }

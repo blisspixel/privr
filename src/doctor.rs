@@ -190,6 +190,8 @@ impl DoctorReport {
         );
         let reparse_label = if self.storage.reparse_point {
             "warning: reparse point or junction detected"
+        } else if self.storage.root == "unavailable" {
+            "not run (storage unavailable)"
         } else {
             "passed (no junction or symlink detected)"
         };
@@ -269,46 +271,89 @@ impl DoctorReport {
     }
 }
 
-/// Redact username and user home components from paths to protect operator privacy.
-pub fn sanitize_storage_path(path: &Path) -> String {
-    let path_str = path.to_string_lossy().to_string();
-
-    #[cfg(windows)]
-    {
-        if let Ok(appdata) = std::env::var("LOCALAPPDATA")
-            && path_str.len() >= appdata.len()
-            && path_str.is_char_boundary(appdata.len())
-            && path_str[..appdata.len()].eq_ignore_ascii_case(&appdata)
-        {
-            return format!(r"%LocalAppData%{}", &path_str[appdata.len()..]);
-        }
-        if let Ok(profile) = std::env::var("USERPROFILE")
-            && path_str.len() >= profile.len()
-            && path_str.is_char_boundary(profile.len())
-            && path_str[..profile.len()].eq_ignore_ascii_case(&profile)
-        {
-            return format!(r"%UserProfile%{}", &path_str[profile.len()..]);
-        }
-        let prog_data = r"C:\ProgramData";
-        if path_str.len() >= prog_data.len()
-            && path_str.is_char_boundary(prog_data.len())
-            && path_str[..prog_data.len()].eq_ignore_ascii_case(prog_data)
-        {
-            return format!(r"%ProgramData%{}", &path_str[prog_data.len()..]);
-        }
+fn strip_root_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
+    let root_components: Vec<_> = root.components().collect();
+    if root_components.is_empty() {
+        return None;
     }
 
     #[cfg(not(windows))]
     {
-        if let Ok(home) = std::env::var("HOME")
-            && path_str.starts_with(&home)
-            && path_str.is_char_boundary(home.len())
-        {
-            return format!("~{}", &path_str[home.len()..]);
-        }
+        path.strip_prefix(root).ok().map(Path::to_path_buf)
     }
 
-    path_str
+    #[cfg(windows)]
+    {
+        let path_components: Vec<_> = path.components().collect();
+        if path_components.len() < root_components.len() {
+            return None;
+        }
+        for (p_comp, r_comp) in path_components.iter().zip(root_components.iter()) {
+            if !p_comp
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&r_comp.as_os_str().to_string_lossy())
+            {
+                return None;
+            }
+        }
+        let mut rel = PathBuf::new();
+        for comp in &path_components[root_components.len()..] {
+            rel.push(comp);
+        }
+        Some(rel)
+    }
+}
+
+pub(crate) fn sanitize_storage_path_with(path: &Path, roots: &[(&str, Option<&str>)]) -> String {
+    for (label, raw_root) in roots {
+        let Some(root_str) = raw_root.filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        if let Some(rel) = strip_root_prefix(path, Path::new(root_str)) {
+            if rel.as_os_str().is_empty() {
+                return (*label).to_owned();
+            }
+            return format!("{label}{}{}", std::path::MAIN_SEPARATOR, rel.display());
+        }
+    }
+    "<custom-storage-root>".to_owned()
+}
+
+/// Redact username and user home components from paths to protect operator privacy.
+pub fn sanitize_storage_path(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let local_appdata = std::env::var("LOCALAPPDATA").ok();
+        let user_profile = std::env::var("USERPROFILE").ok();
+        let program_data = std::env::var("ProgramData")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| r"C:\ProgramData".to_owned());
+        sanitize_storage_path_with(
+            path,
+            &[
+                ("%LocalAppData%", local_appdata.as_deref()),
+                ("%UserProfile%", user_profile.as_deref()),
+                ("%ProgramData%", Some(program_data.as_str())),
+            ],
+        )
+    }
+
+    #[cfg(not(windows))]
+    {
+        let xdg_state = std::env::var("XDG_STATE_HOME").ok();
+        let xdg_data = std::env::var("XDG_DATA_HOME").ok();
+        let home = std::env::var("HOME").ok();
+        sanitize_storage_path_with(
+            path,
+            &[
+                ("$XDG_STATE_HOME", xdg_state.as_deref()),
+                ("$XDG_DATA_HOME", xdg_data.as_deref()),
+                ("~", home.as_deref()),
+            ],
+        )
+    }
 }
 
 #[cfg(windows)]
@@ -370,7 +415,7 @@ pub fn check_storage_integrity(dir: &Path) -> DoctorStorageFacts {
     let mut current = PathBuf::new();
     for component in dir.components() {
         current.push(component);
-        if current.exists() && is_symlink_or_reparse(&current) {
+        if is_symlink_or_reparse(&current) {
             is_reparse = true;
             break;
         }
@@ -426,13 +471,14 @@ pub(crate) fn diagnose_with_unavailable_storage(
     host: &HostFacts,
     error: &std::io::Error,
 ) -> DoctorReport {
+    let reparse_point = crate::journal::storage_warning(error).code == "symlink";
     diagnose_with_storage_facts(
         host,
         DoctorStorageFacts {
             root: "unavailable".to_owned(),
             exists: false,
             writable: false,
-            reparse_point: false,
+            reparse_point,
             status: error.to_string(),
         },
     )
@@ -845,5 +891,90 @@ mod tests {
                 report.catalog.oldest_reviewed, report.catalog.last_reviewed
             )));
         }
+    }
+
+    #[test]
+    fn sanitize_storage_path_with_redacts_custom_roots_and_enforces_boundaries() {
+        let non_home = Path::new("/var/tmp/alice/privr/transactions");
+        assert_eq!(
+            sanitize_storage_path_with(non_home, &[("~", Some("/home/alice"))]),
+            "<custom-storage-root>"
+        );
+
+        let sibling = Path::new("/home/alice/.local/state/privr");
+        let sanitized_sibling = sanitize_storage_path_with(sibling, &[("~", Some("/home/al"))]);
+        assert_eq!(sanitized_sibling, "<custom-storage-root>");
+        assert!(!sanitized_sibling.contains("ice"));
+
+        assert_eq!(
+            sanitize_storage_path_with(sibling, &[("~", Some(""))]),
+            "<custom-storage-root>"
+        );
+
+        assert_eq!(
+            sanitize_storage_path_with(
+                sibling,
+                &[
+                    ("$XDG_STATE_HOME", Some("/home/alice/.local/state")),
+                    ("~", Some("/home/alice")),
+                ]
+            ),
+            format!("$XDG_STATE_HOME{}privr", std::path::MAIN_SEPARATOR)
+        );
+        assert_eq!(
+            sanitize_storage_path_with(sibling, &[("~", Some("/home/alice"))]),
+            format!(
+                "~{}.local{}state{}privr",
+                std::path::MAIN_SEPARATOR,
+                std::path::MAIN_SEPARATOR,
+                std::path::MAIN_SEPARATOR
+            )
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn storage_checks_detect_dangling_symlink() {
+        let directory = crate::journal::TestDirectory::new();
+        let root = std::fs::canonicalize(&directory.0).expect("canonical private fixture");
+        let dangling = root.join("dangling-storage-link");
+        std::os::unix::fs::symlink(root.join("missing-target"), &dangling)
+            .expect("dangling symlink fixture");
+        let host = HostFacts::unknown(Platform::current());
+        let report = diagnose_with_storage(&host, &dangling);
+        assert!(!report.storage.exists);
+        assert!(report.storage.reparse_point);
+        assert!(!report.healthy);
+        let text = report.to_text(&Ui::plain());
+        assert!(text.contains("warning: reparse point or junction detected"));
+    }
+
+    #[test]
+    fn unavailable_storage_reports_symlink_or_not_run_instead_of_passed() {
+        let host = HostFacts::unknown(Platform::current());
+        let ui = Ui::plain();
+
+        let generic_err =
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "access denied");
+        let generic_report = diagnose_with_unavailable_storage(&host, &generic_err);
+        assert!(!generic_report.storage.reparse_point);
+        assert!(!generic_report.healthy);
+        let generic_text = generic_report.to_text(&ui);
+        assert!(
+            generic_text.contains("not run (storage unavailable)"),
+            "{generic_text}"
+        );
+        assert!(!generic_text.contains("passed (no junction or symlink detected)"));
+
+        let symlink_err = crate::journal::symlink_storage_error_for_test(Path::new("/tmp/privr"));
+        let symlink_report = diagnose_with_unavailable_storage(&host, &symlink_err);
+        assert!(symlink_report.storage.reparse_point);
+        assert!(!symlink_report.healthy);
+        let symlink_text = symlink_report.to_text(&ui);
+        assert!(
+            symlink_text.contains("warning: reparse point or junction detected"),
+            "{symlink_text}"
+        );
+        assert!(!symlink_text.contains("passed (no junction or symlink detected)"));
     }
 }

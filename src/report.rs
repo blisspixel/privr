@@ -919,6 +919,13 @@ impl Report {
                         }
                         detail_str.push(')');
                         (meter, styled_pct, ui.paint(style::MUTED, &detail_str))
+                    } else if metrics.concealed > 0 {
+                        let meter = render_meter(ui, 0, 0, 8);
+                        (
+                            meter,
+                            ui.paint(style::VALUE, &format!("{:<15}", "unverified")),
+                            ui.paint(style::MUTED, &format!("({} unknown)", metrics.concealed)),
+                        )
                     } else {
                         let meter = render_meter(ui, 0, 0, 8);
                         (
@@ -2344,13 +2351,44 @@ pub fn render_comparison(ui: &Ui, comparison: &ReportComparison) -> String {
         }
     }
 
+    if !comparison.other_changes.is_empty() {
+        out.push_str(&format!(
+            "  {}\n",
+            ui.paint(
+                style::HEADING,
+                &format!(
+                    "Other Changes ({} outcome transitions)",
+                    comparison.other_changes.len()
+                )
+            )
+        ));
+        for delta in &comparison.other_changes {
+            let tag = ui.paint(style::outcome_style(delta.current_outcome), bullet);
+            out.push_str(&format!("    {tag} {}\n", delta.title));
+            out.push_str(&format!("        {}\n", ui.paint(style::IDENT, &delta.id)));
+            out.push_str(&format!(
+                "        Prior: {} -> Current: {}\n",
+                delta.prior_outcome.as_str(),
+                ui.paint(
+                    style::outcome_style(delta.current_outcome),
+                    delta.current_outcome.as_str()
+                )
+            ));
+            if let Some(note) = &delta.note {
+                out.push_str(&format!("        Note: {}\n", ui.paint(style::MUTED, note)));
+            }
+            out.push('\n');
+        }
+    }
+
     out.push_str(&format!(
-        "Summary: {} regressed drift, {} remediated, {} newly applicable, {} lost visibility, {} removed, {} unchanged pass, {} unchanged drift.\n",
+        "Summary: {} regressed drift, {} remediated, {} newly applicable, {} lost visibility, {} removed, {} other changes, {} unchanged pass, {} unchanged drift.\n",
         comparison.regressions.len(),
         comparison.remediations.len(),
         comparison.newly_applicable.len(),
         comparison.lost_visibility.len(),
         comparison.removed.len(),
+        comparison.other_changes.len(),
         comparison.unchanged_pass,
         comparison.unchanged_drift
     ));
@@ -4105,7 +4143,7 @@ mod tests {
             rendered.contains("Newly Applicable Controls (1 introduced in current platform build)")
         );
         assert!(rendered.contains("windows.ai.recall-snapshot"));
-        assert!(rendered.contains("Summary: 1 regressed drift, 0 remediated, 1 newly applicable, 0 lost visibility, 0 removed, 1 unchanged pass, 0 unchanged drift."));
+        assert!(rendered.contains("Summary: 1 regressed drift, 0 remediated, 1 newly applicable, 0 lost visibility, 0 removed, 0 other changes, 1 unchanged pass, 0 unchanged drift."));
     }
 
     #[test]
@@ -4471,5 +4509,184 @@ mod tests {
         assert_eq!(try_parse_timestamp_order("NaN"), None);
         assert_eq!(try_parse_timestamp_order("inf"), None);
         assert_eq!(try_parse_timestamp_order("-5.0"), None);
+    }
+
+    #[test]
+    fn render_comparison_includes_other_changes_section_and_summary() {
+        use crate::engine::evaluate::Mode;
+        use crate::model::host::ManagementSource;
+        use crate::model::outcome::{
+            ControlResult, Effect, Exception, Maturity, ObservationBasis, Outcome, Remediation,
+            Reversibility, Support,
+        };
+        use crate::model::posture::PostureDimension;
+        use crate::ui::Ui;
+
+        let make_result = |id: &str, title: &str, outcome: Outcome| ControlResult {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            section: "diagnostics".to_owned(),
+            dimension: PostureDimension::DiagnosticCrash,
+            friction: FrictionTier::Tier0Transparent,
+            outcome,
+            management_source: ManagementSource::LocalPolicy,
+            remediation: Remediation::None,
+            remediation_reason: None,
+            support: Support::Verified,
+            reversibility: Reversibility::Exact,
+            maturity: Maturity::Automated,
+            effect: Effect::Active,
+            exception: Exception::None,
+            note: None,
+            ineffective: None,
+            policy_mode: Mode::Enforce,
+            desired: "disabled".to_owned(),
+            observed: Some(outcome.as_str().to_owned()),
+            observation_reason: None,
+            observation_basis: ObservationBasis::Established,
+            confident: true,
+            source_refs: Vec::new(),
+        };
+
+        let prior_results = vec![
+            make_result(
+                "test.diag.unknown_to_drift",
+                "Telemetry A",
+                Outcome::Unknown,
+            ),
+            make_result("test.diag.pass_to_na", "Telemetry B", Outcome::Pass),
+        ];
+        let current_results = vec![
+            make_result("test.diag.unknown_to_drift", "Telemetry A", Outcome::Drift),
+            make_result(
+                "test.diag.pass_to_na",
+                "Telemetry B",
+                Outcome::NotApplicable,
+            ),
+        ];
+
+        let build = |results: Vec<ControlResult>| {
+            let summary = crate::model::outcome::Summary::of(&results);
+            let mut posture = crate::model::posture::PostureVector::new();
+            for r in &results {
+                posture.record(r.dimension, r.outcome);
+            }
+            super::Report {
+                schema: super::SCHEMA,
+                complete: summary.is_complete(),
+                truncated: false,
+                profile: "strict".to_owned(),
+                platform: "linux".to_owned(),
+                timestamp: "2026-11-01T00:00:00Z".to_owned(),
+                tool_version: "0.9.0".to_owned(),
+                os_version: Some("1.0".to_owned()),
+                edition: None,
+                carried: results.len(),
+                management: super::ManagementSummary::default(),
+                summary,
+                posture,
+                sources: Vec::new(),
+                results,
+            }
+        };
+
+        let prior = build(prior_results);
+        let current = build(current_results);
+        let comparison = super::compare_reports(&prior, &current);
+        assert_eq!(comparison.other_changes.len(), 2);
+
+        let rendered = super::render_comparison(&Ui::plain(), &comparison);
+        assert!(
+            rendered.contains("Other Changes (2 outcome transitions)"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("test.diag.unknown_to_drift"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("Prior: unknown -> Current: drift"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("test.diag.pass_to_na"), "{rendered}");
+        assert!(
+            rendered.contains("Prior: pass -> Current: not_applicable"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("2 other changes"), "{rendered}");
+    }
+
+    #[test]
+    fn dimension_with_only_concealed_controls_renders_unverified_not_in_profile() {
+        use crate::engine::evaluate::Mode;
+        use crate::model::host::ManagementSource;
+        use crate::model::outcome::{
+            ControlResult, Effect, Exception, Maturity, ObservationBasis, Outcome, Remediation,
+            Reversibility, Support,
+        };
+        use crate::model::posture::PostureDimension;
+        use crate::ui::Ui;
+
+        let make_unknown = |id: &str| ControlResult {
+            id: id.to_owned(),
+            title: "Unreadable setting".to_owned(),
+            section: "diagnostics".to_owned(),
+            dimension: PostureDimension::DiagnosticCrash,
+            friction: FrictionTier::Tier0Transparent,
+            outcome: Outcome::Unknown,
+            management_source: ManagementSource::LocalPolicy,
+            remediation: Remediation::None,
+            remediation_reason: None,
+            support: Support::Verified,
+            reversibility: Reversibility::Exact,
+            maturity: Maturity::Automated,
+            effect: Effect::Active,
+            exception: Exception::None,
+            note: None,
+            ineffective: None,
+            policy_mode: Mode::Enforce,
+            desired: "disabled".to_owned(),
+            observed: None,
+            observation_reason: None,
+            observation_basis: ObservationBasis::Established,
+            confident: false,
+            source_refs: Vec::new(),
+        };
+
+        let results = vec![make_unknown("test.diag.one"), make_unknown("test.diag.two")];
+        let summary = crate::model::outcome::Summary::of(&results);
+        let mut posture = crate::model::posture::PostureVector::new();
+        for r in &results {
+            posture.record(r.dimension, r.outcome);
+        }
+        let metrics = posture
+            .dimensions
+            .get(&PostureDimension::DiagnosticCrash)
+            .expect("diagnostic crash dimension");
+        assert_eq!(metrics.evaluated(), 0);
+        assert_eq!(metrics.concealed, 2);
+
+        let report = super::Report {
+            schema: super::SCHEMA,
+            complete: false,
+            truncated: false,
+            profile: "strict".to_owned(),
+            platform: "linux".to_owned(),
+            timestamp: "2026-11-01T00:00:00Z".to_owned(),
+            tool_version: "0.9.0".to_owned(),
+            os_version: None,
+            edition: None,
+            carried: 2,
+            management: super::ManagementSummary::default(),
+            summary,
+            posture,
+            sources: Vec::new(),
+            results,
+        };
+
+        let rendered = report.to_text(&Ui::plain(), false);
+        assert!(rendered.contains("unverified"), "{rendered}");
+        assert!(rendered.contains("(2 unknown)"), "{rendered}");
+        assert!(!rendered.contains("not in profile"), "{rendered}");
     }
 }

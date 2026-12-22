@@ -183,20 +183,6 @@ fn probe_gnome_key(
     crate::platform::linux::exposure::gsettings(ctx.linux, ctx.host, key)
 }
 
-/// Probe GNOME desktop settings without a single verified boolean GSettings key.
-fn probe_gnome_desktop_setting(ctx: &Context) -> Resolution {
-    if ctx
-        .host
-        .session
-        .desktop
-        .known()
-        .is_some_and(|desktop| !desktop.contains("gnome"))
-    {
-        return Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::User);
-    }
-    Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::User)
-}
-
 /// Probe KDE Plasma global user feedback (`PlasmaUserFeedback` and Kiosk policy).
 ///
 /// When only the legacy `kuserfeedbackrc` target is recorded, stays unknown
@@ -715,7 +701,7 @@ pub fn controls() -> Vec<Control> {
                 reversibility: Reversibility::Exact,
                 maturity: Maturity::Automated,
                 verified_through: None,
-                remediation: Remediation::AuditOnly,
+                remediation: Remediation::Automatic,
                 remediation_reason: None,
                 min_profile: Profile::Baseline,
                 requires_elevation: false,
@@ -730,11 +716,30 @@ pub fn controls() -> Vec<Control> {
             sources: &[Source {
                 url: GNOME_PRIVACY_SCHEMA,
                 claim: "Documents software usage statistics reporting schema.",
-                reviewed: "2026-09-21",
+                reviewed: "2026-12-21",
             }],
-            probe: probe_gnome_desktop_setting,
-            apply: None,
-            rollback: None,
+            probe: |ctx| {
+                probe_gnome_key(
+                    ctx,
+                    crate::platform::linux::exposure::GSettingsKey::SendSoftwareUsageStats,
+                )
+            },
+            apply: Some(|ctx, prepare| {
+                crate::platform::linux::exposure::apply_gsettings(
+                    ctx.linux,
+                    ctx.host,
+                    crate::platform::linux::exposure::GSettingsKey::SendSoftwareUsageStats,
+                    prepare,
+                )
+            }),
+            rollback: Some(|ctx, op| {
+                crate::platform::linux::exposure::rollback_gsettings(
+                    ctx.linux,
+                    ctx.host,
+                    crate::platform::linux::exposure::GSettingsKey::SendSoftwareUsageStats,
+                    op,
+                )
+            }),
         },
         Control {
             spec: ControlSpec {
@@ -1144,8 +1149,117 @@ pub fn controls() -> Vec<Control> {
 }
 
 #[cfg(test)]
+mod fixtures;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tidy_offers_only_tier0_unmanaged_linux_user_drift() {
+        use crate::engine::evaluate::{Mode, evaluate};
+        use crate::model::host::{Fact, Management, ManagementSource};
+        use crate::model::outcome::{Exception, Outcome};
+        use crate::platform::linux::evidence::Reader;
+        use crate::platform::linux::exposure::{
+            ExposureRecords, GSettingsKey, GSettingsRecord, KdeFeedbackFiles, LayerBody,
+        };
+        use std::collections::BTreeMap;
+
+        let all = controls();
+        let find = |id: &str| all.iter().find(|c| c.spec.id == id).unwrap();
+
+        // 1. GNOME Tier-0 control with user-writable drift is eligible even when
+        //    host.managed is Unknown (the real Linux discovery value).
+        let mut gnome_host = crate::test_context::host("ubuntu", "gnome");
+        gnome_host.managed = Fact::Unknown;
+        let mut gmap = BTreeMap::new();
+        gmap.insert(
+            GSettingsKey::SendSoftwareUsageStats,
+            GSettingsRecord::Value {
+                enabled: true,
+                writable: true,
+            },
+        );
+        gmap.insert(
+            GSettingsKey::RememberRecentFiles,
+            GSettingsRecord::Value {
+                enabled: true,
+                writable: true,
+            },
+        );
+        let reader = Reader::recorded_with_exposure(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ExposureRecords {
+                gsettings: gmap,
+                ..ExposureRecords::default()
+            },
+        );
+        let ctx = crate::test_context::context(&gnome_host, &reader);
+
+        let sw = find("gnome.telemetry.software-usage");
+        let sw_res = evaluate(
+            &sw.spec,
+            Mode::Enforce,
+            &sw.observe(&ctx),
+            &gnome_host,
+            Exception::None,
+        );
+        assert_eq!(sw_res.outcome, Outcome::Drift);
+        assert!(crate::tidy::eligible(&gnome_host, sw, &sw_res));
+
+        // Tier-1 GNOME control is never offered in tidy.
+        let recent = find("gnome.history.recent-files");
+        let recent_res = evaluate(
+            &recent.spec,
+            Mode::Enforce,
+            &recent.observe(&ctx),
+            &gnome_host,
+            Exception::None,
+        );
+        assert_eq!(recent_res.outcome, Outcome::Drift);
+        assert!(!crate::tidy::eligible(&gnome_host, recent, &recent_res));
+
+        // Explicit Managed Linux host is refused.
+        let mut managed_host = gnome_host.clone();
+        managed_host.managed = Fact::Known(Management::Managed(vec![]));
+        assert!(!crate::tidy::eligible(&managed_host, sw, &sw_res));
+
+        // dconf lock (LocalPolicy) is refused.
+        let mut locked = sw_res.clone();
+        locked.management_source = ManagementSource::LocalPolicy;
+        assert!(!crate::tidy::eligible(&gnome_host, sw, &locked));
+
+        // 2. KDE Tier-0 control with user drift is eligible; Kiosk lock is refused.
+        let mut kde_host = crate::test_context::host("fedora", "kde");
+        kde_host.managed = Fact::Unknown;
+        let kde_reader = Reader::recorded_with_exposure(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ExposureRecords {
+                kde_feedback: Some(KdeFeedbackFiles {
+                    user: crate::platform::linux::exposure::text_file(
+                        b"[Global]\nFeedbackLevel=16\n",
+                    ),
+                    system_kiosk: LayerBody::Absent,
+                    admin_force_off: LayerBody::Absent,
+                }),
+                ..ExposureRecords::default()
+            },
+        );
+        let kde_ctx = crate::test_context::context(&kde_host, &kde_reader);
+        let kde = find("kde.user-feedback.global");
+        let kde_res = evaluate(
+            &kde.spec,
+            Mode::Enforce,
+            &kde.observe(&kde_ctx),
+            &kde_host,
+            Exception::None,
+        );
+        assert_eq!(kde_res.outcome, Outcome::Drift);
+        assert!(crate::tidy::eligible(&kde_host, kde, &kde_res));
+    }
 
     #[test]
     fn linux_catalogue_is_sorted_by_section_then_identifier() {

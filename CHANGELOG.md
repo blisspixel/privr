@@ -6,6 +6,13 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-21
+
+- Wired `gnome.telemetry.software-usage` (`org.gnome.desktop.privacy` `send-software-usage-stats`) to live GSettings + dconf lock reading, verified user-scope `apply`, and exact `rollback`, completing all 4 `org.gnome.desktop.privacy` controls.
+- Enabled verified Linux Tier-0 user-scope fixes (`gnome.crash-reporting.technical-problems`, `gnome.telemetry.software-usage`, and `kde.user-feedback.global`) in `privr tidy` on unmanaged Linux hosts while refusing policy locks, root, unconfirmed sessions, and higher-friction controls.
+- Added read-only `privr inspect flatpak` to estimate sandboxed Flatpak app caches (`~/.var/app/*/cache`) and user Flatpak cache on Linux without running `flatpak`, touching config/data, or following symlinks.
+- Added a file-backed synthetic fixture replay suite for 4 Linux controls (14 states across GNOME, KDE, NetworkManager, and Avahi, including false-pass guards).
+
 ## 0.11.0 - 2026-12-21
 
 - Added `privr profiles list`, `privr profiles show <name>`, and `privr profiles validate <path>` in text and JSON, implementing the profile inspection and offline policy validation commands from the CLI contract.

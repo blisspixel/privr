@@ -1904,3 +1904,42 @@ fn no_input_flag_is_accepted_globally() {
         .code(2)
         .stderr(predicate::str::contains("no terminal for approval"));
 }
+
+#[test]
+fn inspect_flatpak_emits_schema_one_inventory_without_running_flatpak() {
+    let storage = DoctorStorage::new();
+    let app_cache = storage.0.join(".var/app/org.example.Demo/cache");
+    std::fs::create_dir_all(&app_cache).expect("create flatpak cache");
+    std::fs::write(app_cache.join("item.bin"), b"1234567890").expect("write cache");
+
+    let output = storage
+        .cleanup_command()
+        .args(["inspect", "flatpak", "--format", "json"])
+        .output()
+        .expect("run inspect flatpak");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("valid inventory json");
+    assert_eq!(json["schema"], 1);
+    assert!(
+        json["guidance"]
+            .as_str()
+            .is_some_and(|g| g.contains("No flatpak command was run"))
+    );
+    let locations = json["locations"].as_array().expect("locations array");
+    assert!(!locations.is_empty());
+    #[cfg(target_os = "linux")]
+    {
+        let app_caches = locations
+            .iter()
+            .find(|l| l["title"] == "Flatpak app caches")
+            .expect("Flatpak app caches entry");
+        assert_eq!(app_caches["state"], "measured");
+        assert_eq!(app_caches["files"], 1);
+        assert_eq!(app_caches["bytes"], 10);
+    }
+}

@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "case": "stale-config-unknown",
+  "control": "avahi.mdns.publishing",
+  "provenance": {
+    "origin": "synthetic",
+    "authored_on": "2026-12-21",
+    "description": "Avahi config edited after daemon start must stay unknown rather than report pass."
+  },
+  "host": {
+    "platform": "linux",
+    "version": { "state": "known", "value": { "components": [24, 4], "display": "Ubuntu 24.04" } },
+    "architecture": { "state": "known", "value": "x86_64" },
+    "edition": { "state": "not_present" },
+    "distribution": { "state": "known", "value": "ubuntu" },
+    "managed": { "state": "unknown" },
+    "write_model": { "state": "known", "value": "mutable" },
+    "container": { "state": "known", "value": "none" },
+    "session": {
+      "live_session": { "state": "known", "value": false },
+      "desktop": { "state": "unknown" },
+      "session_type": { "state": "unknown" },
+      "can_act_as_user": { "state": "unknown" }
+    },
+    "elevated": { "state": "known", "value": false }
+  },
+  "exposure": {
+    "kind": "avahi",
+    "installed": true,
+    "active": "active",
+    "etc_main": { "state": "present", "content": "[publish]\ndisable-publishing=yes\n" },
+    "config_newer": true
+  },
+  "expected": {
+    "state": null,
+    "source": "unknown",
+    "uncertainty": "undetermined",
+    "outcome": "unknown",
+    "support": "verified",
+    "remediation": "audit_only",
+    "note_contains": "after avahi-daemon started"
+  }
+}

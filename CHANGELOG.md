@@ -6,6 +6,18 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.15.0 - 2026-12-21
+
+### Security and correctness
+
+- **Unix XDG root safety (`src/platform/xdg.rs`, `src/platform/linux/exposure.rs`):** Reject `..` (`Component::ParentDir`) in `HOME`/`XDG_*` overrides; fail closed in `has_symlink_ancestor_under` when a target is outside `base`; verify `home` itself is not a symlink in `link_free_root` and always spell paths under the canonical real home; route KDE `PlasmaUserFeedback` config path checks through `link_free_root`.
+- **Windows residue cleanup (`src/platform/windows/residue.rs`):** Re-verify `path_has_reparse_component` after acquiring `pin_directory` (and pin parent directories for single-file targets); reject empty/relative/`..` environment overrides in `env_path`; check cancellation between roots in `purge_roots`; treat concurrent `NotFound` during directory walks as already gone rather than locked; preserve deletion errors if restoring read-only permissions fails; use `saturating_add` for byte totals.
+- **Report timestamps and policy exceptions (`src/report.rs`):** Normalize non-UTC RFC 3339 offsets accurately in `format_timestamp_display` and reject non-finite/negative floats; guard `seconds_from_civil` against `d == 0` underflow; evaluate all matching exceptions for a control in `Report::build_with_policy` (preferring active over expired).
+
+### Documentation
+
+- Aligned `docs/CLI.md`, `docs/AGENT_INTERFACE.md`, `docs/VALIDATION_WAVES.md`, and `ROADMAP.md` with `privr inspect browsers`/`flatpak`, Linux Tier-0 `tidy` fixes, `privr_inspect`/`privr_profiles` MCP tools, and recent isolated Linux trial evidence.
+
 ## 0.14.0 - 2026-12-21
 
 ### Security and correctness

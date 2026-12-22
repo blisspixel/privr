@@ -98,7 +98,7 @@ pub fn seconds_from_civil(y: i64, m: u8, d: u8, h: u8, min: u8, s: u8) -> u64 {
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = (y - era * 400) as u32;
     let mp = if m > 2 { m - 3 } else { m + 9 } as u32;
-    let doy = (153 * mp + 2) / 5 + d as u32 - 1;
+    let doy = ((153 * mp + 2) / 5 + d as u32).saturating_sub(1);
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe as i64 - 719468;
     (days.max(0) as u64) * 86400 + (h as u64) * 3600 + (min as u64) * 60 + (s as u64)
@@ -116,13 +116,7 @@ pub fn format_rfc3339_utc(time: std::time::SystemTime) -> String {
 /// Format any stored timestamp (RFC 3339 or legacy float epoch) as human-readable UTC text.
 pub fn format_timestamp_display(raw: &str) -> String {
     let raw = raw.trim();
-    if let Some((date, time)) = raw.split_once('T') {
-        let clean_time = time.trim_end_matches('Z');
-        let time_part = clean_time.split('.').next().unwrap_or(clean_time);
-        return format!("{date} {time_part} UTC");
-    }
-    if let Ok(epoch_f) = raw.parse::<f64>() {
-        let secs = epoch_f as u64;
+    if let Some((secs, _)) = try_parse_timestamp_order(raw) {
         let (year, m, d, hour, min, sec) = civil_from_seconds(secs);
         return format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02} UTC");
     }
@@ -672,19 +666,20 @@ impl Report {
                     control.observe(context)
                 };
 
-                let exception = if let Some(ex) = policy
+                let exception = policy
                     .exceptions
                     .iter()
-                    .find(|e| e.control == control.spec.id)
-                {
-                    if resolution.state.as_ref().map(|s| s.0.as_str()) == Some(&ex.accepted) {
-                        ex.status(&today)
-                    } else {
-                        Exception::None
-                    }
-                } else {
-                    Exception::None
-                };
+                    .filter(|e| {
+                        e.control == control.spec.id
+                            && resolution.state.as_ref().map(|s| s.0.as_str())
+                                == Some(e.accepted.as_str())
+                    })
+                    .map(|e| e.status(&today))
+                    .fold(Exception::None, |best, status| match (best, status) {
+                        (Exception::Active, _) | (_, Exception::Active) => Exception::Active,
+                        (Exception::Expired, _) | (_, Exception::Expired) => Exception::Expired,
+                        _ => Exception::None,
+                    });
 
                 let mut result = evaluate(&control.spec, mode, &resolution, host, exception);
                 result.source_refs = source_refs(&mut sources, control.sources);

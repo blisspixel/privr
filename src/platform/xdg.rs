@@ -5,7 +5,9 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) fn absolute(value: Option<OsString>) -> Option<PathBuf> {
-    value.map(PathBuf::from).filter(|path| path.is_absolute())
+    value.map(PathBuf::from).filter(|path| {
+        path.is_absolute() && !path.components().any(|c| matches!(c, Component::ParentDir))
+    })
 }
 
 pub(crate) fn home_dir() -> Option<PathBuf> {
@@ -29,10 +31,11 @@ pub(crate) fn user_root(variable: &str, default: &str) -> Option<PathBuf> {
 }
 
 /// Whether any existing component of `target` below `base` is a symlink. A
-/// component that cannot be inspected counts as a link (fail closed).
+/// component that cannot be inspected, or a `target` outside `base`, counts as
+/// a link (fail closed).
 pub(crate) fn has_symlink_ancestor_under(base: &Path, target: &Path) -> bool {
     let Ok(rel) = target.strip_prefix(base) else {
-        return false;
+        return true;
     };
     let mut cur = base.to_path_buf();
     for comp in rel.components() {
@@ -64,32 +67,35 @@ pub(crate) fn link_free_root(home: Option<&Path>, path: &Path) -> Option<PathBuf
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return None;
     }
-    if let Some(home) = home {
-        if path.starts_with(home) {
-            return (!has_symlink_ancestor_under(home, path)).then(|| path.to_path_buf());
-        }
-        if let Ok(real_home) = fs::canonicalize(home) {
-            let below = match path.strip_prefix(&real_home) {
-                Ok(rel) => Some(rel.to_path_buf()),
-                // A real directory, not itself a link, whose resolved form is
-                // the real home: another spelling of home through a link
-                // above it.
-                Err(_) => path
-                    .ancestors()
-                    .skip(1)
-                    .filter(|alias| alias.parent().is_some())
-                    .find(|alias| {
-                        fs::symlink_metadata(alias)
-                            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-                            && fs::canonicalize(alias).is_ok_and(|real| real == real_home)
-                    })
-                    .and_then(|alias| path.strip_prefix(alias).ok())
-                    .map(Path::to_path_buf),
-            };
-            if let Some(rel) = below {
-                let root = real_home.join(rel);
-                return (!has_symlink_ancestor_under(&real_home, &root)).then_some(root);
-            }
+    if let Some(home) = home
+        && fs::symlink_metadata(home).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+        && let Ok(real_home) = fs::canonicalize(home)
+    {
+        let below = match path.strip_prefix(&real_home) {
+            Ok(rel) => Some(rel.to_path_buf()),
+            Err(_) => path
+                .strip_prefix(home)
+                .ok()
+                .map(Path::to_path_buf)
+                .or_else(|| {
+                    // A real directory, not itself a link, whose resolved form
+                    // is the real home: another spelling of home through a
+                    // link above it.
+                    path.ancestors()
+                        .skip(1)
+                        .filter(|alias| alias.parent().is_some())
+                        .find(|alias| {
+                            fs::symlink_metadata(alias)
+                                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                                && fs::canonicalize(alias).is_ok_and(|real| real == real_home)
+                        })
+                        .and_then(|alias| path.strip_prefix(alias).ok())
+                        .map(Path::to_path_buf)
+                }),
+        };
+        if let Some(rel) = below {
+            let root = real_home.join(rel);
+            return (!has_symlink_ancestor_under(&real_home, &root)).then_some(root);
         }
     }
     (!has_symlink_ancestor_under(Path::new("/"), path)).then(|| path.to_path_buf())
@@ -124,11 +130,7 @@ mod tests {
                 // kept, and is cleaned through the real home.
                 assert_eq!(
                     link_free_root(Some(home), &root.join(".cache").join("pip")),
-                    Some(if home == root {
-                        root.join(".cache").join("pip")
-                    } else {
-                        real_home.join(".cache").join("pip")
-                    }),
+                    Some(real_home.join(".cache").join("pip")),
                     "home {home:?}, root {root:?}"
                 );
                 // A link below home is never followed under either spelling.

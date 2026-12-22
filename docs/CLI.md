@@ -23,7 +23,7 @@ second call.
 privr
 privr tidy [--preview] [--yes] [--details] [--files-only | --settings-only] [--exclude <category-or-id>]...
 privr tidy [--preview] [--yes] [--details] --only <id> [--only <id>]...
-privr inspect <firefox|workspace|homebrew|packages>
+privr inspect <firefox|browsers|workspace|homebrew|packages|flatpak>
 privr check [<section>] [--details] [--profile <name> | --policy <path>] [--control <id-or-prefix>]
             [--section <name>] [--all]
 privr explain [<control-id-or-topic>]
@@ -319,9 +319,13 @@ estimate.
 
 On unmanaged Windows, only verified automatic user-level drift in
 `windows.advertising.id` and `windows.browser.edge.telemetry` is eligible.
-Required Edge diagnostics remain. Other platforms check only. A completed
-cleanup precedes any fixes. A declined or empty plan exits 0. Success
-describes the selected work and never certifies the whole device.
+Required Edge diagnostics remain. On unmanaged Linux in a live unprivileged
+desktop session, verified Tier-0 user-level drift in
+`gnome.crash-reporting.technical-problems`, `gnome.telemetry.software-usage`,
+and `kde.user-feedback.global` is eligible (dconf locks, Kiosk locks, root,
+unconfirmed sessions, and higher-friction controls are refused). macOS checks
+only. A completed cleanup precedes any fixes. A declined or empty plan exits 0.
+Success describes the selected work and never certifies the whole device.
 
 When an approved run stops, the message says plainly what changed:
 
@@ -358,6 +362,10 @@ null totals. These results confer no deletion rights.
   [Mozilla's instructions](https://support.mozilla.org/en-US/kb/how-clear-firefox-cache)
   and select only temporary cached files and pages. The CLI web cache target
   covers all eligible host profiles. It leaves `startupCache` alone.
+- `browsers` measures read-only HTTP and shader caches across supported
+  browsers (Firefox, Chrome, Chromium, Brave, Edge, and Safari on macOS)
+  while excluding cookies, logins, browsing history, bookmarks, and
+  persistent site storage.
 - `workspace` requires the current directory's Cargo manifest and a tagged
   local `target`. It does not parse the project or invoke Cargo.
   [Cargo configuration files](https://doc.rust-lang.org/cargo/reference/config.html)
@@ -369,6 +377,9 @@ null totals. These results confer no deletion rights.
 - `packages` measures standard Linux package cache directories (`pacman`,
   `yay`, `paru`, `apt`, `dnf`, `dnf5`) read-only without running any package
   manager. Use the distribution's own tool to prune safely.
+- `flatpak` measures sandboxed Linux Flatpak app caches (`~/.var/app/*/cache`)
+  and the user Flatpak cache read-only without running `flatpak`, touching
+  app config or data, or following symlinks.
 
 ## `clean` (alias: `purge`)
 

@@ -83,6 +83,8 @@ Tools available in both launch modes:
 | `privr_plan` | Read-only proposed change set with evaluated and unresolved counts and unresolved control IDs |
 | `privr_recommend` | Prioritized remediation recommendations based on workload persona and friction ceiling |
 | `privr_simulate` | Best-case counterfactual projection of policy application without machine state mutation (assumes every eligible write succeeds and verifies) |
+| `privr_inspect` | Read-only storage inventory for supported scopes (`firefox`, `browsers`, `workspace`, `homebrew`, `packages`, `flatpak`) without running external tools |
+| `privr_profiles` | List built-in profiles, show controls in a profile, or validate a local TOML/JSON policy file offline |
 | `privr_history` | List transaction records by default. `purge: true` requests permanent deletion of records. |
 | `privr_clean` | Preview cleanup by default. `dry_run: false` requests permanent cleanup. |
 

@@ -257,6 +257,48 @@ fn measure_dir(path: Option<PathBuf>) -> Check<Count> {
     Ok(count)
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn flatpak_app_caches(root: Option<PathBuf>) -> Check<Count> {
+    let root = root.ok_or(State::Unknown)?;
+    directory(&root)?;
+    let mut count = Count::default();
+    for entry in fs::read_dir(&root).map_err(reason)? {
+        count.visit()?;
+        let app_dir = entry.map_err(reason)?.path();
+        if !metadata(&app_dir)?.is_dir() {
+            continue;
+        }
+        let cache = app_dir.join("cache");
+        match metadata(&cache) {
+            Ok(m) if m.is_dir() => count.walk(&cache, 0)?,
+            Ok(_) => return Err(State::Unknown),
+            Err(State::Missing) => continue,
+            Err(state) => return Err(state),
+        }
+    }
+    Ok(count)
+}
+
+fn flatpak_locations() -> Vec<Location> {
+    #[cfg(target_os = "linux")]
+    {
+        let home = super::xdg::home_dir();
+        let cache = super::xdg::user_root("XDG_CACHE_HOME", ".cache");
+        vec![
+            location(
+                "Flatpak app caches",
+                flatpak_app_caches(home.map(|h| h.join(".var").join("app"))),
+            ),
+            location(
+                "Flatpak user cache",
+                measure_dir(cache.map(|c| c.join("flatpak"))),
+            ),
+        ]
+    }
+    #[cfg(not(target_os = "linux"))]
+    vec![location("Linux Flatpak caches", Err(State::Unsupported))]
+}
+
 fn package_locations() -> Vec<Location> {
     #[cfg(target_os = "linux")]
     {
@@ -322,6 +364,10 @@ pub(crate) fn inspect(scope: Inspection) -> Inventory {
             package_locations(),
             "Read-only estimates of standard Linux package caches. No package manager was run and nothing was deleted. Use your distribution's own tool to prune safely (for example 'paccache -rk2', 'sudo apt-get clean', or 'sudo dnf clean packages').",
         ),
+        Inspection::Flatpak => (
+            flatpak_locations(),
+            "Read-only estimates of sandboxed Flatpak app caches (~/.var/app/*/cache) and user Flatpak cache. App config and data directories are not measured or touched. No flatpak command was run and nothing was deleted.",
+        ),
     };
     Inventory {
         schema: 1,
@@ -364,5 +410,47 @@ mod tests {
         assert_eq!(report.schema, 1);
         assert!(!report.locations.is_empty());
         assert!(report.guidance.contains("No package manager was run"));
+        let flatpak = inspect(Inspection::Flatpak);
+        assert_eq!(flatpak.schema, 1);
+        assert!(!flatpak.locations.is_empty());
+        assert!(flatpak.guidance.contains("No flatpak command was run"));
+    }
+
+    #[test]
+    fn flatpak_app_caches_measures_only_cache_subdirs_and_rejects_links() {
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let root = base.join(format!("privr-flatpak-inv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let app_a = root.join("org.example.AppA");
+        let app_b = root.join("org.example.AppB");
+        fs::create_dir_all(app_a.join("cache/sub")).unwrap();
+        fs::create_dir_all(app_a.join("config")).unwrap();
+        fs::create_dir_all(app_a.join("data")).unwrap();
+        fs::create_dir_all(&app_b).unwrap();
+        fs::write(app_a.join("cache/a.bin"), b"12345").unwrap();
+        fs::write(app_a.join("cache/sub/b.bin"), b"678").unwrap();
+        // Config and data must never be counted.
+        fs::write(app_a.join("config/prefs.ini"), b"secret-prefs").unwrap();
+        fs::write(app_a.join("data/db.sqlite"), b"important-data").unwrap();
+
+        let count = flatpak_app_caches(Some(root.clone())).unwrap();
+        assert_eq!(count.files, 2);
+        assert_eq!(count.bytes, 8);
+        assert_eq!(
+            flatpak_app_caches(Some(root.join("missing"))).unwrap_err(),
+            State::Missing
+        );
+        assert_eq!(flatpak_app_caches(None).unwrap_err(), State::Unknown);
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(app_a.join("config"), app_b.join("cache")).unwrap();
+            assert_eq!(
+                flatpak_app_caches(Some(root.clone())).unwrap_err(),
+                State::Linked
+            );
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

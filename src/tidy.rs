@@ -37,7 +37,13 @@ const SETTINGS_INTERRUPTED: &str =
 const PARTIAL: i32 = 4;
 /// The conventional exit status for a run stopped by Ctrl-C before any change.
 const INTERRUPTED: i32 = 130;
-const FIXES: [&str; 2] = ["windows.advertising.id", catalog::EDGE_ID];
+const FIXES: [&str; 5] = [
+    "windows.advertising.id",
+    catalog::EDGE_ID,
+    "gnome.crash-reporting.technical-problems",
+    "gnome.telemetry.software-usage",
+    "kde.user-feedback.global",
+];
 const UNDO: Duration = Duration::from_secs(300);
 
 pub(crate) struct Options {
@@ -155,7 +161,13 @@ fn inventory(
 }
 
 pub(crate) fn eligible(host: &HostFacts, c: &Control, r: &ControlResult) -> bool {
-    matches!(host.managed, Fact::Known(Management::Unmanaged))
+    let unmanaged_for_tidy = match host.platform {
+        crate::model::host::Platform::Linux => {
+            !matches!(host.managed, Fact::Known(Management::Managed(_)))
+        }
+        _ => matches!(host.managed, Fact::Known(Management::Unmanaged)),
+    };
+    unmanaged_for_tidy
         && FIXES.contains(&c.spec.id.as_str())
         && c.spec.id == r.id
         && !c.requires_elevation()

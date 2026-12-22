@@ -106,6 +106,7 @@ pub enum GSettingsKey {
     RememberRecentFiles,
     RememberAppUsage,
     ReportTechnicalProblems,
+    SendSoftwareUsageStats,
 }
 
 impl GSettingsKey {
@@ -115,6 +116,9 @@ impl GSettingsKey {
             Self::RememberAppUsage => ("org.gnome.desktop.privacy", "remember-app-usage"),
             Self::ReportTechnicalProblems => {
                 ("org.gnome.desktop.privacy", "report-technical-problems")
+            }
+            Self::SendSoftwareUsageStats => {
+                ("org.gnome.desktop.privacy", "send-software-usage-stats")
             }
         }
     }

@@ -610,7 +610,7 @@ fn scan_path_under(
 
     if meta.is_dir() {
         let mut count = 0;
-        let mut bytes = 0;
+        let mut bytes: u64 = 0;
 
         let entries = match fs::read_dir(path) {
             Ok(e) => e,
@@ -638,7 +638,7 @@ fn scan_path_under(
                     }
                 }
                 count += 1;
-                bytes += entry_meta.len();
+                bytes = bytes.saturating_add(entry_meta.len());
             } else if entry_meta.is_dir() {
                 let rel_entry = entry_path.strip_prefix(target_root).unwrap_or(&entry_path);
                 let allow_recurse = match recurse_filter {
@@ -655,7 +655,7 @@ fn scan_path_under(
                         max_depth - 1,
                     );
                     count += sub_count;
-                    bytes += sub_bytes;
+                    bytes = bytes.saturating_add(sub_bytes);
                 }
             }
         }
@@ -694,8 +694,6 @@ fn purge_path_under(
     max_depth: usize,
     cancellation: &crate::platform::cancellation::Cancellation,
 ) -> (usize, u64, usize, usize) {
-    use std::os::unix::fs::MetadataExt;
-
     if cancellation.requested() {
         return (0, 0, 0, 0);
     }
@@ -723,13 +721,7 @@ fn purge_path_under(
                 return (0, 0, 0, 0);
             }
         }
-        // A file with other hard links frees no space when this link goes.
-        let len = if meta.nlink() == 1 { meta.len() } else { 0 };
-        match fs::remove_file(path) {
-            Ok(()) => return (1, len, 0, 0),
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return (0, 0, 0, 1),
-            Err(_) => return (0, 0, 1, 0),
-        }
+        return purge_pinned_file(path);
     }
 
     if meta.is_dir() {
@@ -788,6 +780,42 @@ fn open_error_counts(error: nix::errno::Errno) -> (usize, u64, usize, usize) {
     }
 }
 
+/// Remove a single file by pinning its parent directory and using `fstatat` + `unlinkat`.
+fn purge_pinned_file(path: &Path) -> (usize, u64, usize, usize) {
+    use nix::errno::Errno;
+    use nix::fcntl::AtFlags;
+    use nix::sys::stat::{Mode, SFlag, fstatat};
+    use nix::unistd::{UnlinkatFlags, unlinkat};
+    let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
+        return (0, 0, 1, 0);
+    };
+    let dir = match nix::dir::Dir::open(parent, pinned_dir_flags(), Mode::empty()) {
+        Ok(dir) => dir,
+        Err(error) => return open_error_counts(error),
+    };
+    let stat = match fstatat(&dir, file_name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(Errno::ENOENT) => return (0, 0, 0, 0),
+        Err(Errno::EACCES | Errno::EPERM) => return (0, 0, 0, 1),
+        Err(_) => return (0, 0, 1, 0),
+    };
+    let kind = SFlag::from_bits_truncate(stat.st_mode & SFlag::S_IFMT.bits());
+    if kind != SFlag::S_IFREG {
+        return (0, 0, 0, 0);
+    }
+    let len = if stat.st_nlink == 1 {
+        u64::try_from(stat.st_size).unwrap_or(0)
+    } else {
+        0
+    };
+    match unlinkat(&dir, file_name, UnlinkatFlags::NoRemoveDir) {
+        Ok(()) => (1, len, 0, 0),
+        Err(Errno::ENOENT) => (0, 0, 0, 0),
+        Err(Errno::EACCES | Errno::EPERM) => (0, 0, 0, 1),
+        Err(_) => (0, 0, 1, 0),
+    }
+}
+
 /// Purge the contents of a pinned directory.
 ///
 /// `rel_dir` is the directory relative to the target root, as the filters
@@ -811,7 +839,7 @@ fn purge_pinned_dir(
     use std::os::unix::ffi::OsStrExt;
 
     let mut removed = 0;
-    let mut bytes = 0;
+    let mut bytes: u64 = 0;
     let mut retained = 0;
     let mut denied = 0;
 
@@ -819,6 +847,9 @@ fn purge_pinned_dir(
     // descriptor is used for the *at calls below.
     let mut names: Vec<CString> = Vec::new();
     for entry in dir.iter() {
+        if cancellation.requested() {
+            break;
+        }
         match entry {
             Ok(entry) => {
                 let name = entry.file_name();
@@ -828,8 +859,14 @@ fn purge_pinned_dir(
                 }
                 names.push(name.to_owned());
             }
-            Err(Errno::EACCES | Errno::EPERM) => denied += 1,
-            Err(_) => retained += 1,
+            Err(Errno::EACCES | Errno::EPERM) => {
+                denied += 1;
+                break;
+            }
+            Err(_) => {
+                retained += 1;
+                break;
+            }
         }
     }
 
@@ -867,7 +904,7 @@ fn purge_pinned_dir(
             match unlinkat(&dir, name.as_c_str(), UnlinkatFlags::NoRemoveDir) {
                 Ok(()) => {
                     removed += 1;
-                    bytes += len;
+                    bytes = bytes.saturating_add(len);
                 }
                 Err(Errno::ENOENT) => {}
                 Err(Errno::EACCES | Errno::EPERM) => denied += 1,
@@ -906,7 +943,7 @@ fn purge_pinned_dir(
                 Err(error) => open_error_counts(error),
             };
             removed += sub_rem;
-            bytes += sub_bytes;
+            bytes = bytes.saturating_add(sub_bytes);
             retained += sub_ret;
             denied += sub_den;
             if !cancellation.requested() && filter.is_none() && sub_ret == 0 && sub_den == 0 {

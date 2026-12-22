@@ -303,7 +303,8 @@ fn handle_message_with_host(
                         Some("privr_history" | "privr_clean") => !allow_apply,
                         Some(
                             "privr_status" | "privr_catalog" | "privr_check" | "privr_explain"
-                            | "privr_plan" | "privr_recommend" | "privr_simulate",
+                            | "privr_plan" | "privr_recommend" | "privr_simulate" | "privr_inspect"
+                            | "privr_profiles",
                         ) => true,
                         _ => false,
                     };
@@ -542,6 +543,45 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     "section": {
                         "type": "string",
                         "description": "Optional section name filter"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "privr_inspect",
+            "description": "Read-only storage inventory for supported scopes (firefox, workspace, homebrew, packages, flatpak). Runs no external tools and deletes nothing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": {
+                        "type": "string",
+                        "description": "Inventory scope to measure",
+                        "enum": ["firefox", "workspace", "homebrew", "packages", "flatpak"]
+                    }
+                },
+                "required": ["scope"]
+            }
+        }),
+        json!({
+            "name": "privr_profiles",
+            "description": "List built-in privacy profiles, show controls in a profile, or validate a local TOML/JSON policy file offline.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "description": "Profile operation (list, show, validate; default is list)",
+                        "enum": ["list", "show", "validate"],
+                        "default": "list"
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Profile name for action=show (baseline, strict, restrictive)",
+                        "enum": ["baseline", "strict", "restrictive"]
+                    },
+                    "policy_file": {
+                        "type": "string",
+                        "description": "Path to a local TOML or JSON policy file for action=validate"
                     }
                 }
             }
@@ -1696,6 +1736,106 @@ fn dispatch_tool(
             });
             tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
         }
+        "privr_inspect" => {
+            let scope_str = optional_str(&arguments, "scope")?.unwrap_or("");
+            let scope = match scope_str {
+                "firefox" => crate::Inspection::Firefox,
+                "workspace" => crate::Inspection::Workspace,
+                "homebrew" => crate::Inspection::Homebrew,
+                "packages" => crate::Inspection::Packages,
+                "flatpak" => crate::Inspection::Flatpak,
+                _ => {
+                    return tool_error(
+                        "Invalid or missing scope. Expected one of: firefox, workspace, homebrew, packages, flatpak."
+                            .to_owned(),
+                    );
+                }
+            };
+            let report = crate::platform::inventory::inspect(scope);
+            tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
+        }
+        "privr_profiles" => {
+            use crate::model::profile::Profile;
+            let action = optional_str(&arguments, "action")?.unwrap_or("list");
+            match action {
+                "list" => {
+                    let controls = crate::catalog::all();
+                    let entries: Vec<Value> =
+                        [Profile::Baseline, Profile::Strict, Profile::Restrictive]
+                            .into_iter()
+                            .map(|p| {
+                                let count =
+                                    controls.iter().filter(|c| c.spec.min_profile <= p).count();
+                                json!({
+                                    "name": p.as_str(),
+                                    "default": p == Profile::Strict,
+                                    "controls": count,
+                                })
+                            })
+                            .collect();
+                    let payload = json!({
+                        "schema": 1,
+                        "platform": crate::model::host::Platform::current().as_str(),
+                        "profiles": entries,
+                    });
+                    tool_success(serde_json::to_string_pretty(&payload).unwrap_or_default())
+                }
+                "show" => {
+                    let name = optional_str(&arguments, "name")?.unwrap_or("");
+                    let Ok(profile) = Profile::parse(name) else {
+                        return tool_error(
+                            "Invalid or missing profile name. Expected baseline, strict, or restrictive."
+                                .to_owned(),
+                        );
+                    };
+                    let controls: Vec<Value> = crate::catalog::all()
+                        .into_iter()
+                        .filter(|c| c.spec.min_profile <= profile)
+                        .map(|c| {
+                            json!({
+                                "id": c.spec.id,
+                                "title": c.title,
+                                "section": c.spec.section,
+                                "min_profile": c.spec.min_profile.as_str(),
+                                "desired": c.spec.desired.0,
+                            })
+                        })
+                        .collect();
+                    let payload = json!({
+                        "schema": 1,
+                        "platform": crate::model::host::Platform::current().as_str(),
+                        "profile": profile.as_str(),
+                        "control_count": controls.len(),
+                        "controls": controls,
+                    });
+                    tool_success(serde_json::to_string_pretty(&payload).unwrap_or_default())
+                }
+                "validate" => {
+                    let Some(path_str) = optional_str(&arguments, "policy_file")? else {
+                        return tool_error("Missing policy_file for action=validate.".to_owned());
+                    };
+                    let path = std::path::Path::new(path_str);
+                    match crate::policy::CustomPolicy::from_file(path)
+                        .and_then(|p| p.validate().map(|()| p))
+                    {
+                        Ok(policy) => {
+                            let payload = json!({
+                                "schema": 1,
+                                "valid": true,
+                                "extends": policy.extends,
+                                "overrides": policy.controls.len(),
+                                "exceptions": policy.exceptions.len(),
+                            });
+                            tool_success(serde_json::to_string_pretty(&payload).unwrap_or_default())
+                        }
+                        Err(err) => tool_error(format!("Invalid policy file: {err}")),
+                    }
+                }
+                other => tool_error(format!(
+                    "Unknown action '{other}'. Expected list, show, or validate."
+                )),
+            }
+        }
         "privr_history" => {
             let purge = optional_bool(&arguments, "purge")?.unwrap_or(false);
             let yes = optional_bool(&arguments, "yes")?.unwrap_or(false);
@@ -2415,7 +2555,7 @@ mod tests {
                     .collect();
                 assert_eq!(messages[0]["result"]["protocolVersion"], selected);
                 let tools = messages[1]["result"]["tools"].as_array().unwrap();
-                assert_eq!(tools.len(), if allow_apply { 12 } else { 10 });
+                assert_eq!(tools.len(), if allow_apply { 14 } else { 12 });
                 for tool in tools {
                     if selected == PROTOCOL_VERSION {
                         assert!(tool.get("annotations").is_none());
@@ -2452,8 +2592,55 @@ mod tests {
         assert!(names.contains(&"privr_check"));
         assert!(names.contains(&"privr_explain"));
         assert!(names.contains(&"privr_plan"));
+        assert!(names.contains(&"privr_inspect"));
+        assert!(names.contains(&"privr_profiles"));
         assert!(!names.contains(&"privr_apply"));
         assert!(!names.contains(&"privr_rollback"));
+    }
+
+    #[test]
+    fn privr_inspect_and_profiles_work_read_only() {
+        let call = |name: &str, args: Value| {
+            let params = json!({"name": name, "arguments": args});
+            handle_tools_call(
+                Some(&params),
+                false,
+                None,
+                false,
+                &clean_confirm::LiveCleanHost,
+            )
+            .unwrap()
+        };
+
+        let inspect_res = call("privr_inspect", json!({"scope": "flatpak"}));
+        assert_eq!(inspect_res["isError"], false);
+        let inspect_json: Value =
+            serde_json::from_str(inspect_res["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(inspect_json["schema"], 1);
+
+        let bad_scope = call("privr_inspect", json!({"scope": "invalid"}));
+        assert_eq!(bad_scope["isError"], true);
+
+        let list_res = call("privr_profiles", json!({"action": "list"}));
+        assert_eq!(list_res["isError"], false);
+        let list_json: Value =
+            serde_json::from_str(list_res["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(list_json["profiles"].as_array().unwrap().len(), 3);
+
+        let show_res = call(
+            "privr_profiles",
+            json!({"action": "show", "name": "strict"}),
+        );
+        assert_eq!(show_res["isError"], false);
+        let show_json: Value =
+            serde_json::from_str(show_res["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(show_json["profile"], "strict");
+
+        let bad_show = call(
+            "privr_profiles",
+            json!({"action": "show", "name": "nonexistent"}),
+        );
+        assert_eq!(bad_show["isError"], true);
     }
 
     #[test]

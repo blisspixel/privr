@@ -11,7 +11,7 @@ use crate::model::outcome::{Exception, Outcome, Remediation, Support};
 use crate::platform::linux::evidence::Reader;
 use crate::platform::linux::exposure::{
     Activity, AvahiFiles, ExposureRecords, GSettingsKey, GSettingsRecord, KdeFeedbackFiles,
-    LayerBody, NmFiles, NmRuntime, NmRuntimeRecord, text_file,
+    LayerBody, NmFiles, NmRuntime, NmRuntimeRecord, PopconFiles, ResolvedRecord, text_file,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -70,6 +70,18 @@ enum FixtureExposure {
         active: FixtureActivity,
         etc_main: FixtureLayer,
         config_newer: Option<bool>,
+    },
+    Resolved {
+        llmnr: String,
+        mdns: String,
+        #[serde(default)]
+        links_llmnr: Vec<String>,
+        #[serde(default)]
+        links_mdns: Vec<String>,
+    },
+    Popcon {
+        installed: bool,
+        etc_main: FixtureLayer,
     },
 }
 
@@ -227,6 +239,36 @@ fn into_exposure_records(exposure: FixtureExposure) -> ExposureRecords {
             avahi_config_newer: config_newer,
             ..ExposureRecords::default()
         },
+        FixtureExposure::Resolved {
+            llmnr,
+            mdns,
+            links_llmnr,
+            links_mdns,
+        } => ExposureRecords {
+            resolved: Some(ResolvedRecord::Values {
+                llmnr,
+                mdns,
+                links_llmnr,
+                links_mdns,
+            }),
+            ..ExposureRecords::default()
+        },
+        FixtureExposure::Popcon {
+            installed,
+            etc_main,
+        } => ExposureRecords {
+            popcon: Some(PopconFiles {
+                installed,
+                default_conf: if installed {
+                    text_file(b"PARTICIPATE=\"no\"\n")
+                } else {
+                    LayerBody::Absent
+                },
+                etc_main: etc_main.into(),
+                etc_dropin: LayerBody::Absent,
+            }),
+            ..ExposureRecords::default()
+        },
     }
 }
 
@@ -373,6 +415,53 @@ fn replay(control_id: &str, files: &[(&str, &str)]) {
     }
 }
 
+const RESOLVED_LLMNR: &[(&str, &str)] = &[
+    (
+        "enabled-drift",
+        include_str!("../../../tests/fixtures/systemd.resolved.llmnr/enabled-drift.json"),
+    ),
+    (
+        "disabled-pass",
+        include_str!("../../../tests/fixtures/systemd.resolved.llmnr/disabled-pass.json"),
+    ),
+    (
+        "per-link-override-drift",
+        include_str!("../../../tests/fixtures/systemd.resolved.llmnr/per-link-override-drift.json"),
+    ),
+];
+
+const RESOLVED_MDNS: &[(&str, &str)] = &[
+    (
+        "enabled-drift",
+        include_str!("../../../tests/fixtures/systemd.resolved.mdns/enabled-drift.json"),
+    ),
+    (
+        "disabled-pass",
+        include_str!("../../../tests/fixtures/systemd.resolved.mdns/disabled-pass.json"),
+    ),
+];
+
+const DEBIAN_POPCON: &[(&str, &str)] = &[
+    (
+        "enabled-drift",
+        include_str!(
+            "../../../tests/fixtures/debian.popularity-contest.participation/enabled-drift.json"
+        ),
+    ),
+    (
+        "disabled-pass",
+        include_str!(
+            "../../../tests/fixtures/debian.popularity-contest.participation/disabled-pass.json"
+        ),
+    ),
+    (
+        "not-installed-pass",
+        include_str!(
+            "../../../tests/fixtures/debian.popularity-contest.participation/not-installed-pass.json"
+        ),
+    ),
+];
+
 #[test]
 fn linux_fixtures_replay_real_probes_and_evaluator() {
     replay("gnome.telemetry.software-usage", GNOME_SOFTWARE_USAGE);
@@ -382,4 +471,7 @@ fn linux_fixtures_replay_real_probes_and_evaluator() {
         NETWORKMANAGER_CONNECTIVITY,
     );
     replay("avahi.mdns.publishing", AVAHI_MDNS);
+    replay("systemd.resolved.llmnr", RESOLVED_LLMNR);
+    replay("systemd.resolved.mdns", RESOLVED_MDNS);
+    replay("debian.popularity-contest.participation", DEBIAN_POPCON);
 }

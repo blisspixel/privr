@@ -6,6 +6,19 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-21
+
+### Security and bug fixes
+
+- **Linux interactive `tidy` undo:** Use the same Linux-aware management check in `tidy::restore` as in `tidy::eligible` so interactive `[u] Undo` succeeds on unmanaged Linux hosts instead of unconditionally refusing and dropping the settings journal.
+- **Pinned cleanup walks (Linux and macOS):** Break out of `dir.iter()` on persistent `readdir` errors (preventing infinite loops on `EIO`/`ESTALE`/revoked access), check cancellation during directory enumeration, pin single-file targets via `Dir::open(parent)` + `fstatat(AT_SYMLINK_NOFOLLOW)` + `unlinkat`, and use `saturating_add` for `u64` byte counters.
+- **`tidy` JSON partial-failure reporting:** Preserve `settings_verified` and `settings_journal_kept` when `apply` fails or is interrupted partway through multiple fixes.
+
+### Features and test coverage
+
+- Added read-only `privr_inspect` and `privr_profiles` tools to the MCP server (`src/mcp.rs`) with full `readOnlyHint`/`idempotentHint` annotations and strict argument validation.
+- Expanded file-backed synthetic fixture replay to 7 Linux controls (22 states, adding `systemd.resolved.llmnr`, `systemd.resolved.mdns`, and `debian.popularity-contest.participation`) and added a file-backed macOS synthetic fixture suite (3 controls, 3 states verifying unverified macOS preferences never false-pass).
+
 ## 0.12.0 - 2026-12-21
 
 - Wired `gnome.telemetry.software-usage` (`org.gnome.desktop.privacy` `send-software-usage-stats`) to live GSettings + dconf lock reading, verified user-scope `apply`, and exact `rollback`, completing all 4 `org.gnome.desktop.privacy` controls.

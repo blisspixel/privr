@@ -42,9 +42,9 @@ results should not be trusted yet.
 | Linux `check`, `apply`, `rollback` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests and live smoke runs on Ubuntu 26.04 and Omarchy/Hyprland. Recognizes modern Wayland/X11 compositors, reads NetworkManager live connectivity over D-Bus, checks Avahi config freshness against daemon start time, reads GNOME `org.gnome.desktop.privacy` GSettings and dconf locks in live unprivileged sessions, and reads KDE `PlasmaUserFeedback` and Kiosk locks (`Enabled=false` and `[$i]`). All 4 `org.gnome.desktop.privacy` controls and `kde.user-feedback.global` carry user-scope `apply` and exact `rollback` (refusing root, unconfirmed sessions, and policy/Kiosk locks), validated in isolated trials. Distribution controls match os-release `ID_LIKE`. An unreachable system bus and fstrim timer drop-ins read Unknown. Full GNOME and Plasma desktop validation remains open. |
 | macOS `check` | Experimental. 6 controls. Groups unresolved privacy checks by settings pane. No automated settings writes. Compiled and tested in CI. No physical Mac validation. |
 | Desktop | [Design and Windows experiment](docs/DESKTOP.md). The source-only Windows window adapts to width and starts parallel previews on open. Choose individual caches and fixes without waiting for Temp. Consent and changes still run in the terminal. Settings offers a manual GitHub CLI update. No packaged desktop app. |
-| Agent server (`mcp`) | Tested. Read-only tools by default; mutation needs `--allow-apply` and an explicit `yes`. A non-preview `privr_clean` with or without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
+| Agent server (`mcp`) | Tested. Read-only tools by default (including `privr_inspect` and `privr_profiles`); mutation needs `--allow-apply` and an explicit `yes`. A non-preview `privr_clean` with or without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
 | Policy files | Tested. TOML and JSON, profile inheritance, per-control overrides, dated exceptions, and `privr profiles` (`list`, `show`, `validate`). |
-| Fixtures | Synthetic observation fixtures for 10 Windows controls (96 states) and 4 Linux controls (14 states). Native captures and full coverage are still owed. |
+| Fixtures | Synthetic observation fixtures for 10 Windows controls (96 states), 7 Linux controls (22 states), and 3 macOS controls (3 states). Native captures and full coverage are still owed. |
 | Distribution | Tagged releases build unsigned binaries for 6 targets with `SHA256SUMS`, build attestations and a generated Unix manual for macOS and Linux. See `install.sh` and `install.ps1`. No code signing or notarization yet. |
 
 ### Known issues
@@ -123,11 +123,15 @@ choosing a toolkit.
     verified `apply` and exact `rollback`, enable Linux Tier-0 GNOME/KDE fixes
     in `privr tidy`, add read-only `privr inspect flatpak`, and add file-backed
     Linux synthetic fixtures.
-12. **Next.** Complete the Home and Pro trials above, native cancellation,
+12. **0.13.** Fix Linux interactive `tidy` undo, `readdir` error loops,
+    single-file pinned unlinking, and `tidy` partial-failure JSON reporting;
+    add read-only `privr_inspect` and `privr_profiles` to MCP; expand Linux
+    and add macOS file-backed synthetic fixtures.
+13. **Next.** Complete the Home and Pro trials above, native cancellation,
     full GNOME, Plasma and Mac checks, and a real MCP host confirmation
     [#88](https://github.com/blisspixel/privr/issues/88). Keep the scripted
     and host results distinct.
-13. **After validation.** Expand cleanup one target at a time using the
+14. **After validation.** Expand cleanup one target at a time using the
    [admission criteria and failure matrix](docs/CACHE_PRIVACY_PLAN.md#target-admission-criteria).
    Never automate browser history or site storage with unknown sync scope.
 

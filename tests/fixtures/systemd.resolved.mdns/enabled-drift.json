@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "case": "enabled-drift",
+  "control": "systemd.resolved.mdns",
+  "provenance": {
+    "origin": "synthetic",
+    "authored_on": "2026-12-21",
+    "description": "systemd-resolved reporting MulticastDNS=yes resolves as drift."
+  },
+  "host": {
+    "platform": "linux",
+    "version": { "state": "known", "value": { "components": [24, 4], "display": "Ubuntu 24.04" } },
+    "architecture": { "state": "known", "value": "x86_64" },
+    "edition": { "state": "not_present" },
+    "distribution": { "state": "known", "value": "ubuntu" },
+    "managed": { "state": "unknown" },
+    "write_model": { "state": "known", "value": "mutable" },
+    "container": { "state": "known", "value": "none" },
+    "session": {
+      "live_session": { "state": "known", "value": false },
+      "desktop": { "state": "unknown" },
+      "session_type": { "state": "unknown" },
+      "can_act_as_user": { "state": "unknown" }
+    },
+    "elevated": { "state": "known", "value": false }
+  },
+  "exposure": {
+    "kind": "resolved",
+    "llmnr": "no",
+    "mdns": "yes"
+  },
+  "expected": {
+    "state": "enabled",
+    "source": "local_policy",
+    "uncertainty": null,
+    "outcome": "drift",
+    "support": "verified",
+    "remediation": "audit_only",
+    "note_contains": null
+  }
+}

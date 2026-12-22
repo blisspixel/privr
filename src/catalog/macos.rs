@@ -282,6 +282,9 @@ pub fn controls() -> Vec<Control> {
 }
 
 #[cfg(test)]
+mod fixtures;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::engine::evaluate::{Mode, evaluate};

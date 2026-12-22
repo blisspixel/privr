@@ -160,14 +160,17 @@ fn inventory(
     rows
 }
 
-pub(crate) fn eligible(host: &HostFacts, c: &Control, r: &ControlResult) -> bool {
-    let unmanaged_for_tidy = match host.platform {
+fn unmanaged_for_tidy(host: &HostFacts) -> bool {
+    match host.platform {
         crate::model::host::Platform::Linux => {
             !matches!(host.managed, Fact::Known(Management::Managed(_)))
         }
         _ => matches!(host.managed, Fact::Known(Management::Unmanaged)),
-    };
-    unmanaged_for_tidy
+    }
+}
+
+pub(crate) fn eligible(host: &HostFacts, c: &Control, r: &ControlResult) -> bool {
+    unmanaged_for_tidy(host)
         && FIXES.contains(&c.spec.id.as_str())
         && c.spec.id == r.id
         && !c.requires_elevation()
@@ -363,6 +366,23 @@ impl Done {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ApplyError {
+    message: &'static str,
+    verified: usize,
+    journal_kept: bool,
+}
+
+impl From<&'static str> for ApplyError {
+    fn from(message: &'static str) -> Self {
+        Self {
+            message,
+            verified: 0,
+            journal_kept: false,
+        }
+    }
+}
+
 /// The mutating steps of an approved run, separated so stop paths are testable
 /// without touching the machine.
 trait Steps {
@@ -382,7 +402,7 @@ trait Steps {
         fixes: &[Fix],
         retain: bool,
         cancellation: &Cancellation,
-    ) -> Result<usize, &'static str>;
+    ) -> Result<usize, ApplyError>;
 }
 
 fn say(out: &mut impl Write, text: bool, line: &str) -> Result<(), Stop> {
@@ -483,13 +503,17 @@ fn approve(
     }
     let cleaned = !approved.is_empty();
     let result = if cancellation.requested() {
-        Err(STOPPED_BEFORE)
+        Err(ApplyError::from(STOPPED_BEFORE))
     } else {
         steps.apply(&review.fixes, mode.retain, cancellation)
     };
     match result {
         Ok(count) => done.settings_verified = count,
-        Err(message) => return Err(settings_stop(message, cleaned)),
+        Err(err) => {
+            done.settings_verified = err.verified;
+            done.settings_journal_kept = err.journal_kept;
+            return Err(settings_stop(err.message, cleaned));
+        }
     }
     done.settings_journal_kept = mode.retain;
     note(
@@ -606,7 +630,7 @@ impl Steps for Live<'_> {
         fixes: &[Fix],
         retain: bool,
         cancellation: &Cancellation,
-    ) -> Result<usize, &'static str> {
+    ) -> Result<usize, ApplyError> {
         let host = platform::discover();
         let tx = apply(&Context::live(&host), self.dir, fixes, retain, cancellation)?;
         let count = tx.operations.len();
@@ -752,10 +776,10 @@ fn apply(
     fixes: &[Fix],
     retain: bool,
     cancellation: &Cancellation,
-) -> Result<TransactionJournal, &'static str> {
-    validate_fixes(ctx, fixes)?;
+) -> Result<TransactionJournal, ApplyError> {
+    validate_fixes(ctx, fixes).map_err(ApplyError::from)?;
     if cancellation.requested() {
-        return Err(STOPPED_BEFORE);
+        return Err(ApplyError::from(STOPPED_BEFORE));
     }
     let now = SystemTime::now();
     let mut tx = TransactionJournal {
@@ -771,29 +795,35 @@ fn apply(
         operations: vec![],
         cleanup: None,
     };
-    journal::initialize_transaction(dir, &tx).map_err(|_| JOURNAL_START)?;
+    journal::initialize_transaction(dir, &tx).map_err(|_| ApplyError::from(JOURNAL_START))?;
     let controls = catalog::all();
-    let failed = SETTINGS_FAILED;
+    let mut verified = 0usize;
+    let fail = |message: &'static str, verified: usize| ApplyError {
+        message,
+        verified,
+        journal_kept: true,
+    };
     for fix in fixes {
         if cancellation.requested() {
             // Nothing was written yet: retire the empty record so it cannot
             // become the newest target of 'privr undo'.
             if tx.operations.is_empty() && journal::forget_completed(dir, &tx).is_ok() {
-                return Err(STOPPED_BEFORE);
+                return Err(ApplyError::from(STOPPED_BEFORE));
             }
-            return Err(SETTINGS_INTERRUPTED);
+            return Err(fail(SETTINGS_INTERRUPTED, verified));
         }
-        validate_fixes(ctx, std::slice::from_ref(fix)).map_err(|_| failed)?;
+        validate_fixes(ctx, std::slice::from_ref(fix))
+            .map_err(|_| fail(SETTINGS_FAILED, verified))?;
         let c = controls
             .iter()
             .find(|c| c.spec.id == fix.id)
-            .ok_or(failed)?;
+            .ok_or_else(|| fail(SETTINGS_FAILED, verified))?;
         tx.apply_operation(
             &fix.id,
             |tx| journal::save_transaction_in(dir, tx),
             |prepare| c.apply_verified(ctx, prepare),
         )
-        .map_err(|_| failed)?;
+        .map_err(|_| fail(SETTINGS_FAILED, verified))?;
         let result = Report::build_with_context(
             ctx,
             Some("strict"),
@@ -806,17 +836,18 @@ fn apply(
             .iter()
             .any(|r| r.id == fix.id && r.outcome == Outcome::Pass && r.confident)
         {
-            return Err(failed);
+            return Err(fail(SETTINGS_FAILED, verified));
         }
+        verified += 1;
     }
     if !retain {
-        journal::forget_completed(dir, &tx).map_err(|_| RETAINED)?;
+        journal::forget_completed(dir, &tx).map_err(|_| fail(RETAINED, verified))?;
     }
     Ok(tx)
 }
 
 fn restore(ctx: &Context, dir: &Path, tx: &TransactionJournal) -> Result<usize, &'static str> {
-    if !matches!(ctx.host.managed, Fact::Known(Management::Unmanaged)) {
+    if !unmanaged_for_tidy(ctx.host) {
         return Err("Management is unclear or changed. Undo refused.");
     }
     journal::initialize_transaction(dir, tx)
@@ -1059,9 +1090,9 @@ mod tests {
                 not_run_requires_elevation: vec![],
             })
         }
-        fn apply(&mut self, _: &[Fix], _: bool, _: &Cancellation) -> Result<usize, &'static str> {
+        fn apply(&mut self, _: &[Fix], _: bool, _: &Cancellation) -> Result<usize, ApplyError> {
             self.calls.push("apply");
-            self.apply
+            self.apply.map_err(ApplyError::from)
         }
     }
 
@@ -1359,5 +1390,78 @@ mod tests {
         }
         assert!(!undo_requested("undo", now, UNDO));
         assert!(!undo_requested("undo", UNDO, now));
+    }
+
+    #[test]
+    fn unmanaged_for_tidy_allows_linux_unknown_and_refuses_managed_or_non_linux_unknown() {
+        let mut linux = HostFacts::unknown(crate::model::host::Platform::Linux);
+        assert!(unmanaged_for_tidy(&linux));
+        linux.managed = Fact::Known(Management::Unmanaged);
+        assert!(unmanaged_for_tidy(&linux));
+        linux.managed = Fact::Known(Management::Managed(vec![]));
+        assert!(!unmanaged_for_tidy(&linux));
+
+        let mut windows = HostFacts::unknown(crate::model::host::Platform::Windows);
+        assert!(!unmanaged_for_tidy(&windows));
+        windows.managed = Fact::Known(Management::Unmanaged);
+        assert!(unmanaged_for_tidy(&windows));
+    }
+
+    #[test]
+    fn partial_settings_failure_preserves_verified_count_and_journal_flag() {
+        struct PartialFail;
+        impl Steps for PartialFail {
+            fn roots_ready(&mut self, _: &[ResidueSpec]) -> bool {
+                true
+            }
+            fn fixes_current(&mut self, _: &[Fix]) -> bool {
+                true
+            }
+            fn clean(
+                &mut self,
+                _: &[ResidueSpec],
+                _: &Cancellation,
+            ) -> Result<PurgeReport, &'static str> {
+                unreachable!()
+            }
+            fn apply(&mut self, _: &[Fix], _: bool, _: &Cancellation) -> Result<usize, ApplyError> {
+                Err(ApplyError {
+                    message: SETTINGS_FAILED,
+                    verified: 1,
+                    journal_kept: true,
+                })
+            }
+        }
+        let review = Review {
+            files: None,
+            privacy: None,
+            fixes: vec![Fix {
+                id: "kde.user-feedback.global".into(),
+                title: "KDE Plasma user feedback".into(),
+                from: "enabled".into(),
+                to: "disabled".into(),
+                source: ManagementSource::User,
+                tradeoff: "none",
+                note: None,
+            }],
+        };
+        let mut done = Done::estimate(&review);
+        let mut out = Vec::new();
+        let err = approve(
+            &review,
+            &[],
+            &mut PartialFail,
+            &Cancellation::default(),
+            Mode {
+                retain: true,
+                text: false,
+            },
+            &mut out,
+            &mut done,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, PARTIAL);
+        assert_eq!(done.settings_verified, 1);
+        assert!(done.settings_journal_kept);
     }
 }

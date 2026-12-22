@@ -132,11 +132,14 @@ choosing a toolkit.
     checkpoint refusal and `explain` applicability caveats; add read-only
     `privr inspect browsers` (CLI and MCP); reach 100% file-backed synthetic
     fixture coverage for all 17 Linux controls and all 6 macOS controls.
-14. **Next.** Complete the Home and Pro trials above, native cancellation,
+14. **0.15.** Harden Unix XDG/symlink root resolution, Windows reparse-point
+    pinning/cancellation/error handling, and report timestamp/exception
+    handling; align CLI, MCP, and validation documentation.
+15. **Next.** Complete the Home and Pro trials above, native cancellation,
     full GNOME, Plasma and Mac checks, and a real MCP host confirmation
     [#88](https://github.com/blisspixel/privr/issues/88). Keep the scripted
     and host results distinct.
-15. **After validation.** Expand cleanup one target at a time using the
+16. **After validation.** Expand cleanup one target at a time using the
    [admission criteria and failure matrix](docs/CACHE_PRIVACY_PLAN.md#target-admission-criteria).
    Never automate browser history or site storage with unknown sync scope.
 

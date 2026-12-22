@@ -600,11 +600,8 @@ fn live_kde_user_config_path() -> Result<PathBuf, String> {
     let config_root = crate::platform::xdg::user_root("XDG_CONFIG_HOME", ".config")
         .ok_or_else(|| "Refused: cannot resolve XDG_CONFIG_HOME or HOME.".to_owned())?;
     let home = crate::platform::xdg::home_dir();
-    if let Some(home) = home.as_deref()
-        && crate::platform::xdg::has_symlink_ancestor_under(home, &config_root)
-    {
-        return Err("Refused: config directory passes through a symbolic link.".to_owned());
-    }
+    let config_root = crate::platform::xdg::link_free_root(home.as_deref(), &config_root)
+        .ok_or_else(|| "Refused: config directory passes through a symbolic link.".to_owned())?;
     let path = config_root.join("PlasmaUserFeedback");
     match std::fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {

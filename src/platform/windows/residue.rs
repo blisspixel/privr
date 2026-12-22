@@ -21,7 +21,12 @@ struct TargetPathRule {
 }
 
 fn env_path(var: &str) -> Option<PathBuf> {
-    std::env::var_os(var).map(PathBuf::from)
+    std::env::var_os(var).map(PathBuf::from).filter(|path| {
+        path.is_absolute()
+            && !path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+    })
 }
 
 fn local_app_data() -> Option<PathBuf> {
@@ -841,7 +846,7 @@ fn remove_leaf(meta: &fs::Metadata, path: &Path) -> std::io::Result<()> {
     perms.set_readonly(false);
     file.set_permissions(perms)?;
     if let Err(error) = fs::remove_file(path) {
-        file.set_permissions(current.permissions())?;
+        let _ = file.set_permissions(current.permissions());
         return Err(error);
     }
     Ok(())
@@ -1046,7 +1051,7 @@ fn scan_roots(
     filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
 ) -> ((usize, u64), bool) {
-    let mut totals = (0, 0);
+    let mut totals = (0usize, 0u64);
     let mut linked = false;
     for p in paths {
         if path_has_reparse_component(&p) {
@@ -1055,7 +1060,7 @@ fn scan_roots(
         }
         let (c, b) = scan_path(&p, filter, recurse_filter, true, MAX_DEPTH);
         totals.0 += c;
-        totals.1 += b;
+        totals.1 = totals.1.saturating_add(b);
     }
     (totals, linked)
 }
@@ -1068,9 +1073,12 @@ fn purge_roots(
     recurse_filter: Option<fn(&Path) -> bool>,
     cancellation: &crate::platform::cancellation::Cancellation,
 ) -> ((usize, u64, usize, usize), bool) {
-    let mut totals = (0, 0, 0, 0);
+    let mut totals = (0usize, 0u64, 0usize, 0usize);
     let mut linked = false;
     for p in paths {
+        if cancellation.requested() {
+            break;
+        }
         if path_has_reparse_component(&p) {
             linked = true;
             continue;
@@ -1078,7 +1086,7 @@ fn purge_roots(
         let (rem, b, ret, den) =
             purge_path(&p, filter, recurse_filter, true, MAX_DEPTH, cancellation);
         totals.0 += rem;
-        totals.1 += b;
+        totals.1 = totals.1.saturating_add(b);
         totals.2 += ret;
         totals.3 += den;
     }
@@ -1182,9 +1190,22 @@ fn purge_path_under(
                 return (0, 0, 0, 0);
             }
         }
+        let _parent_pin = match path.parent() {
+            Some(parent) => match pin_directory(parent) {
+                Ok(pin) => pin,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (0, 0, 0, 0),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return (0, 0, 0, 1),
+                Err(_) => return (0, 0, 1, 0),
+            },
+            None => return (0, 0, 1, 0),
+        };
+        if path_has_reparse_component(path) {
+            return (0, 0, 0, 0);
+        }
         let len = meta.len();
         match remove_leaf(&meta, path) {
             Ok(()) => return (1, len, 0, 0),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (0, 0, 0, 0),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return (0, 0, 0, 1),
             Err(_) => return (0, 0, 1, 0),
         }
@@ -1192,18 +1213,22 @@ fn purge_path_under(
 
     if meta.is_dir() {
         let mut removed = 0;
-        let mut bytes = 0;
+        let mut bytes: u64 = 0;
         let mut retained = 0;
         let mut denied = 0;
 
         // Hold this directory so it cannot be swapped for a junction while it
-        // is listed and emptied. See `pin_directory`.
+        // is listed and emptied. Re-check ancestors after pinning so a swap
+        // before `pin_directory` is caught while the handle blocks renames.
         let pin = match pin_directory(path) {
             Ok(pin) => pin,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (0, 0, 0, 0),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return (0, 0, 0, 1),
             Err(_) => return (0, 0, 1, 0),
         };
+        if path_has_reparse_component(path) {
+            return (0, 0, 0, 0);
+        }
         after_pin(path);
 
         let entries = match fs::read_dir(path) {
@@ -1240,6 +1265,7 @@ fn purge_path_under(
             let entry_path = entry.path();
             let entry_meta = match fs::symlink_metadata(&entry_path) {
                 Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                     denied += 1;
                     continue;
@@ -1266,8 +1292,9 @@ fn purge_path_under(
                 match remove_leaf(&entry_meta, &entry_path) {
                     Ok(()) => {
                         removed += 1;
-                        bytes += len;
+                        bytes = bytes.saturating_add(len);
                     }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => denied += 1,
                     Err(_) => retained += 1,
                 }
@@ -1288,7 +1315,7 @@ fn purge_path_under(
                         cancellation,
                     );
                     removed += sub_rem;
-                    bytes += sub_bytes;
+                    bytes = bytes.saturating_add(sub_bytes);
                     retained += sub_ret;
                     denied += sub_den;
                 }

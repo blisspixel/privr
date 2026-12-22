@@ -20,6 +20,17 @@ observation distinct from an empty result.
 
 ## Current evidence
 
+**v0.12.0 to v0.14.0, Linux (Omarchy/Hyprland, isolated trials).**
+- Isolated KDE `privr tidy --settings-only --yes` and `privr undo --yes`
+  transitioned `PlasmaUserFeedback` `FeedbackLevel` from `16` to `0` and
+  restored `16` cleanly.
+- Isolated GNOME `dbus-run-session` `privr tidy --only gnome.telemetry.software-usage --yes`
+  and `privr undo --yes` transitioned `send-software-usage-stats` from `true`
+  to `false` and restored `true` cleanly.
+- Live read-only `privr inspect flatpak` and `privr inspect browsers` completed
+  without invoking Flatpak or a browser (measuring `Chromium cache: 1.85 GiB | 52273 files`
+  on this host while excluding cookies, history, and site storage).
+
 **v0.9.0, Linux (Omarchy/Hyprland, isolated trials).**
 - In an isolated temp `$XDG_CONFIG_HOME`, `privr check`, `plan`, `apply --yes`,
   re-`check`, and `undo --yes` on `kde.user-feedback.global` updated

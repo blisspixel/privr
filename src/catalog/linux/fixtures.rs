@@ -8,11 +8,13 @@ use crate::engine::evaluate::{Mode, evaluate};
 use crate::model::Uncertainty;
 use crate::model::host::{HostFacts, ManagementSource, Platform};
 use crate::model::outcome::{Exception, Outcome, Remediation, Support};
-use crate::platform::linux::evidence::Reader;
+use crate::platform::linux::evidence::{Reader, Target};
 use crate::platform::linux::exposure::{
     Activity, AvahiFiles, ExposureRecords, GSettingsKey, GSettingsRecord, KdeFeedbackFiles,
-    LayerBody, NmFiles, NmRuntime, NmRuntimeRecord, PopconFiles, ResolvedRecord, text_file,
+    LayerBody, NmFiles, NmRuntime, NmRuntimeRecord, PopconFiles, ResolvedRecord, ThumbnailRecord,
+    text_file,
 };
+use crate::platform::linux::systemd::ConfigurationFamily;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -83,6 +85,33 @@ enum FixtureExposure {
         installed: bool,
         etc_main: FixtureLayer,
     },
+    Thumbnails {
+        bytes: Option<u64>,
+    },
+    TextTarget {
+        target: FixtureTextTarget,
+        content: Option<String>,
+    },
+    SystemdConfig {
+        family: FixtureSystemdFamily,
+        content: String,
+    },
+    Empty,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FixtureTextTarget {
+    FedoraAbrt,
+    UbuntuReport,
+    UbuntuInsights,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FixtureSystemdFamily {
+    Coredump,
+    Journald,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -157,6 +186,60 @@ enum FixtureNmRuntime {
         available: bool,
         uri: String,
     },
+}
+
+fn into_reader(exposure: FixtureExposure) -> Reader {
+    match exposure {
+        FixtureExposure::TextTarget { target, content } => {
+            let t = match target {
+                FixtureTextTarget::FedoraAbrt => Target::FedoraAbrt,
+                FixtureTextTarget::UbuntuReport => Target::UbuntuReport,
+                FixtureTextTarget::UbuntuInsights => Target::UbuntuInsights,
+            };
+            let mut texts = BTreeMap::new();
+            let ev = match content {
+                Some(s) if matches!(t, Target::UbuntuReport | Target::UbuntuInsights) => {
+                    let _ = s;
+                    crate::model::evidence::Evidence::Present {
+                        source: ManagementSource::User,
+                        value: crate::model::evidence::RawValue::new(
+                            crate::model::evidence::ValueKind::Bool,
+                            vec![1],
+                        ),
+                    }
+                }
+                Some(s) => crate::model::evidence::Evidence::Present {
+                    source: ManagementSource::LocalPolicy,
+                    value: crate::model::evidence::RawValue::new(
+                        crate::model::evidence::ValueKind::String,
+                        s.into_bytes(),
+                    ),
+                },
+                None => crate::model::evidence::Evidence::Absent {
+                    source: ManagementSource::Default,
+                },
+            };
+            texts.insert(t, ev);
+            Reader::recorded_with_exposure(texts, BTreeMap::new(), ExposureRecords::default())
+        }
+        FixtureExposure::SystemdConfig { family, content } => {
+            let fam = match family {
+                FixtureSystemdFamily::Coredump => ConfigurationFamily::Coredump,
+                FixtureSystemdFamily::Journald => ConfigurationFamily::Journald,
+            };
+            crate::test_context::configuration_reader(fam, content.as_bytes())
+        }
+        FixtureExposure::Empty => Reader::recorded_with_exposure(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ExposureRecords::default(),
+        ),
+        other => Reader::recorded_with_exposure(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            into_exposure_records(other),
+        ),
+    }
 }
 
 fn into_exposure_records(exposure: FixtureExposure) -> ExposureRecords {
@@ -269,6 +352,16 @@ fn into_exposure_records(exposure: FixtureExposure) -> ExposureRecords {
             }),
             ..ExposureRecords::default()
         },
+        FixtureExposure::Thumbnails { bytes } => ExposureRecords {
+            thumbnails: Some(match bytes {
+                Some(b) => ThumbnailRecord::Present(b),
+                None => ThumbnailRecord::Absent,
+            }),
+            ..ExposureRecords::default()
+        },
+        FixtureExposure::TextTarget { .. }
+        | FixtureExposure::SystemdConfig { .. }
+        | FixtureExposure::Empty => ExposureRecords::default(),
     }
 }
 
@@ -370,11 +463,7 @@ fn replay(control_id: &str, files: &[(&str, &str)]) {
         assert!(!fixture.provenance.description.is_empty());
         assert_eq!(fixture.host.platform, Platform::Linux);
 
-        let reader = Reader::recorded_with_exposure(
-            BTreeMap::new(),
-            BTreeMap::new(),
-            into_exposure_records(fixture.exposure),
-        );
+        let reader = into_reader(fixture.exposure);
         let context = crate::test_context::context(&fixture.host, &reader);
         let resolution = control.observe(&context);
         let expected = fixture.expected;
@@ -462,16 +551,121 @@ const DEBIAN_POPCON: &[(&str, &str)] = &[
     ),
 ];
 
+const GNOME_TECHNICAL_PROBLEMS: &[(&str, &str)] = &[
+    (
+        "enabled-drift",
+        include_str!(
+            "../../../tests/fixtures/gnome.crash-reporting.technical-problems/enabled-drift.json"
+        ),
+    ),
+    (
+        "disabled-pass",
+        include_str!(
+            "../../../tests/fixtures/gnome.crash-reporting.technical-problems/disabled-pass.json"
+        ),
+    ),
+];
+
+const GNOME_APP_USAGE: &[(&str, &str)] = &[
+    (
+        "enabled-drift",
+        include_str!("../../../tests/fixtures/gnome.history.application-usage/enabled-drift.json"),
+    ),
+    (
+        "disabled-pass",
+        include_str!("../../../tests/fixtures/gnome.history.application-usage/disabled-pass.json"),
+    ),
+];
+
+const GNOME_RECENT_FILES: &[(&str, &str)] = &[
+    (
+        "enabled-drift",
+        include_str!("../../../tests/fixtures/gnome.history.recent-files/enabled-drift.json"),
+    ),
+    (
+        "disabled-pass",
+        include_str!("../../../tests/fixtures/gnome.history.recent-files/disabled-pass.json"),
+    ),
+];
+
+const FREEDESKTOP_THUMBNAILS: &[(&str, &str)] = &[
+    (
+        "present-drift",
+        include_str!("../../../tests/fixtures/freedesktop.thumbnails.caching/present-drift.json"),
+    ),
+    (
+        "absent-unknown",
+        include_str!("../../../tests/fixtures/freedesktop.thumbnails.caching/absent-unknown.json"),
+    ),
+];
+
+const FEDORA_ABRT: &[(&str, &str)] = &[(
+    "enabled-drift",
+    include_str!("../../../tests/fixtures/fedora.abrt.auto-reporting/enabled-drift.json"),
+)];
+
+const UBUNTU_REPORT: &[(&str, &str)] = &[(
+    "opt-out-pass",
+    include_str!("../../../tests/fixtures/ubuntu.report.consent/opt-out-pass.json"),
+)];
+
+const UBUNTU_INSIGHTS: &[(&str, &str)] = &[(
+    "opt-out-pass",
+    include_str!("../../../tests/fixtures/ubuntu.insights.consent/opt-out-pass.json"),
+)];
+
+const SYSTEMD_COREDUMP: &[(&str, &str)] = &[(
+    "file-only-unknown",
+    include_str!("../../../tests/fixtures/systemd.coredump.storage/file-only-unknown.json"),
+)];
+
+const SYSTEMD_JOURNALD: &[(&str, &str)] = &[(
+    "file-only-unknown",
+    include_str!("../../../tests/fixtures/systemd.journald.storage/file-only-unknown.json"),
+)];
+
+const SYSTEMD_FSTRIM: &[(&str, &str)] = &[(
+    "unverified-unknown",
+    include_str!("../../../tests/fixtures/systemd.fstrim.timer/unverified-unknown.json"),
+)];
+
 #[test]
 fn linux_fixtures_replay_real_probes_and_evaluator() {
-    replay("gnome.telemetry.software-usage", GNOME_SOFTWARE_USAGE);
-    replay("kde.user-feedback.global", KDE_USER_FEEDBACK);
-    replay(
-        "networkmanager.connectivity.check",
-        NETWORKMANAGER_CONNECTIVITY,
-    );
-    replay("avahi.mdns.publishing", AVAHI_MDNS);
-    replay("systemd.resolved.llmnr", RESOLVED_LLMNR);
-    replay("systemd.resolved.mdns", RESOLVED_MDNS);
-    replay("debian.popularity-contest.participation", DEBIAN_POPCON);
+    let suites: &[(&str, &[(&str, &str)])] = &[
+        (
+            "gnome.crash-reporting.technical-problems",
+            GNOME_TECHNICAL_PROBLEMS,
+        ),
+        ("gnome.history.application-usage", GNOME_APP_USAGE),
+        ("gnome.history.recent-files", GNOME_RECENT_FILES),
+        ("gnome.telemetry.software-usage", GNOME_SOFTWARE_USAGE),
+        ("kde.user-feedback.global", KDE_USER_FEEDBACK),
+        (
+            "networkmanager.connectivity.check",
+            NETWORKMANAGER_CONNECTIVITY,
+        ),
+        ("avahi.mdns.publishing", AVAHI_MDNS),
+        ("systemd.resolved.llmnr", RESOLVED_LLMNR),
+        ("systemd.resolved.mdns", RESOLVED_MDNS),
+        ("debian.popularity-contest.participation", DEBIAN_POPCON),
+        ("freedesktop.thumbnails.caching", FREEDESKTOP_THUMBNAILS),
+        ("fedora.abrt.auto-reporting", FEDORA_ABRT),
+        ("ubuntu.report.consent", UBUNTU_REPORT),
+        ("ubuntu.insights.consent", UBUNTU_INSIGHTS),
+        ("systemd.coredump.storage", SYSTEMD_COREDUMP),
+        ("systemd.journald.storage", SYSTEMD_JOURNALD),
+        ("systemd.fstrim.timer", SYSTEMD_FSTRIM),
+    ];
+    let mut covered = std::collections::BTreeSet::new();
+    for (id, files) in suites {
+        replay(id, files);
+        covered.insert(*id);
+    }
+    for control in controls() {
+        assert!(
+            covered.contains(control.spec.id.as_str()),
+            "Linux control {} lacks a file-backed synthetic fixture",
+            control.spec.id
+        );
+    }
 }

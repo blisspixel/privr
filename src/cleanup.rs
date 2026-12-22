@@ -195,6 +195,11 @@ fn run_with(
                 progress(&mut journal).status = status;
             }
             trim_result = Some(result);
+        } else if items.is_empty() {
+            return Err(
+                "Cannot record cleanup progress; nothing was cleaned. The unfinished record may remain in history."
+                    .to_owned(),
+            );
         }
     }
     if progress(&mut journal).status == CleanupStatus::Running {

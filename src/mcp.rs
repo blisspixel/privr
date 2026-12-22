@@ -549,14 +549,14 @@ fn handle_tools_list(allow_apply: bool) -> Value {
         }),
         json!({
             "name": "privr_inspect",
-            "description": "Read-only storage inventory for supported scopes (firefox, workspace, homebrew, packages, flatpak). Runs no external tools and deletes nothing.",
+            "description": "Read-only storage inventory for supported scopes (firefox, browsers, workspace, homebrew, packages, flatpak). Runs no external tools and deletes nothing.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "scope": {
                         "type": "string",
                         "description": "Inventory scope to measure",
-                        "enum": ["firefox", "workspace", "homebrew", "packages", "flatpak"]
+                        "enum": ["firefox", "browsers", "workspace", "homebrew", "packages", "flatpak"]
                     }
                 },
                 "required": ["scope"]
@@ -1740,13 +1740,14 @@ fn dispatch_tool(
             let scope_str = optional_str(&arguments, "scope")?.unwrap_or("");
             let scope = match scope_str {
                 "firefox" => crate::Inspection::Firefox,
+                "browsers" => crate::Inspection::Browsers,
                 "workspace" => crate::Inspection::Workspace,
                 "homebrew" => crate::Inspection::Homebrew,
                 "packages" => crate::Inspection::Packages,
                 "flatpak" => crate::Inspection::Flatpak,
                 _ => {
                     return tool_error(
-                        "Invalid or missing scope. Expected one of: firefox, workspace, homebrew, packages, flatpak."
+                        "Invalid or missing scope. Expected one of: firefox, browsers, workspace, homebrew, packages, flatpak."
                             .to_owned(),
                     );
                 }

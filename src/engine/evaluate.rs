@@ -202,16 +202,22 @@ impl Resolution {
 
         let mut absent_from = None;
         for wanted in precedence {
-            let Some(evidence) = observation
+            let mut matches = observation
                 .evidence
                 .iter()
-                .find(|item| item.source() == *wanted)
-            else {
+                .filter(|item| item.source() == *wanted);
+            let Some(evidence) = matches.next() else {
                 return Self {
                     honored: observation.honored_by_platform,
                     ..Self::uncertain(Uncertainty::Undetermined, *wanted)
                 };
             };
+            if matches.next().is_some() {
+                return Self {
+                    honored: observation.honored_by_platform,
+                    ..Self::uncertain(Uncertainty::Undetermined, *wanted)
+                };
+            }
 
             let resolved = match evidence {
                 Evidence::Present { source, value } => match decode(value) {
@@ -444,8 +450,15 @@ pub fn evaluate(
 
     // Staleness. A host past the reviewed range loses verified support, so it
     // can no longer report a pass and cannot be remediated automatically.
+    // A truncated version whose known components match the ceiling prefix
+    // (for example 10.0 against 10.0.22631) cannot prove it is within range.
     let stale = match (&spec.verified_through, host.version.known()) {
-        (Some(ceiling), Some(actual)) => actual.exceeds_ceiling(ceiling),
+        (Some(ceiling), Some(actual)) => {
+            let known = actual.components.len();
+            (known < ceiling.components.len()
+                && actual.components[..] == ceiling.components[..known])
+                || actual.exceeds_ceiling(ceiling)
+        }
         // A host whose version is unknown is not assumed to be in range.
         (Some(_), None) => true,
         (None, _) => false,
@@ -495,9 +508,14 @@ pub fn evaluate(
         );
     }
 
-    // Anything short of a determined state is unknown. It is never a pass, and
-    // it is never silently treated as the documented default.
-    let Some(state) = resolution.state.as_ref() else {
+    // Anything short of a probed, determined, uncertainty-free state is
+    // unknown. It is never a pass, and it is never silently treated as the
+    // documented default.
+    let Some(state) = resolution
+        .state
+        .as_ref()
+        .filter(|_| resolution.probed && resolution.uncertainty.is_none())
+    else {
         let basis = if resolution.probed {
             ObservationBasis::Inconclusive
         } else {
@@ -1119,5 +1137,62 @@ mod tests {
             &SemanticState::new("enabled"),
         );
         assert!(!resolution.honored);
+    }
+
+    #[test]
+    fn truncated_version_prefix_matching_ceiling_is_treated_as_stale() {
+        let mut spec = spec();
+        spec.verified_through = Some(OsVersion::new(vec![10, 0, 22631], "10.0.22631"));
+        let mut host = host();
+        host.version = Fact::Known(OsVersion::new(vec![10, 0], "10.0"));
+        let resolution =
+            Resolution::determined(SemanticState::new("disabled"), ManagementSource::User);
+        let result = evaluate(&spec, Mode::Enforce, &resolution, &host, Exception::None);
+        assert_eq!(result.support, Support::Unverified);
+        assert_ne!(result.outcome, Outcome::Pass);
+        assert!(!result.confident);
+    }
+
+    #[test]
+    fn contradictory_or_unprobed_resolution_never_passes() {
+        let spec = spec();
+        let host = host();
+        let mut unprobed =
+            Resolution::determined(SemanticState::new("disabled"), ManagementSource::User);
+        unprobed.probed = false;
+        let res1 = evaluate(&spec, Mode::Enforce, &unprobed, &host, Exception::None);
+        assert_eq!(res1.outcome, Outcome::Unknown);
+        assert!(!res1.confident);
+
+        let mut contradictory =
+            Resolution::determined(SemanticState::new("disabled"), ManagementSource::User);
+        contradictory.uncertainty = Some(Uncertainty::Undetermined);
+        let res2 = evaluate(&spec, Mode::Enforce, &contradictory, &host, Exception::None);
+        assert_eq!(res2.outcome, Outcome::Unknown);
+        assert!(!res2.confident);
+    }
+
+    #[test]
+    fn duplicate_management_source_entries_resolve_as_undetermined() {
+        let observation = Observation::new(vec![
+            Evidence::Absent {
+                source: ManagementSource::User,
+            },
+            Evidence::Present {
+                source: ManagementSource::User,
+                value: RawValue::u32(1),
+            },
+        ]);
+        let resolution = Resolution::from_observation(
+            &observation,
+            &[ManagementSource::User],
+            |v| {
+                v.as_u32()
+                    .map(|n| SemanticState::new(if n == 0 { "disabled" } else { "enabled" }))
+            },
+            &SemanticState::new("disabled"),
+        );
+        assert_eq!(resolution.state, None);
+        assert_eq!(resolution.uncertainty, Some(Uncertainty::Undetermined));
     }
 }

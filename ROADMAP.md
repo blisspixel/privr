@@ -35,7 +35,7 @@ results should not be trusted yet.
 |---|---|
 | Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 34 controls across 5 posture dimensions. Account information and motion capability toggles honor the AppPrivacy machine policy (force allow never passes); the policy reading is tested with recorded evidence, not yet on a policy-configured host. Clipboard history and cross-device sync use separate status APIs. When sync is off, `check` and `explain` show upload mode as inactive. Explorer visibility remains guided. Default profile `strict`. Detects MDM enrollment and directory Group Policy, warns on a managed device, and never writes a policy store there. |
 | Windows `plan`, `apply`, `rollback` | Tested. 23 controls carry apply and rollback with pre/postimage checks, UAC elevation, section approval, and section rollback. Writes require exact readback and the governing control probe. Restart Edge for policy changes. A policy reading cannot establish browser runtime behavior. |
-| `inspect` | Experimental read-only estimates for Firefox cache locations (including a separate Linux Flatpak location), the current tagged Cargo target without inherited configuration, standard Linux package caches (`packages`), Linux Flatpak app and user caches (`flatpak`), and Mac Homebrew downloads. No cleanup authority or ownership inference. |
+| `inspect` | Experimental read-only estimates for Firefox (`firefox`), all supported browser caches (`browsers`), the current tagged Cargo target without inherited configuration (`workspace`), standard Linux package caches (`packages`), Linux Flatpak app and user caches (`flatpak`), and Mac Homebrew downloads (`homebrew`). No cleanup authority or ownership inference. |
 | `tidy` | Combined review with one terminal confirmation, or `--yes` for the same selection without a prompt. Exact `--only` IDs or quick targets, exclusions before inspection, parallel target scans, no elevation, optional advertising ID and Edge fixes on eligible Windows hosts, and verified Tier-0 GNOME/KDE fixes on eligible Linux hosts. No second inventory after approval: roots and settings are rechecked and the delete walk rechecks each entry. Stops before any change say "Nothing changed" (exit 5, or 130 for Ctrl-C); later stops exit 4. Interactive undo lives in memory for at most five minutes; unattended `--yes` keeps the settings journal for `privr undo`. Tested with injected steps and a Linux `--yes` fixture. Windows approval timings on real Temp folders are not yet recorded. |
 | `clean` | `--quick` groups caches and eligible user temp files. Previews scan targets in parallel. The terminal shows phase, position, elapsed time and a slow Temp hint, plus OSC 9;4 taskbar progress on Windows Terminal, ConEmu and Ghostty. JSON never prompts. Linux and macOS deletion walks pinned directory descriptors without following links. Linux and macOS keep subdirectories under file-filtered rules and count no bytes for files with other hard links. Locked files and access denials have separate guidance. Windows user Temp keeps directories, read-only files and files modified within a week. Firefox web cleanup only targets `cache2`. TRIM requires separate device evidence on Windows and Linux. `explain residue` lists every target offline. Thorough Windows cleanup includes Disk Cleanup except Downloads and File History, plus machine-wide targets. Linux and macOS remain experimental. Synthetic quick cleanup validated on Windows and Ubuntu 26.04. |
 | `update` | Release installs: tested (checksum-verified download, in-place replace, no downgrade). Validated Windows x64 upgrades from v0.2.1 to v0.3.0 and v0.3.1 to v0.3.2 against the published binaries. Source installs: tested and validated (`git` fast-forward plus rebuild). |
@@ -44,7 +44,7 @@ results should not be trusted yet.
 | Desktop | [Design and Windows experiment](docs/DESKTOP.md). The source-only Windows window adapts to width and starts parallel previews on open. Choose individual caches and fixes without waiting for Temp. Consent and changes still run in the terminal. Settings offers a manual GitHub CLI update. No packaged desktop app. |
 | Agent server (`mcp`) | Tested. Read-only tools by default (including `privr_inspect` and `privr_profiles`); mutation needs `--allow-apply` and an explicit `yes`. A non-preview `privr_clean` with or without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
 | Policy files | Tested. TOML and JSON, profile inheritance, per-control overrides, dated exceptions, and `privr profiles` (`list`, `show`, `validate`). |
-| Fixtures | Synthetic observation fixtures for 10 Windows controls (96 states), 7 Linux controls (22 states), and 3 macOS controls (3 states). Native captures and full coverage are still owed. |
+| Fixtures | Synthetic observation fixtures for 10 Windows controls (96 states), all 17 Linux controls (36 states), and all 6 macOS controls (6 states). Native captures and remaining Windows control coverage are still owed. |
 | Distribution | Tagged releases build unsigned binaries for 6 targets with `SHA256SUMS`, build attestations and a generated Unix manual for macOS and Linux. See `install.sh` and `install.ps1`. No code signing or notarization yet. |
 
 ### Known issues
@@ -127,11 +127,16 @@ choosing a toolkit.
     single-file pinned unlinking, and `tidy` partial-failure JSON reporting;
     add read-only `privr_inspect` and `privr_profiles` to MCP; expand Linux
     and add macOS file-backed synthetic fixtures.
-13. **Next.** Complete the Home and Pro trials above, native cancellation,
+13. **0.14.** Harden `evaluate()` against truncated-version, contradictory
+    `Resolution`, and duplicate-source false passes; fix TRIM-only cleanup
+    checkpoint refusal and `explain` applicability caveats; add read-only
+    `privr inspect browsers` (CLI and MCP); reach 100% file-backed synthetic
+    fixture coverage for all 17 Linux controls and all 6 macOS controls.
+14. **Next.** Complete the Home and Pro trials above, native cancellation,
     full GNOME, Plasma and Mac checks, and a real MCP host confirmation
     [#88](https://github.com/blisspixel/privr/issues/88). Keep the scripted
     and host results distinct.
-14. **After validation.** Expand cleanup one target at a time using the
+15. **After validation.** Expand cleanup one target at a time using the
    [admission criteria and failure matrix](docs/CACHE_PRIVACY_PLAN.md#target-admission-criteria).
    Never automate browser history or site storage with unknown sync scope.
 

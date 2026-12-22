@@ -75,9 +75,9 @@ unattended `--yes` run. Interrupted or failed changes can leave recovery
 records. Regular `apply` and `clean` still keep their local journals.
 
 For read-only storage estimates, use `privr inspect firefox`, `privr inspect
-workspace` from a Cargo project, `privr inspect packages` or `privr inspect
-flatpak` on Linux, or `privr inspect homebrew` on a Mac. These commands never
-invoke a browser, Flatpak, or package manager.
+browsers`, `privr inspect workspace` from a Cargo project, `privr inspect
+packages` or `privr inspect flatpak` on Linux, or `privr inspect homebrew` on a
+Mac. These commands never invoke a browser, Flatpak, or package manager.
 
 ### Choose what to clean
 

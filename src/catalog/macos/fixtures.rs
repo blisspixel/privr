@@ -54,17 +54,37 @@ const MACOS_FIXTURES: &[(&str, &str)] = &[
         ),
     ),
     (
+        "macos.analytics.share-with-developers/unverified-unsupported",
+        include_str!(
+            "../../../tests/fixtures/macos.analytics.share-with-developers/unverified-unsupported.json"
+        ),
+    ),
+    (
         "macos.siri.improvement/unverified-unknown",
         include_str!("../../../tests/fixtures/macos.siri.improvement/unverified-unknown.json"),
+    ),
+    (
+        "macos.storage.quarantine-events/unverified-unknown",
+        include_str!(
+            "../../../tests/fixtures/macos.storage.quarantine-events/unverified-unknown.json"
+        ),
+    ),
+    (
+        "macos.storage.quicklook-cache/unverified-unknown",
+        include_str!(
+            "../../../tests/fixtures/macos.storage.quicklook-cache/unverified-unknown.json"
+        ),
     ),
 ];
 
 #[test]
 fn macos_fixtures_replay_real_probes_and_never_false_pass() {
     let all = controls();
+    let mut covered = std::collections::BTreeSet::new();
     for (label, json) in MACOS_FIXTURES {
         let fixture: Fixture =
             serde_json::from_str(json).unwrap_or_else(|e| panic!("{label}: {e}"));
+        covered.insert(fixture.control.clone());
         assert_eq!(fixture.schema, 1, "{label}: schema");
         assert!(!fixture.case.is_empty(), "{label}: case");
         assert_eq!(fixture.provenance.origin, "synthetic");
@@ -110,5 +130,12 @@ fn macos_fixtures_replay_real_probes_and_never_false_pass() {
             "{label}: remediation"
         );
         assert!(result.is_coherent(), "{label}: incoherent");
+    }
+    for control in &all {
+        assert!(
+            covered.contains(&control.spec.id),
+            "macOS control {} lacks a file-backed synthetic fixture",
+            control.spec.id
+        );
     }
 }

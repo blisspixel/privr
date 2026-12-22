@@ -6,6 +6,19 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-21
+
+### Security and correctness
+
+- **Evaluator false-pass guards (`src/engine/evaluate.rs`):** Treat truncated `OsVersion` values whose known components match the `verified_through` ceiling prefix as stale; refuse to accept `Resolution::state` when `probed` is false or `uncertainty` is present; return `Uncertainty::Undetermined` when `Resolution::from_observation` receives duplicate `ManagementSource` entries.
+- **Cleanup pre-TRIM checkpoint refusal (`src/cleanup.rs`):** Return a refusal error (exit `5`) instead of a partial report (exit `4`) when a TRIM-only run fails to checkpoint its journal before running TRIM.
+- **Explain applicability messaging (`src/explain.rs`):** Omit the `"not verified on this platform version"` caveat when the reason is `ApplicabilityUndetermined` rather than version staleness.
+
+### Features and test coverage
+
+- Added read-only `privr inspect browsers` (CLI and MCP `privr_inspect`) to estimate HTTP/shader caches across Firefox, Chrome, Chromium, Brave, Edge, and Safari while excluding cookies, logins, browsing history, and site storage.
+- Reached 100% file-backed synthetic fixture coverage for all 17 compiled Linux controls (36 states) and all 6 compiled macOS controls (6 states), with automated coverage assertions preventing new Linux/macOS controls from landing without fixtures.
+
 ## 0.13.0 - 2026-12-21
 
 ### Security and bug fixes

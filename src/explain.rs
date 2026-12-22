@@ -230,7 +230,9 @@ pub(crate) fn render_with_context(
         ));
     }
 
-    if result.support == Support::Unverified {
+    if result.support == Support::Unverified
+        && result.observation_basis != ObservationBasis::ApplicabilityUndetermined
+    {
         let caveat = ui.wrap_after(
             "not verified on this platform version, so it cannot report a pass",
             field_width,

@@ -249,7 +249,112 @@ fn brew() -> Check<Count> {
     Err(State::Unsupported)
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(windows, test))]
+fn chromium_profile_caches(root: Option<PathBuf>) -> Check<Count> {
+    let root = root.ok_or(State::Unknown)?;
+    directory(&root)?;
+    let mut total = Count::default();
+    let mut found = false;
+    for entry in fs::read_dir(&root).map_err(reason)? {
+        total.visit()?;
+        let profile = entry.map_err(reason)?.path();
+        if !metadata(&profile)?.is_dir() {
+            continue;
+        }
+        for sub in ["Cache", "Code Cache", "GPUCache"] {
+            let cache = profile.join(sub);
+            match directory(&cache) {
+                Err(State::Missing) => continue,
+                result => result?,
+            }
+            total.walk(&cache, 0)?;
+            found = true;
+        }
+    }
+    if !found {
+        return Err(State::Missing);
+    }
+    Ok(total)
+}
+
+fn all_browser_locations() -> Vec<Location> {
+    let mut locations = browser_locations();
+    #[cfg(target_os = "linux")]
+    {
+        let cache = super::xdg::user_root("XDG_CACHE_HOME", ".cache");
+        locations.push(location(
+            "Chrome cache",
+            measure_dir(cache.as_ref().map(|c| c.join("google-chrome"))),
+        ));
+        locations.push(location(
+            "Chromium cache",
+            measure_dir(cache.as_ref().map(|c| c.join("chromium"))),
+        ));
+        locations.push(location(
+            "Brave cache",
+            measure_dir(
+                cache
+                    .as_ref()
+                    .map(|c| c.join("BraveSoftware/Brave-Browser")),
+            ),
+        ));
+        locations.push(location(
+            "Edge cache",
+            measure_dir(cache.as_ref().map(|c| c.join("microsoft-edge"))),
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let caches = super::xdg::home_dir().map(|p| p.join("Library/Caches"));
+        locations.push(location(
+            "Safari cache",
+            measure_dir(caches.as_ref().map(|c| c.join("com.apple.Safari"))),
+        ));
+        locations.push(location(
+            "Chrome cache",
+            measure_dir(caches.as_ref().map(|c| c.join("Google/Chrome"))),
+        ));
+        locations.push(location(
+            "Brave cache",
+            measure_dir(
+                caches
+                    .as_ref()
+                    .map(|c| c.join("BraveSoftware/Brave-Browser")),
+            ),
+        ));
+        locations.push(location(
+            "Edge cache",
+            measure_dir(caches.as_ref().map(|c| c.join("Microsoft Edge"))),
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        locations.push(location(
+            "Edge cache",
+            chromium_profile_caches(local.as_ref().map(|p| p.join("Microsoft/Edge/User Data"))),
+        ));
+        locations.push(location(
+            "Chrome cache",
+            chromium_profile_caches(local.as_ref().map(|p| p.join("Google/Chrome/User Data"))),
+        ));
+        locations.push(location(
+            "Chromium cache",
+            chromium_profile_caches(local.as_ref().map(|p| p.join("Chromium/User Data"))),
+        ));
+        locations.push(location(
+            "Brave cache",
+            chromium_profile_caches(
+                local
+                    .as_ref()
+                    .map(|p| p.join("BraveSoftware/Brave-Browser/User Data")),
+            ),
+        ));
+    }
+    locations
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn measure_dir(path: Option<PathBuf>) -> Check<Count> {
     let path = path.ok_or(State::Unknown)?;
     let mut count = Count::default();
@@ -340,6 +445,10 @@ pub(crate) fn inspect(scope: Inspection) -> Inventory {
             browser_locations(),
             "Cache only. For one profile use Firefox Settings > Privacy & Security > Cookies and Site Data > Clear Data. Select only temporary cached files and pages. History may sync. Cookies and site data can sign you out or erase offline work.",
         ),
+        Inspection::Browsers => (
+            all_browser_locations(),
+            "Read-only HTTP and shader cache estimates only. Cookies, logins, browsing history, bookmarks, and persistent site storage are excluded. Use each browser's own Clear Data dialog when clearing history or site storage because history may sync and clearing cookies signs you out.",
+        ),
         Inspection::Workspace => {
             let custom = [
                 "CARGO_TARGET_DIR",
@@ -414,6 +523,35 @@ mod tests {
         assert_eq!(flatpak.schema, 1);
         assert!(!flatpak.locations.is_empty());
         assert!(flatpak.guidance.contains("No flatpak command was run"));
+        let browsers = inspect(Inspection::Browsers);
+        assert_eq!(browsers.schema, 1);
+        assert!(browsers.locations.len() >= 2);
+        assert!(
+            browsers
+                .guidance
+                .contains("Cookies, logins, browsing history")
+        );
+    }
+
+    #[test]
+    fn chromium_profile_caches_excludes_cookies_and_history() {
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let root = base.join(format!("privr-chromium-inv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let default_profile = root.join("Default");
+        fs::create_dir_all(default_profile.join("Cache")).unwrap();
+        fs::create_dir_all(default_profile.join("Code Cache")).unwrap();
+        fs::write(default_profile.join("Cache/f_0001"), b"1234").unwrap();
+        fs::write(default_profile.join("Code Cache/js.bin"), b"56789").unwrap();
+        // Protected profile databases must never be counted.
+        fs::write(default_profile.join("Cookies"), b"session-cookie").unwrap();
+        fs::write(default_profile.join("History"), b"browsing-history").unwrap();
+        fs::write(default_profile.join("Login Data"), b"encrypted-logins").unwrap();
+
+        let count = chromium_profile_caches(Some(root.clone())).unwrap();
+        assert_eq!(count.files, 2);
+        assert_eq!(count.bytes, 9);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

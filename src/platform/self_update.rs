@@ -239,11 +239,16 @@ pub(crate) fn replace_executable(exe: &Path, new: &Path) -> Result<(), ReplaceFa
 
 /// Create a new, empty, owner-only directory for update downloads.
 pub(crate) fn create_scratch_dir() -> io::Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or_default();
-    let dir = std::env::temp_dir().join(format!("privr-update-{}-{nanos}", std::process::id()));
+    let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("privr-update-{}-{nanos}-{seq}", std::process::id()));
     // `create` fails if the path exists, so a planted directory is never used.
     private_dir_builder().create(&dir)?;
     Ok(dir)

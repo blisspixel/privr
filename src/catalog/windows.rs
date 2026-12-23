@@ -1742,6 +1742,18 @@ fn manual(mut control: Control) -> Control {
     control
 }
 
+/// An audit-only control whose enforcement would cause irreversible data loss.
+///
+/// Clearing `apply` and `rollback` ensures neither `apply` nor `rollback`
+/// treats the underlying setting as safely reversible.
+fn irreversible_audit_only(mut control: Control) -> Control {
+    control.spec.reversibility = Reversibility::Irreversible;
+    control.spec.remediation = Remediation::AuditOnly;
+    control.apply = None;
+    control.rollback = None;
+    control
+}
+
 /// Build a control with a specified desired state.
 #[allow(clippy::too_many_arguments)]
 fn toggle_control_with_desired(
@@ -2321,23 +2333,25 @@ pub fn controls() -> Vec<Control> {
             Some(|ctx, prepare| COPILOT_SHELL.apply(ctx, prepare)),
             Some(|ctx, op| COPILOT_SHELL.rollback(ctx, op)),
         ),
-        toggle_control(
+        irreversible_audit_only(toggle_control(
             "windows.ai.recall-snapshot",
             "ai",
             "Recall screen snapshots",
             "Windows Recall captures periodic screenshots of activity and stores semantic representations.",
             "Automatic desktop snapshots record sensitive on-screen documents, credentials, and personal communications.",
-            Some("Windows stops capturing periodic desktop snapshots for Recall timeline search."),
+            Some(
+                "Windows stops capturing periodic desktop snapshots for Recall timeline search, and enabling DisableAIDataAnalysis permanently deletes any Recall snapshots previously saved on the device; rollback cannot restore deleted snapshots.",
+            ),
             Some("Standard screenshot tools and manual captures continue to function normally."),
             &[Source {
                 url: WINDOWS_AI_CSP,
-                claim: "Documents Windows AI snapshot analysis policy.",
-                reviewed: "2026-09-22",
+                claim: "Documents DisableAIDataAnalysis and states that enabling it deletes snapshots previously saved on the device.",
+                reviewed: "2026-12-23",
             }],
             probe_recall_snapshots,
-            Some(|ctx, prepare| RECALL_SNAPSHOTS.apply(ctx, prepare)),
-            Some(|ctx, op| RECALL_SNAPSHOTS.rollback(ctx, op)),
-        ),
+            None,
+            None,
+        )),
         toggle_control(
             "windows.capability.account-info",
             "capability",
@@ -4464,7 +4478,6 @@ mod tests {
             ("windows.advertising.id", ADVERTISING_USER, 1, 0),
             ("windows.security.llmnr", LLMNR.target, 1, 0),
             ("windows.ai.copilot-shell", COPILOT_SHELL.target, 0, 1),
-            ("windows.ai.recall-snapshot", RECALL_SNAPSHOTS.target, 0, 1),
             (
                 "windows.diagnostics.error-reporting",
                 ERROR_REPORTING.target,
@@ -5251,6 +5264,76 @@ mod tests {
         )]);
         let post_res_absent = probe_recall_snapshots(&recorded(&post_24h2_host, &absent_policy));
         assert_eq!(post_res_absent.state, Some(enabled()));
+    }
+
+    #[test]
+    fn recall_snapshots_is_irreversible_audit_only_and_never_auto_applied() {
+        use crate::engine::evaluate::{Mode, evaluate};
+        use crate::engine::recommend::generate_recommendations;
+        use crate::engine::simulate::simulate_profile;
+        use crate::model::outcome::{Exception, Outcome, Remediation, Reversibility};
+        use crate::model::posture::WorkloadPersona;
+        use crate::model::profile::Profile;
+
+        let all_controls = controls();
+        let recall = all_controls
+            .iter()
+            .find(|c| c.spec.id == "windows.ai.recall-snapshot")
+            .expect("recall control exists");
+
+        assert_eq!(recall.spec.reversibility, Reversibility::Irreversible);
+        assert_eq!(recall.spec.remediation, Remediation::AuditOnly);
+        assert!(recall.apply.is_none());
+        assert!(recall.rollback.is_none());
+        let tradeoff = recall.tradeoff.expect("recall tradeoff text");
+        assert!(tradeoff.contains("deletes"));
+        assert!(tradeoff.contains("cannot restore"));
+
+        let host = windows_host();
+        let registry = recording(vec![absent_at(RECALL_POLICY)]);
+        let ctx = recorded(&host, &registry);
+        let resolution = recall.observe(&ctx);
+        let mode = if recall.spec.min_profile <= Profile::Strict {
+            Mode::Enforce
+        } else {
+            Mode::Ignore
+        };
+        assert_eq!(mode, Mode::Enforce);
+        let eval = evaluate(&recall.spec, mode, &resolution, &host, Exception::None);
+        assert_eq!(eval.outcome, Outcome::Drift);
+        assert_eq!(eval.remediation, Remediation::AuditOnly);
+        assert_ne!(eval.remediation, Remediation::Automatic);
+
+        let sim = simulate_profile(
+            std::slice::from_ref(recall),
+            &ctx,
+            &host,
+            Profile::Strict,
+            &[],
+            &[],
+        );
+        assert_eq!(sim.simulated_changes, 0);
+        assert!(sim.simulated_control_ids.is_empty());
+
+        for persona in [
+            WorkloadPersona::General,
+            WorkloadPersona::Developer,
+            WorkloadPersona::Creative,
+            WorkloadPersona::Mobile,
+        ] {
+            let recs = generate_recommendations(
+                std::slice::from_ref(recall),
+                &ctx,
+                &host,
+                persona,
+                None,
+                None,
+            );
+            for rec in recs {
+                assert_ne!(rec.remediation, Remediation::Automatic);
+                assert_eq!(rec.reversibility, Reversibility::Irreversible);
+            }
+        }
     }
 
     #[test]

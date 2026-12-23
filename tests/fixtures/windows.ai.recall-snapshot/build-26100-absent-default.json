@@ -79,7 +79,7 @@
     "ineffective": null,
     "outcome": "drift",
     "support": "verified",
-    "remediation": "automatic",
+    "remediation": "audit_only",
     "remediation_reason": null,
     "note_contains": null
   }

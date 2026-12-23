@@ -3174,7 +3174,7 @@ mod tests {
         let host = HostFacts::unknown(Platform::current());
         let mut control = crate::catalog::all()
             .into_iter()
-            .find(|control| control.requires_elevation())
+            .find(|control| control.requires_elevation() && control.apply.is_some())
             .expect("machine control");
         control.spec.applicability = Default::default();
         control.spec.verified_through = None;

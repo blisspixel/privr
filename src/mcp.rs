@@ -3170,7 +3170,7 @@ mod tests {
     fn automatic_elevation_decision_uses_synthetic_capability_and_effective_privilege() {
         use crate::engine::evaluate::{Mode, Resolution, SemanticState, evaluate};
         use crate::model::host::{HostFacts, ManagementSource, Platform};
-        use crate::model::outcome::{Exception, Outcome, Remediation};
+        use crate::model::outcome::{Exception, Outcome, Remediation, Reversibility};
         let host = HostFacts::unknown(Platform::current());
         let mut control = crate::catalog::all()
             .into_iter()
@@ -3178,6 +3178,7 @@ mod tests {
             .expect("machine control");
         control.spec.applicability = Default::default();
         control.spec.verified_through = None;
+        control.spec.reversibility = Reversibility::Exact;
         control.spec.remediation = Remediation::Automatic;
         control.spec.remediation_reason = None;
         control.apply = Some(|_, _| panic!("synthetic mutation must never execute"));

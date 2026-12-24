@@ -4360,7 +4360,14 @@ mod tests {
             Some("scan"),
         ] {
             for format in ["json", "text"] {
-                let mut argv = vec!["privr", "--color", "never", "--format", format];
+                let mut argv = vec![
+                    "privr",
+                    "--no-input",
+                    "--color",
+                    "never",
+                    "--format",
+                    format,
+                ];
                 if let Some(command) = command {
                     argv.push(command);
                 }
@@ -4512,7 +4519,7 @@ mod tests {
             Cli {
                 color: crate::cli::ColorWhen::Never,
                 format: OutputFormat::Text,
-                no_input: false,
+                no_input: true,
                 strict_journal: false,
                 command,
             },

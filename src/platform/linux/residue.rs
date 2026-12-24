@@ -1072,13 +1072,36 @@ fn queue_allows_discard(rotational: &str, limit: &str) -> bool {
     rotational.trim() == "0" && limit.trim().parse::<u64>().is_ok_and(|n| n > 0)
 }
 
-fn root_discard_capable() -> std::io::Result<bool> {
-    use nix::sys::stat::{major, minor};
-    use std::os::unix::fs::MetadataExt;
+const MAX_MOUNTINFO_BYTES: usize = 1024 * 1024;
 
-    let dev = fs::metadata("/")?.dev();
-    let mut block = fs::canonicalize(format!("/sys/dev/block/{}:{}", major(dev), minor(dev)))?;
-    if !block.starts_with("/sys/devices") {
+/// Parse the active root mount's `(fstype, source)` from `/proc/self/mountinfo`.
+///
+/// Only accepts plain `/dev/...` block-device paths without traversal or escape
+/// sequences; virtual filesystems or unusual mount sources fail closed.
+fn root_mount_from_mountinfo(content: &str) -> Option<(String, String)> {
+    let mut active = None;
+    for line in content.lines() {
+        let (left, right) = line.split_once(" - ")?;
+        let mut left_fields = left.split_ascii_whitespace();
+        let mount_point = left_fields.nth(4)?;
+        if mount_point != "/" {
+            continue;
+        }
+        let mut right_fields = right.split_ascii_whitespace();
+        let fstype = right_fields.next()?;
+        let source = right_fields.next()?;
+        if !source.starts_with("/dev/") || source.contains("..") || source.contains('\\') {
+            active = None;
+            continue;
+        }
+        active = Some((fstype.to_owned(), source.to_owned()));
+    }
+    active
+}
+
+fn block_path_allows_discard(block_path: &Path, sys_devices_root: &Path) -> std::io::Result<bool> {
+    let mut block = fs::canonicalize(block_path)?;
+    if !block.starts_with(sys_devices_root) {
         return Ok(false);
     }
     if block.join("partition").try_exists()? {
@@ -1089,6 +1112,106 @@ fn root_discard_capable() -> std::io::Result<bool> {
         &fs::read_to_string(queue.join("rotational"))?,
         &fs::read_to_string(queue.join("discard_max_bytes"))?,
     ))
+}
+
+fn btrfs_devices_for_block(
+    sys_btrfs_root: &Path,
+    sys_devices_root: &Path,
+    target_block: &Path,
+) -> std::io::Result<Option<Vec<PathBuf>>> {
+    for entry in fs::read_dir(sys_btrfs_root)? {
+        let devices_dir = entry?.path().join("devices");
+        if !devices_dir.is_dir() {
+            continue;
+        }
+        let mut resolved = Vec::new();
+        let mut matched = false;
+        let mut valid = true;
+        for dev_entry in fs::read_dir(&devices_dir)? {
+            let Ok(canonical) = fs::canonicalize(dev_entry?.path()) else {
+                valid = false;
+                break;
+            };
+            if !canonical.starts_with(sys_devices_root) {
+                valid = false;
+                break;
+            }
+            if canonical == target_block {
+                matched = true;
+            }
+            resolved.push(canonical);
+        }
+        if matched {
+            if !valid || resolved.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(resolved));
+        }
+    }
+    Ok(None)
+}
+
+fn read_bounded_mountinfo() -> std::io::Result<String> {
+    use std::io::Read;
+    let file = fs::File::open("/proc/self/mountinfo")?;
+    let mut bytes = Vec::new();
+    file.take(MAX_MOUNTINFO_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_MOUNTINFO_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "mountinfo exceeds size limit",
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "non-UTF-8 mountinfo"))
+}
+
+fn root_discard_capable() -> std::io::Result<bool> {
+    use nix::sys::stat::{major, minor};
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let sys_devices = Path::new("/sys/devices");
+    let dev = fs::metadata("/")?.dev();
+    let maj = major(dev);
+    let min = minor(dev);
+    if maj != 0 {
+        return block_path_allows_discard(
+            Path::new(&format!("/sys/dev/block/{maj}:{min}")),
+            sys_devices,
+        );
+    }
+
+    // Anonymous st_dev (major 0), such as Btrfs (including Btrfs over dm-crypt).
+    // Resolve the active root mount from mountinfo and verify every backing
+    // device in the Btrfs volume before reporting discard capability.
+    let mountinfo = read_bounded_mountinfo()?;
+    let Some((fstype, source)) = root_mount_from_mountinfo(&mountinfo) else {
+        return Ok(false);
+    };
+    if fstype != "btrfs" {
+        return Ok(false);
+    }
+    let source_meta = fs::metadata(&source)?;
+    if !source_meta.file_type().is_block_device() {
+        return Ok(false);
+    }
+    let rdev = source_meta.rdev();
+    let target_block = fs::canonicalize(format!("/sys/dev/block/{}:{}", major(rdev), minor(rdev)))?;
+    if !target_block.starts_with(sys_devices) {
+        return Ok(false);
+    }
+    let Some(devices) =
+        btrfs_devices_for_block(Path::new("/sys/fs/btrfs"), sys_devices, &target_block)?
+    else {
+        return Ok(false);
+    };
+    for device in devices {
+        if !block_path_allows_discard(&device, sys_devices)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn fstrim(dry_run: bool) -> bool {
@@ -1158,6 +1281,90 @@ mod tests {
         ] {
             assert!(!queue_allows_discard(media, limit));
         }
+    }
+
+    #[test]
+    fn mountinfo_parser_resolves_active_btrfs_root_and_rejects_virtual_sources() {
+        let sample = "\
+31 37 0:29 / /proc rw,nosuid - proc proc rw
+37 2 0:34 /@ / rw,noatime shared:1 - btrfs /dev/mapper/root rw,ssd,discard=async
+215 37 259:1 / /boot rw - vfat /dev/nvme0n1p1 rw
+";
+        assert_eq!(
+            root_mount_from_mountinfo(sample),
+            Some(("btrfs".to_owned(), "/dev/mapper/root".to_owned()))
+        );
+
+        let stacked = "\
+1 0 0:1 / / rw - tmpfs tmpfs rw
+2 1 0:34 /@ / rw - btrfs /dev/nvme0n1p2 rw
+";
+        assert_eq!(
+            root_mount_from_mountinfo(stacked),
+            Some(("btrfs".to_owned(), "/dev/nvme0n1p2".to_owned()))
+        );
+
+        let virtual_root = "1 0 0:1 / / rw - overlay overlay rw\n";
+        assert_eq!(root_mount_from_mountinfo(virtual_root), None);
+
+        let traversal = "1 0 0:1 / / rw - btrfs /dev/../etc/passwd rw\n";
+        assert_eq!(root_mount_from_mountinfo(traversal), None);
+    }
+
+    #[test]
+    fn btrfs_discard_requires_every_backing_device_to_allow_discard() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!(
+            "privr-btrfs-discard-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("create test dir");
+        let sys_root = fs::canonicalize(&base).expect("canonical test dir");
+        let sys_devices = sys_root.join("devices");
+        let dm0 = sys_devices.join("virtual/block/dm-0");
+        let sda = sys_devices.join("pci0/sda");
+        let sda1 = sda.join("sda1");
+        fs::create_dir_all(dm0.join("queue")).unwrap();
+        fs::write(dm0.join("queue/rotational"), "0\n").unwrap();
+        fs::write(dm0.join("queue/discard_max_bytes"), "2199023255040\n").unwrap();
+        fs::create_dir_all(sda.join("queue")).unwrap();
+        fs::create_dir_all(&sda1).unwrap();
+        fs::write(sda1.join("partition"), "1\n").unwrap();
+        fs::write(sda.join("queue/rotational"), "1\n").unwrap();
+        fs::write(sda.join("queue/discard_max_bytes"), "0\n").unwrap();
+
+        let sys_btrfs = sys_root.join("fs/btrfs");
+        let devices_dir = sys_btrfs.join("1111-2222/devices");
+        fs::create_dir_all(&devices_dir).unwrap();
+        symlink(&dm0, devices_dir.join("dm-0")).unwrap();
+
+        // Single non-rotational discard-capable device succeeds.
+        let found = btrfs_devices_for_block(&sys_btrfs, &sys_devices, &dm0)
+            .unwrap()
+            .expect("matched btrfs volume");
+        assert_eq!(found.len(), 1);
+        assert!(
+            found
+                .iter()
+                .all(|d| block_path_allows_discard(d, &sys_devices).unwrap())
+        );
+
+        // Adding a rotational backing device to the same Btrfs volume fails closed.
+        symlink(&sda1, devices_dir.join("sda1")).unwrap();
+        let found_mixed = btrfs_devices_for_block(&sys_btrfs, &sys_devices, &dm0)
+            .unwrap()
+            .expect("matched mixed btrfs volume");
+        assert_eq!(found_mixed.len(), 2);
+        assert!(
+            !found_mixed
+                .iter()
+                .all(|d| block_path_allows_discard(d, &sys_devices).unwrap())
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

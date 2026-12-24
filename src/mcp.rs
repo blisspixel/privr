@@ -1428,8 +1428,13 @@ fn dispatch_tool(
                                     let _ =
                                         std::fs::remove_file(root.join(format!("{tx_id}.json")));
                                 }
+                                let how = if cfg!(windows) {
+                                    "run privr as Administrator"
+                                } else {
+                                    "run privr with sudo"
+                                };
                                 return tool_error(format!(
-                                    "Control '{}' requires administrative privileges (run privr as Administrator).",
+                                    "Control '{}' requires administrative privileges ({how}).",
                                     c.spec.id
                                 ));
                             }

@@ -602,6 +602,26 @@ fn zero_planned_changes_line(
     }
 }
 
+fn elevate_hint() -> &'static str {
+    if cfg!(windows) {
+        "pass --elevate or run as Administrator"
+    } else {
+        "pass --elevate or run with sudo"
+    }
+}
+
+fn run_elevated_hint() -> &'static str {
+    if cfg!(windows) {
+        "Run privr as Administrator"
+    } else {
+        "Run privr with sudo"
+    }
+}
+
+fn elevation_prompt_name() -> &'static str {
+    if cfg!(windows) { "UAC prompt" } else { "sudo" }
+}
+
 fn zero_applied_changes_line(
     requires_elevation_drift: usize,
     unautomated_drift: usize,
@@ -609,7 +629,8 @@ fn zero_applied_changes_line(
 ) -> String {
     if requires_elevation_drift > 0 {
         format!(
-            "No user-scope changes to apply ({requires_elevation_drift} change(s) require administrative privileges; pass --elevate or run as Administrator)."
+            "No user-scope changes to apply ({requires_elevation_drift} change(s) require administrative privileges; {}).",
+            elevate_hint()
         )
     } else if unautomated_drift > 0 {
         "No automated changes to apply (drift exists with no automatic remediation; run privr check to review)."
@@ -1695,10 +1716,12 @@ fn dispatch(
                         "\nNote: {} change(s) require administrative privileges.",
                         elevation_count
                     );
-                    let _ = writeln!(
-                        out,
+                    let notice = if cfg!(windows) {
                         "A Windows User Account Control (UAC) prompt will request approval to elevate."
-                    );
+                    } else {
+                        "You may be prompted by sudo to approve administrative elevation."
+                    };
+                    let _ = writeln!(out, "{notice}");
                 }
 
                 let mut unique_sections: Vec<String> = Vec::new();
@@ -2114,7 +2137,10 @@ fn dispatch(
                 }
 
                 let mut elev_progress = ui.spinner_for(
-                    "Requesting administrative elevation (UAC prompt)...",
+                    &format!(
+                        "Requesting administrative elevation ({})...",
+                        elevation_prompt_name()
+                    ),
                     format,
                 );
                 let res = crate::platform::elevation::run_elevated(&child_args, Some(&temp_file));
@@ -2153,7 +2179,8 @@ fn dispatch(
                     crate::platform::elevation::ElevationResult::Failed(reason) => {
                         let _ = writeln!(
                             err,
-                            "privr: elevation failed: {reason}. Run privr as Administrator to apply machine-scope changes."
+                            "privr: elevation failed: {reason}. {} to apply machine-scope changes.",
+                            run_elevated_hint()
                         );
                         return 4;
                     }
@@ -2163,7 +2190,8 @@ fn dispatch(
             if let Some(failed_id) = precheck_explicit_elevation_failure {
                 let _ = writeln!(
                     err,
-                    "privr: failed to apply {failed_id}: applying this control requires administrative privileges (pass --elevate or run as Administrator)"
+                    "privr: failed to apply {failed_id}: applying this control requires administrative privileges ({})",
+                    elevate_hint()
                 );
                 return 4;
             }
@@ -2341,7 +2369,8 @@ fn dispatch(
                 }
                 let _ = writeln!(
                     err,
-                    "privr: failed to apply {failed_id}: applying this control requires administrative privileges (pass --elevate or run as Administrator)"
+                    "privr: failed to apply {failed_id}: applying this control requires administrative privileges ({})",
+                    elevate_hint()
                 );
                 return 4;
             }
@@ -2656,7 +2685,10 @@ fn dispatch(
                     }
 
                     let mut elev_progress = ui.spinner_for(
-                        "Requesting administrative elevation for rollback (UAC prompt)...",
+                        &format!(
+                            "Requesting administrative elevation for rollback ({})...",
+                            elevation_prompt_name()
+                        ),
                         format,
                     );
                     let res =
@@ -2700,7 +2732,8 @@ fn dispatch(
                         crate::platform::elevation::ElevationResult::Failed(reason) => {
                             let _ = writeln!(
                                 err,
-                                "privr: elevation failed: {reason}. Run privr as Administrator to rollback machine-scope changes."
+                                "privr: elevation failed: {reason}. {} to rollback machine-scope changes.",
+                                run_elevated_hint()
                             );
                             return 5;
                         }
@@ -5995,6 +6028,14 @@ desired = "disabled"
 
         let empty_apply = zero_applied_changes_line(0, 0, &empty);
         assert!(!empty_apply.contains("Machine matches policy"));
+
+        let elevated_apply = zero_applied_changes_line(1, 0, &empty);
+        if cfg!(windows) {
+            assert!(elevated_apply.contains("Administrator"));
+        } else {
+            assert!(elevated_apply.contains("sudo"));
+            assert!(!elevated_apply.contains("Administrator"));
+        }
         assert!(empty_apply.contains("nothing could be evaluated"));
 
         let unknown_only = crate::model::outcome::Summary {

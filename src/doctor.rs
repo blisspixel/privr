@@ -157,8 +157,15 @@ impl DoctorReport {
             "{}\n",
             ui.paint(style::HEADING, "Compiled Platform Adapters")
         ));
+        let adapter_width = self
+            .adapters
+            .iter()
+            .map(String::len)
+            .max()
+            .unwrap_or(0)
+            .max(label_width);
         for adapter in &self.adapters {
-            let padded = format!("{adapter:<label_width$}");
+            let padded = format!("{adapter:<adapter_width$}");
             out.push_str(&format!(
                 "  {} {}\n",
                 ui.paint(style::IDENT, &padded),
@@ -976,5 +983,21 @@ mod tests {
             "{symlink_text}"
         );
         assert!(!symlink_text.contains("passed (no junction or symlink detected)"));
+    }
+
+    #[test]
+    fn doctor_aligns_long_adapter_names() {
+        let host = HostFacts::unknown(Platform::Linux);
+        let report = diagnose_test_host(&host);
+        let text = report.to_text(&Ui::plain());
+        let adapter_columns: Vec<usize> = text
+            .lines()
+            .filter_map(|line| line.find("compiled (live capability unverified)"))
+            .collect();
+        assert_eq!(adapter_columns.len(), report.adapters.len());
+        assert!(
+            adapter_columns.iter().all(|&col| col == adapter_columns[0]),
+            "adapter status column must align:\n{text}"
+        );
     }
 }

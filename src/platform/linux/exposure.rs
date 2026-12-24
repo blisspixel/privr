@@ -1079,10 +1079,16 @@ fn publishing(files: &AvahiFiles, config_newer: Option<bool>) -> Result<Resoluti
             "{note}. Host records are off, but static service files and D-Bus clients can still announce this host. Only disable-publishing turns publishing off."
         )));
     }
-    let explicit = [address_source, hinfo_source, workstation_source]
-        .into_iter()
-        .find(|source| *source != ManagementSource::Default)
-        .unwrap_or(ManagementSource::Default);
+    let explicit = [
+        (addresses, address_source),
+        (hinfo, hinfo_source),
+        (workstation, workstation_source),
+    ]
+    .into_iter()
+    .filter(|(active, _)| *active)
+    .map(|(_, source)| source)
+    .find(|source| *source != ManagementSource::Default)
+    .unwrap_or(ManagementSource::Default);
     Ok(noted(Resolution::determined(enabled(), explicit), note))
 }
 
@@ -3338,6 +3344,55 @@ mod tests {
             },
         );
         assert_eq!(avahi(&reader).state, Some(disabled()));
+    }
+
+    #[test]
+    fn avahi_disabled_optional_flags_do_not_attribute_default_address_publishing_to_user() {
+        // Common Arch/Omarchy config: publish-hinfo=no and publish-workstation=no
+        // are set explicitly while publish-addresses remains enabled only by default.
+        let default_enabled = AvahiFiles {
+            installed: true,
+            active: Activity::Active,
+            vendor_main: LayerBody::Absent,
+            vendor_dropin: LayerBody::Absent,
+            run_dropin: LayerBody::Absent,
+            etc_main: text_file(b"[publish]\npublish-hinfo=no\npublish-workstation=no\n"),
+            etc_dropin: LayerBody::Absent,
+        };
+        let reader = Reader::recorded_with_exposure(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ExposureRecords {
+                avahi: Some(default_enabled),
+                ..ExposureRecords::default()
+            },
+        );
+        let res = avahi(&reader);
+        assert_eq!(res.state, Some(enabled()));
+        assert_eq!(res.source, ManagementSource::Default);
+
+        let user_enabled = AvahiFiles {
+            installed: true,
+            active: Activity::Active,
+            vendor_main: LayerBody::Absent,
+            vendor_dropin: LayerBody::Absent,
+            run_dropin: LayerBody::Absent,
+            etc_main: text_file(
+                b"[publish]\npublish-addresses=yes\npublish-hinfo=no\npublish-workstation=no\n",
+            ),
+            etc_dropin: LayerBody::Absent,
+        };
+        let reader = Reader::recorded_with_exposure(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ExposureRecords {
+                avahi: Some(user_enabled),
+                ..ExposureRecords::default()
+            },
+        );
+        let res = avahi(&reader);
+        assert_eq!(res.state, Some(enabled()));
+        assert_eq!(res.source, ManagementSource::User);
     }
 
     #[test]

@@ -617,42 +617,72 @@ fn live_kde_user_config_path() -> Result<PathBuf, String> {
 }
 
 fn write_live_kde_feedback_level(level: u32) -> Result<(), String> {
-    use std::io::Write as _;
     let path = live_kde_user_config_path()?;
+    write_kde_feedback_level_at(&path, level)
+}
+
+fn write_kde_feedback_level_at(path: &Path, level: u32) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static KDE_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
     let parent = path
         .parent()
         .ok_or_else(|| "Refused: PlasmaUserFeedback has no parent directory.".to_owned())?;
     std::fs::create_dir_all(parent)
         .map_err(|_| "Failed to prepare user config directory.".to_owned())?;
-    let existing = match std::fs::read_to_string(&path) {
+    let existing_mode = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            return Err(
+                "Refused: PlasmaUserFeedback is a symbolic link or non-regular file.".to_owned(),
+            );
+        }
+        Ok(meta) => meta.mode() & 0o777,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0o600,
+        Err(_) => return Err("Failed to inspect existing PlasmaUserFeedback.".to_owned()),
+    };
+    let existing = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(_) => return Err("Failed to read existing PlasmaUserFeedback.".to_owned()),
     };
     let updated = set_kde_feedback_level(&existing, level);
+    let seq = KDE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(
-        ".PlasmaUserFeedback.privr.{}.tmp",
+        ".PlasmaUserFeedback.privr.{}.{seq}.tmp",
         std::process::id()
     ));
     {
+        #[cfg(target_arch = "aarch64")]
+        const O_NOFOLLOW: i32 = 0x8000;
+        #[cfg(target_arch = "x86_64")]
+        const O_NOFOLLOW: i32 = 0x20000;
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        compile_error!("Unsupported Linux target_arch for O_NOFOLLOW");
+
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(existing_mode)
+            .custom_flags(O_NOFOLLOW)
             .open(&tmp)
             .map_err(|_| "Failed to create temporary PlasmaUserFeedback file.".to_owned())?;
-        file.write_all(updated.as_bytes())
+        file.set_permissions(std::fs::Permissions::from_mode(existing_mode))
+            .and_then(|()| file.write_all(updated.as_bytes()))
             .and_then(|()| file.sync_all())
             .map_err(|_| {
                 let _ = std::fs::remove_file(&tmp);
                 "Failed to write temporary PlasmaUserFeedback file.".to_owned()
             })?;
     }
-    std::fs::rename(&tmp, &path).map_err(|_| {
+    std::fs::rename(&tmp, path).map_err(|_| {
         let _ = std::fs::remove_file(&tmp);
         "Failed to replace PlasmaUserFeedback atomically.".to_owned()
     })?;
     // Out-of-band readback verification.
-    let readback = std::fs::read_to_string(&path)
+    let readback = std::fs::read_to_string(path)
         .map_err(|_| "Failed to read back PlasmaUserFeedback after writing.".to_owned())?;
     let parsed = parse_kde_feedback_level(&readback)
         .map_err(|_| "PlasmaUserFeedback readback was malformed after writing.".to_owned())?;
@@ -1977,7 +2007,7 @@ pub fn read_live_gsettings(
 
 pub fn read_live_kde_feedback() -> Option<KdeFeedbackFiles> {
     let user = match crate::platform::xdg::user_root("XDG_CONFIG_HOME", ".config") {
-        Some(root) => live_file(&root.join("PlasmaUserFeedback").to_string_lossy()),
+        Some(root) => live_file(root.join("PlasmaUserFeedback")),
         None => LayerBody::Unreadable(Uncertainty::Undetermined),
     };
     Some(KdeFeedbackFiles {
@@ -2035,8 +2065,8 @@ pub fn read_live_popcon() -> Option<PopconFiles> {
     })
 }
 
-fn live_file(path: &str) -> LayerBody {
-    match systemd::read_regular(Path::new(path)) {
+fn live_file(path: impl AsRef<Path>) -> LayerBody {
+    match systemd::read_regular(path.as_ref()) {
         ConfigurationFile::Absent => LayerBody::Absent,
         other => LayerBody::File(other),
     }
@@ -2105,34 +2135,36 @@ fn resolved_from_bus() -> Result<ResolvedRecord, Uncertainty> {
         // Without busctl we cannot tell whether systemd-resolved is running.
         return Err(Uncertainty::Undetermined);
     };
-    let llmnr = busctl(
-        binary,
-        &[
-            "get-property",
-            "org.freedesktop.resolve1",
-            "/org/freedesktop/resolve1",
-            "org.freedesktop.resolve1.Manager",
-            "LLMNR",
-        ],
-    )?;
-    let mdns = busctl(
-        binary,
-        &[
-            "get-property",
-            "org.freedesktop.resolve1",
-            "/org/freedesktop/resolve1",
-            "org.freedesktop.resolve1.Manager",
-            "MulticastDNS",
-        ],
-    )?;
-    let tree = busctl(binary, &["tree", "org.freedesktop.resolve1"])?;
+    resolved_from_bus_with(|args| busctl(binary, args))
+}
+
+fn resolved_from_bus_with(
+    mut query: impl FnMut(&[&str]) -> Result<BusReply, Uncertainty>,
+) -> Result<ResolvedRecord, Uncertainty> {
+    let llmnr = query(&[
+        "get-property",
+        "org.freedesktop.resolve1",
+        "/org/freedesktop/resolve1",
+        "org.freedesktop.resolve1.Manager",
+        "LLMNR",
+    ])?;
+    let mdns = query(&[
+        "get-property",
+        "org.freedesktop.resolve1",
+        "/org/freedesktop/resolve1",
+        "org.freedesktop.resolve1.Manager",
+        "MulticastDNS",
+    ])?;
+    let tree = query(&["tree", "org.freedesktop.resolve1"])?;
     let (llmnr, mdns, tree) = match (llmnr, mdns, tree) {
         (BusReply::Text(llmnr), BusReply::Text(mdns), BusReply::Text(tree)) => (llmnr, mdns, tree),
-        (BusReply::NotPresent, _, _)
-        | (_, BusReply::NotPresent, _)
-        | (_, _, BusReply::NotPresent) => {
+        // Report NotPresent only when every manager query consistently reports
+        // the service absent. A mixed reply indicates a mid-probe restart or
+        // partial visibility and must stay undetermined, never inert pass.
+        (BusReply::NotPresent, BusReply::NotPresent, BusReply::NotPresent) => {
             return Ok(ResolvedRecord::NotPresent);
         }
+        _ => return Err(Uncertainty::Undetermined),
     };
     let llmnr = parse_dbus_string(&llmnr).ok_or(Uncertainty::Malformed)?;
     let mdns = parse_dbus_string(&mdns).ok_or(Uncertainty::Malformed)?;
@@ -2142,31 +2174,27 @@ fn resolved_from_bus() -> Result<ResolvedRecord, Uncertainty> {
         if !path.starts_with("/org/freedesktop/resolve1/link/_") {
             return Err(Uncertainty::Malformed);
         }
-        let link_llmnr = match busctl(
-            binary,
-            &[
-                "get-property",
-                "org.freedesktop.resolve1",
-                &path,
-                "org.freedesktop.resolve1.Link",
-                "LLMNR",
-            ],
-        )? {
+        // The manager already responded above, so a vanished link or service
+        // disappearance mid-loop is undetermined rather than absent service.
+        let link_llmnr = match query(&[
+            "get-property",
+            "org.freedesktop.resolve1",
+            &path,
+            "org.freedesktop.resolve1.Link",
+            "LLMNR",
+        ])? {
             BusReply::Text(text) => parse_dbus_string(&text).ok_or(Uncertainty::Malformed)?,
-            BusReply::NotPresent => return Ok(ResolvedRecord::NotPresent),
+            BusReply::NotPresent => return Err(Uncertainty::Undetermined),
         };
-        let link_mdns = match busctl(
-            binary,
-            &[
-                "get-property",
-                "org.freedesktop.resolve1",
-                &path,
-                "org.freedesktop.resolve1.Link",
-                "MulticastDNS",
-            ],
-        )? {
+        let link_mdns = match query(&[
+            "get-property",
+            "org.freedesktop.resolve1",
+            &path,
+            "org.freedesktop.resolve1.Link",
+            "MulticastDNS",
+        ])? {
             BusReply::Text(text) => parse_dbus_string(&text).ok_or(Uncertainty::Malformed)?,
-            BusReply::NotPresent => return Ok(ResolvedRecord::NotPresent),
+            BusReply::NotPresent => return Err(Uncertainty::Undetermined),
         };
         links_llmnr.push(link_llmnr);
         links_mdns.push(link_mdns);
@@ -3393,6 +3421,70 @@ mod tests {
         let res = avahi(&reader);
         assert_eq!(res.state, Some(enabled()));
         assert_eq!(res.source, ManagementSource::User);
+    }
+
+    #[test]
+    fn resolved_mid_probe_disappearance_is_undetermined_never_not_present() {
+        // Consistent NotPresent across all three manager queries reports NotPresent.
+        assert!(matches!(
+            resolved_from_bus_with(|_| Ok(BusReply::NotPresent)),
+            Ok(ResolvedRecord::NotPresent)
+        ));
+
+        // Partial manager NotPresent (e.g. service restarted mid-probe) stays undetermined.
+        let mut step = 0;
+        let split = resolved_from_bus_with(|_| {
+            step += 1;
+            if step == 1 {
+                Ok(BusReply::Text("s \"no\"\n".to_owned()))
+            } else {
+                Ok(BusReply::NotPresent)
+            }
+        });
+        assert!(matches!(split, Err(Uncertainty::Undetermined)));
+
+        // A link disappearing after the manager already answered stays undetermined,
+        // never downgrading a running service to NotPresent (inert pass).
+        let vanished_link = resolved_from_bus_with(|args| match args {
+            ["tree", "org.freedesktop.resolve1"] => Ok(BusReply::Text(
+                "└─ /org/freedesktop/resolve1/link/_2\n".to_owned(),
+            )),
+            ["get-property", _, "/org/freedesktop/resolve1", _, _] => {
+                Ok(BusReply::Text("s \"no\"\n".to_owned()))
+            }
+            ["get-property", _, "/org/freedesktop/resolve1/link/_2", _, _] => {
+                Ok(BusReply::NotPresent)
+            }
+            _ => Err(Uncertainty::Malformed),
+        });
+        assert!(matches!(vanished_link, Err(Uncertainty::Undetermined)));
+    }
+
+    #[test]
+    fn kde_feedback_write_preserves_mode_and_other_sections_atomically() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let base = std::env::temp_dir().join(format!(
+            "privr-kde-write-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("PlasmaUserFeedback");
+        std::fs::write(&file, "[Other]\nKeep=1\n\n[Global]\nFeedbackLevel=64\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        write_kde_feedback_level_at(&file, 0).expect("write level 0");
+        write_kde_feedback_level_at(&file, 64).expect("consecutive write in same process");
+
+        let content = std::fs::read_to_string(&file).unwrap();
+        assert!(content.contains("[Other]\nKeep=1"));
+        assert!(content.contains("FeedbackLevel=64"));
+        let mode = std::fs::symlink_metadata(&file).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -105,6 +105,12 @@ fn is_real_dir_no_symlink(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn is_symlink_path(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
 use crate::platform::xdg::{has_symlink_ancestor_under, link_free_root};
 
 /// Whether a resolved target root is reached through a symlink.
@@ -167,6 +173,10 @@ fn purge_roots(
 
 fn chromium_profile_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
     let mut v = Vec::new();
+    if is_symlink_path(user_data_dir) {
+        v.push(user_data_dir.to_path_buf());
+        return v;
+    }
     if !is_real_dir_no_symlink(user_data_dir) {
         return v;
     }
@@ -179,7 +189,7 @@ fn chromium_profile_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
     ];
     for name in &top_caches {
         let p = user_data_dir.join(name);
-        if is_real_dir_no_symlink(&p) {
+        if is_real_dir_no_symlink(&p) || is_symlink_path(&p) {
             v.push(p);
         }
     }
@@ -187,13 +197,15 @@ fn chromium_profile_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
     if let Ok(entries) = fs::read_dir(user_data_dir) {
         for entry in entries.flatten() {
             let entry_path = entry.path();
-            if is_real_dir_no_symlink(&entry_path) {
-                let file_name = entry.file_name();
-                let name = file_name.to_string_lossy();
-                if name == "Default" || name.starts_with("Profile ") || name == "Guest Profile" {
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            if name == "Default" || name.starts_with("Profile ") || name == "Guest Profile" {
+                if is_symlink_path(&entry_path) {
+                    v.push(entry_path);
+                } else if is_real_dir_no_symlink(&entry_path) {
                     for sub in ["Cache", "Code Cache", "GPUCache"] {
                         let candidate = entry_path.join(sub);
-                        if is_real_dir_no_symlink(&candidate) {
+                        if is_real_dir_no_symlink(&candidate) || is_symlink_path(&candidate) {
                             v.push(candidate);
                         }
                     }
@@ -204,65 +216,60 @@ fn chromium_profile_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-fn chrome_cache_paths() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    if let Some(cache) = xdg_cache_home() {
-        let chrome_dir = cache.join("google-chrome");
-        if !has_symlink_ancestor_under(&cache, &chrome_dir) {
-            v.extend(chromium_profile_cache_paths(&chrome_dir));
-        }
+fn resolve_chromium_cache_under(cache: &Path, browser_dir: PathBuf) -> Vec<PathBuf> {
+    if has_symlink_ancestor_under(cache, &browser_dir) {
+        vec![browser_dir]
+    } else {
+        chromium_profile_cache_paths(&browser_dir)
     }
-    v
+}
+
+fn chrome_cache_paths() -> Vec<PathBuf> {
+    let Some(cache) = xdg_cache_home() else {
+        return Vec::new();
+    };
+    resolve_chromium_cache_under(&cache, cache.join("google-chrome"))
 }
 
 fn chromium_cache_paths() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    if let Some(cache) = xdg_cache_home() {
-        let chrom_dir = cache.join("chromium");
-        if !has_symlink_ancestor_under(&cache, &chrom_dir) {
-            v.extend(chromium_profile_cache_paths(&chrom_dir));
-        }
-    }
-    v
+    let Some(cache) = xdg_cache_home() else {
+        return Vec::new();
+    };
+    resolve_chromium_cache_under(&cache, cache.join("chromium"))
 }
 
 fn brave_cache_paths() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    if let Some(cache) = xdg_cache_home() {
-        let brave_dir = cache.join("BraveSoftware").join("Brave-Browser");
-        if !has_symlink_ancestor_under(&cache, &brave_dir) {
-            v.extend(chromium_profile_cache_paths(&brave_dir));
-        }
-    }
-    v
+    let Some(cache) = xdg_cache_home() else {
+        return Vec::new();
+    };
+    resolve_chromium_cache_under(&cache, cache.join("BraveSoftware").join("Brave-Browser"))
 }
 
 fn edge_cache_paths() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    if let Some(cache) = xdg_cache_home() {
-        let edge_dir = cache.join("microsoft-edge");
-        if !has_symlink_ancestor_under(&cache, &edge_dir) {
-            v.extend(chromium_profile_cache_paths(&edge_dir));
-        }
-    }
-    v
+    let Some(cache) = xdg_cache_home() else {
+        return Vec::new();
+    };
+    resolve_chromium_cache_under(&cache, cache.join("microsoft-edge"))
 }
 
-fn firefox_cache_paths() -> Vec<PathBuf> {
+fn firefox_cache_paths_under(cache: &Path) -> Vec<PathBuf> {
     let mut v = Vec::new();
-    if let Some(cache) = xdg_cache_home() {
-        let ff_dir = cache.join("mozilla").join("firefox");
-        if !has_symlink_ancestor_under(&cache, &ff_dir)
-            && is_real_dir_no_symlink(&ff_dir)
-            && let Ok(entries) = fs::read_dir(&ff_dir)
-        {
-            for entry in entries.flatten() {
-                let profile_dir = entry.path();
-                if is_real_dir_no_symlink(&profile_dir) {
-                    let cache2 = profile_dir.join("cache2");
-                    if is_real_dir_no_symlink(&cache2) {
-                        v.push(cache2);
-                    }
+    let ff_dir = cache.join("mozilla").join("firefox");
+    if has_symlink_ancestor_under(cache, &ff_dir) {
+        v.push(ff_dir);
+        return v;
+    }
+    if is_real_dir_no_symlink(&ff_dir)
+        && let Ok(entries) = fs::read_dir(&ff_dir)
+    {
+        for entry in entries.flatten() {
+            let profile_dir = entry.path();
+            if is_symlink_path(&profile_dir) {
+                v.push(profile_dir);
+            } else if is_real_dir_no_symlink(&profile_dir) {
+                let cache2 = profile_dir.join("cache2");
+                if is_real_dir_no_symlink(&cache2) || is_symlink_path(&cache2) {
+                    v.push(cache2);
                 }
             }
         }
@@ -270,11 +277,20 @@ fn firefox_cache_paths() -> Vec<PathBuf> {
     v
 }
 
+fn firefox_cache_paths() -> Vec<PathBuf> {
+    let Some(cache) = xdg_cache_home() else {
+        return Vec::new();
+    };
+    firefox_cache_paths_under(&cache)
+}
+
 fn claude_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(home) = home_dir() {
         let claude_home = home.join(".claude");
-        if is_real_dir_no_symlink(&claude_home) {
+        if is_symlink_path(&claude_home) {
+            v.push(claude_home);
+        } else if is_real_dir_no_symlink(&claude_home) {
             v.push(claude_home.join("cache"));
             v.push(claude_home.join("paste-cache"));
             v.push(claude_home.join("shell-snapshots"));
@@ -282,7 +298,9 @@ fn claude_cache_paths() -> Vec<PathBuf> {
     }
     if let Some(cfg) = xdg_config_home() {
         let claude_cfg = cfg.join("Claude");
-        if is_real_dir_no_symlink(&claude_cfg) {
+        if is_symlink_path(&claude_cfg) {
+            v.push(claude_cfg);
+        } else if is_real_dir_no_symlink(&claude_cfg) {
             v.push(claude_cfg.join("Cache"));
             v.push(claude_cfg.join("Code Cache"));
             v.push(claude_cfg.join("GPUCache"));
@@ -343,7 +361,7 @@ fn codex_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(home) = home_dir() {
         let codex_home = home.join(".codex");
-        if is_real_dir_no_symlink(&codex_home) {
+        if is_real_dir_no_symlink(&codex_home) || is_symlink_path(&codex_home) {
             v.push(codex_home);
         }
     }
@@ -354,7 +372,9 @@ fn vscode_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(cfg) = xdg_config_home() {
         let code_dir = cfg.join("Code");
-        if is_real_dir_no_symlink(&code_dir) {
+        if is_symlink_path(&code_dir) {
+            v.push(code_dir);
+        } else if is_real_dir_no_symlink(&code_dir) {
             v.push(code_dir.join("Cache"));
             v.push(code_dir.join("CachedData"));
             v.push(code_dir.join("CachedExtensionVSIXs"));
@@ -369,7 +389,9 @@ fn discord_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(cfg) = xdg_config_home() {
         let discord_dir = cfg.join("discord");
-        if is_real_dir_no_symlink(&discord_dir) {
+        if is_symlink_path(&discord_dir) {
+            v.push(discord_dir);
+        } else if is_real_dir_no_symlink(&discord_dir) {
             v.push(discord_dir.join("Cache"));
             v.push(discord_dir.join("Code Cache"));
             v.push(discord_dir.join("GPUCache"));
@@ -1501,6 +1523,50 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn symlinked_browser_cache_roots_are_reported_and_never_followed() {
+        use std::os::unix::fs::symlink;
+
+        let base = unique_temp_base("browser-links");
+        let home = base.join("home");
+        let cache = home.join(".cache");
+        let outside = base.join("outside");
+        fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(outside.join("Default/Cache")).unwrap();
+        fs::write(outside.join("Default/Cache/keep.bin"), b"keep").unwrap();
+
+        // Symlinked browser root (~/.cache/google-chrome -> outside).
+        let chrome_link = cache.join("google-chrome");
+        symlink(&outside, &chrome_link).unwrap();
+        let chrome_paths = resolve_chromium_cache_under(&cache, chrome_link);
+        assert_eq!(
+            scan_roots(Some(&home), chrome_paths, None, None),
+            ((0, 0), true)
+        );
+
+        // Symlinked Firefox profile cache2 directory.
+        let ff_profile = cache.join("mozilla/firefox/default.profile");
+        fs::create_dir_all(&ff_profile).unwrap();
+        symlink(outside.join("Default/Cache"), ff_profile.join("cache2")).unwrap();
+        let ff_paths = firefox_cache_paths_under(&cache);
+        assert_eq!(
+            scan_roots(Some(&home), ff_paths.clone(), None, None),
+            ((0, 0), true)
+        );
+        let ((removed, _, _, _), linked) = purge_roots(
+            Some(&home),
+            ff_paths,
+            None,
+            None,
+            &crate::platform::cancellation::Cancellation::default(),
+        );
+        assert_eq!(removed, 0);
+        assert!(linked);
+        assert!(outside.join("Default/Cache/keep.bin").exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

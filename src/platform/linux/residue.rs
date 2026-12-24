@@ -25,6 +25,7 @@ enum UserRoot {
     Config,
     Data,
     HomeOrConfig,
+    HomeOrCache,
 }
 
 impl UserRoot {
@@ -35,6 +36,7 @@ impl UserRoot {
             Self::Config => xdg_config_home().is_some(),
             Self::Data => xdg_data_home().is_some(),
             Self::HomeOrConfig => home_dir().is_some() || xdg_config_home().is_some(),
+            Self::HomeOrCache => home_dir().is_some() || xdg_cache_home().is_some(),
         }
     }
 }
@@ -131,16 +133,25 @@ fn scan_roots(
     filter: Option<fn(&Path, &str) -> bool>,
     recurse_filter: Option<fn(&Path) -> bool>,
 ) -> ((usize, u64), bool) {
-    let mut totals = (0, 0);
+    let mut totals: (usize, u64) = (0, 0);
     let mut linked = false;
+    let mut seen_hardlinks = std::collections::HashSet::new();
     for p in paths {
         let Some(root) = link_free_root(home, &p) else {
             linked = true;
             continue;
         };
-        let (c, b) = scan_path(&root, filter, recurse_filter, true, MAX_DEPTH);
+        let (c, b) = scan_path_under(
+            &root,
+            &root,
+            filter,
+            recurse_filter,
+            true,
+            MAX_DEPTH,
+            &mut seen_hardlinks,
+        );
         totals.0 += c;
-        totals.1 += b;
+        totals.1 = totals.1.saturating_add(b);
     }
     (totals, linked)
 }
@@ -320,8 +331,10 @@ fn is_in_disposable_codex_dir(path: &Path) -> bool {
             after_codex_match = false;
             continue;
         }
-        let is_disposable =
-            s == ".tmp" || s == "cache" || s == "ambient-suggestions" || s == "logs";
+        let is_disposable = matches!(
+            s.as_ref(),
+            ".tmp" | "cache" | "ambient-suggestions" | "logs" | "Cache" | "Code Cache" | "GPUCache"
+        );
         if is_disposable {
             any_match = true;
             if saw_codex {
@@ -344,7 +357,10 @@ fn codex_recurse_filter(path: &Path) -> bool {
     if name == "skills" || name == "sessions" || name == "auth" || name == "config" {
         return false;
     }
-    if name == ".tmp" || name == "cache" || name == "ambient-suggestions" || name == "logs" {
+    if matches!(
+        name.as_ref(),
+        ".tmp" | "cache" | "ambient-suggestions" | "logs" | "Cache" | "Code Cache" | "GPUCache"
+    ) {
         return true;
     }
     is_in_disposable_codex_dir(path)
@@ -357,6 +373,38 @@ fn codex_log_filter(parent: &Path, name: &str) -> bool {
     name.starts_with("sandbox.") && name.ends_with(".log")
 }
 
+fn codex_desktop_cache_paths_under(cache: &Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    let codex_cache = cache.join("Codex");
+    if has_symlink_ancestor_under(cache, &codex_cache) {
+        v.push(codex_cache);
+        return v;
+    }
+    if !is_real_dir_no_symlink(&codex_cache) {
+        return v;
+    }
+    let default_dir = codex_cache.join("Default");
+    if is_symlink_path(&default_dir) {
+        v.push(default_dir);
+    } else if is_real_dir_no_symlink(&default_dir) {
+        v.push(default_dir.clone());
+        let partitions = default_dir.join("Partitions");
+        if is_symlink_path(&partitions) {
+            v.push(partitions);
+        } else if is_real_dir_no_symlink(&partitions)
+            && let Ok(entries) = fs::read_dir(&partitions)
+        {
+            for entry in entries.flatten() {
+                let part_path = entry.path();
+                if is_symlink_path(&part_path) || is_real_dir_no_symlink(&part_path) {
+                    v.push(part_path);
+                }
+            }
+        }
+    }
+    v
+}
+
 fn codex_cache_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(home) = home_dir() {
@@ -364,6 +412,9 @@ fn codex_cache_paths() -> Vec<PathBuf> {
         if is_real_dir_no_symlink(&codex_home) || is_symlink_path(&codex_home) {
             v.push(codex_home);
         }
+    }
+    if let Some(cache) = xdg_cache_home() {
+        v.extend(codex_desktop_cache_paths_under(&cache));
     }
     v
 }
@@ -519,9 +570,9 @@ static TARGET_RULES: &[TargetPathRule] = &[
     },
     TargetPathRule {
         target_id: "ai.residue.codex",
-        path_display: "~/.codex/.tmp, cache, logs",
+        path_display: "~/.codex/.tmp, cache, logs and $XDG_CACHE_HOME/Codex",
         resolve_paths: codex_cache_paths,
-        root: UserRoot::Home,
+        root: UserRoot::HomeOrCache,
         file_filter: Some(codex_log_filter),
         recurse_filter: Some(codex_recurse_filter),
     },
@@ -587,6 +638,7 @@ pub(crate) fn validate_target_root(spec: &ResidueSpec) -> Result<(), &'static st
     }
 }
 
+#[cfg(test)]
 fn scan_path(
     path: &Path,
     filter: Option<fn(&Path, &str) -> bool>,
@@ -594,7 +646,28 @@ fn scan_path(
     is_root_dir: bool,
     max_depth: usize,
 ) -> (usize, u64) {
-    scan_path_under(path, path, filter, recurse_filter, is_root_dir, max_depth)
+    let mut seen_hardlinks = std::collections::HashSet::new();
+    scan_path_under(
+        path,
+        path,
+        filter,
+        recurse_filter,
+        is_root_dir,
+        max_depth,
+        &mut seen_hardlinks,
+    )
+}
+
+fn counted_file_bytes(
+    meta: &fs::Metadata,
+    seen_hardlinks: &mut std::collections::HashSet<(u64, u64)>,
+) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    if meta.nlink() > 1 && !seen_hardlinks.insert((meta.dev(), meta.ino())) {
+        0
+    } else {
+        meta.len()
+    }
 }
 
 fn scan_path_under(
@@ -604,6 +677,7 @@ fn scan_path_under(
     recurse_filter: Option<fn(&Path) -> bool>,
     _is_root_dir: bool,
     max_depth: usize,
+    seen_hardlinks: &mut std::collections::HashSet<(u64, u64)>,
 ) -> (usize, u64) {
     if max_depth == 0 {
         return (0, 0);
@@ -627,7 +701,7 @@ fn scan_path_under(
                 return (0, 0);
             }
         }
-        return (1, meta.len());
+        return (1, counted_file_bytes(&meta, seen_hardlinks));
     }
 
     if meta.is_dir() {
@@ -660,7 +734,7 @@ fn scan_path_under(
                     }
                 }
                 count += 1;
-                bytes = bytes.saturating_add(entry_meta.len());
+                bytes = bytes.saturating_add(counted_file_bytes(&entry_meta, seen_hardlinks));
             } else if entry_meta.is_dir() {
                 let rel_entry = entry_path.strip_prefix(target_root).unwrap_or(&entry_path);
                 let allow_recurse = match recurse_filter {
@@ -675,6 +749,7 @@ fn scan_path_under(
                         recurse_filter,
                         false,
                         max_depth - 1,
+                        seen_hardlinks,
                     );
                     count += sub_count;
                     bytes = bytes.saturating_add(sub_bytes);
@@ -1565,6 +1640,83 @@ mod tests {
         assert_eq!(removed, 0);
         assert!(linked);
         assert!(outside.join("Default/Cache/keep.bin").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn codex_desktop_cache_cleans_only_web_caches_and_preserves_other_files() {
+        let base = unique_temp_base("codex-desktop");
+        let home = base.join("home");
+        let cache = home.join(".cache");
+        let default = cache.join("Codex/Default");
+        let partition = default.join("Partitions/codex-browser-app");
+
+        fs::create_dir_all(default.join("Cache/Cache_Data")).unwrap();
+        fs::create_dir_all(default.join("Code Cache/js")).unwrap();
+        fs::create_dir_all(partition.join("Cache/Cache_Data")).unwrap();
+        fs::create_dir_all(default.join("OtherState")).unwrap();
+
+        fs::write(default.join("Cache/Cache_Data/f_0001"), b"12345").unwrap();
+        fs::write(default.join("Code Cache/js/chunk.bin"), b"6789").unwrap();
+        fs::write(partition.join("Cache/Cache_Data/p_0001"), b"abc").unwrap();
+        fs::write(default.join("OtherState/keep.db"), b"keep").unwrap();
+        fs::write(partition.join("Cookies"), b"keep-cookie").unwrap();
+
+        let paths = codex_desktop_cache_paths_under(&cache);
+        let ((count, bytes), linked) = scan_roots(
+            Some(&home),
+            paths.clone(),
+            Some(codex_log_filter),
+            Some(codex_recurse_filter),
+        );
+        assert_eq!((count, bytes, linked), (3, 12, false));
+
+        let ((removed, rem_bytes, retained, denied), linked) = purge_roots(
+            Some(&home),
+            paths,
+            Some(codex_log_filter),
+            Some(codex_recurse_filter),
+            &crate::platform::cancellation::Cancellation::default(),
+        );
+        assert_eq!(
+            (removed, rem_bytes, retained, denied, linked),
+            (3, 12, 0, 0, false)
+        );
+        assert!(!default.join("Cache/Cache_Data/f_0001").exists());
+        assert!(!default.join("Code Cache/js/chunk.bin").exists());
+        assert!(!partition.join("Cache/Cache_Data/p_0001").exists());
+        assert!(default.join("OtherState/keep.db").exists());
+        assert!(partition.join("Cookies").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn preview_counts_hardlinked_cache_inode_bytes_once_matching_purge() {
+        let base = unique_temp_base("hardlink-bytes");
+        let home = base.join("home");
+        let root = home.join(".cache/pip");
+        fs::create_dir_all(&root).unwrap();
+        let first = root.join("blob-a.whl");
+        let second = root.join("blob-b.whl");
+        fs::write(&first, b"0123456789").unwrap();
+        fs::hard_link(&first, &second).unwrap();
+
+        let ((count, bytes), linked) = scan_roots(Some(&home), vec![root.clone()], None, None);
+        assert_eq!((count, bytes, linked), (2, 10, false));
+
+        let ((removed, rem_bytes, retained, denied), linked) = purge_roots(
+            Some(&home),
+            vec![root],
+            None,
+            None,
+            &crate::platform::cancellation::Cancellation::default(),
+        );
+        assert_eq!(
+            (removed, rem_bytes, retained, denied, linked),
+            (2, 10, 0, 0, false)
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

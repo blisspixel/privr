@@ -6,6 +6,16 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ## Unreleased
 
+### Linux
+
+- **Btrfs / dm-crypt root SSD TRIM detection (`src/platform/linux/residue.rs`):** Resolve anonymous (`major == 0`) Btrfs root mounts via `/proc/self/mountinfo` and verify every backing device under `/sys/fs/btrfs/*/devices/` before reporting TRIM eligibility.
+- **Probe and cleanup hardening (`src/platform/linux/exposure.rs`, `src/platform/linux/residue.rs`):** Prevent `systemd-resolved` mid-probe `NotPresent` races from producing a false pass; attribute Avahi drift to `ManagementSource::User` only when an active publish flag is explicitly enabled; report symlinked browser/AI/app cleanup roots consistently instead of hiding them; deduplicate hardlinked inode bytes in Linux cleanup previews to match purge reclamation; harden KDE `PlasmaUserFeedback` reads and atomic writes (`O_NOFOLLOW`, sequence-numbered staging files, preserved Unix mode).
+- **Codex desktop caches and Linux UX (`src/platform/linux/residue.rs`, `src/explain.rs`, `src/doctor.rs`, `src/app.rs`, `src/mcp.rs`):** Include `$XDG_CACHE_HOME/Codex` web caches in `ai.residue.codex` while keeping config/sessions untouched; add compositor/system-service guidance to `privr explain privacy`; align long Linux adapter names in `privr doctor`; use `sudo` wording for Unix elevation prompts; pass `no_input` in non-interactive unit tests so `cargo test` never blocks on a TTY.
+
+### Windows
+
+- Mark `windows.ai.recall-snapshot` as irreversible audit-only (#183).
+
 ## 0.15.0 - 2026-12-21
 
 ### Security and correctness

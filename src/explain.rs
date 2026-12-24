@@ -583,6 +583,7 @@ pub fn privacy_steps(platform: crate::model::host::Platform) -> Vec<&'static str
             "GNOME Settings > Privacy & Security > File History & Trash. Turn off File History. Enable automatic deletion of temporary files with a retention period you can live with. Trash is separate.",
             "Ubuntu Desktop 26.04. Review each Ubuntu Insights source in Settings and decline optional reports. A minimal opt-out report may still be sent.",
             "Plasma System Settings. Search for User Feedback and select no feedback. Check individual applications too. A missing preference file cannot prove consent is off.",
+            "On Arch, Omarchy, or compositor-only desktops (Hyprland, Sway, Niri), review system services directly: NetworkManager connectivity checks, Avahi mDNS publishing, and systemd-resolved LLMNR/mDNS. Use 'privr inspect packages' and 'privr inspect browsers' to check cache growth without running package managers.",
             "Run desktop checks in your own graphical session. An SSH session cannot verify desktop preferences. Keep system logs and package databases.",
         ]),
     }
@@ -1391,5 +1392,13 @@ mod tests {
         ] {
             assert!(!residue.contains(unsupported), "{unsupported}");
         }
+    }
+
+    #[test]
+    fn linux_privacy_steps_cover_compositor_desktops_and_system_services() {
+        let steps = privacy_steps(crate::model::host::Platform::Linux).join("\n");
+        assert!(steps.contains("NetworkManager"));
+        assert!(steps.contains("Avahi"));
+        assert!(steps.contains("privr inspect packages"));
     }
 }

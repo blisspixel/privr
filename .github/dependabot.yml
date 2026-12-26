@@ -45,3 +45,20 @@ updates:
       cronjob: "17 3 * * *"
       timezone: "America/Los_Angeles"
     open-pull-requests-limit: 10
+  - package-ecosystem: "nuget"
+    directory: "/desktop/windows"
+    schedule:
+      interval: "cron"
+      cronjob: "18 3 * * *"
+      timezone: "America/Los_Angeles"
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 2
+      semver-major-days: 5
+    groups:
+      nuget-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"

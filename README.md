@@ -111,7 +111,9 @@ exactly as written. Review and Unknown still need your attention.
 See the [privacy setup guide](docs/PRIVACY_SETUP.md) for current settings,
 [policy files](docs/POLICY.md) for exceptions, and [CLI reference](docs/CLI.md)
 for selectors, JSON reports and noninteractive use. The optional
-[MCP server](docs/AGENT_INTERFACE.md) is read-only by default.
+[MCP server](docs/AGENT_INTERFACE.md) disables cleanup and setting changes
+by default. The [agent guide](skills/privr/SKILL.md) explains how to report
+incomplete checks, including successful tool calls with missing evidence.
 
 ## Status
 

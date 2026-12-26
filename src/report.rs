@@ -2419,6 +2419,8 @@ pub(crate) fn render_inventory(
 
 #[cfg(test)]
 mod tests {
+    mod narration;
+
     #[cfg(target_os = "linux")]
     #[test]
     fn issue18_file_configuration_never_attests_loaded_storage() {

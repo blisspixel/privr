@@ -879,11 +879,7 @@ fn dispatch_tool(
                 return audit_tool_result(&comparison);
             }
 
-            if !show_all {
-                report
-                    .results
-                    .retain(|r| r.outcome != crate::model::outcome::Outcome::Pass);
-            }
+            filter_check_rows(&mut report, show_all);
 
             audit_tool_result(&report)
         }
@@ -2008,12 +2004,31 @@ fn mcp_local_file(arg: &str) -> Result<std::path::PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
+fn filter_check_rows(report: &mut crate::report::Report, show_all: bool) {
+    if !show_all {
+        report
+            .results
+            .retain(|r| r.outcome != crate::model::outcome::Outcome::Pass);
+    }
+}
+
+// Exercise the normal successful response shape without probing journal storage.
+#[cfg(test)]
+pub(crate) fn synthetic_check_result(mut report: crate::report::Report, show_all: bool) -> Value {
+    filter_check_rows(&mut report, show_all);
+    success_json(&json!(report)).unwrap()
+}
+
 fn audit_tool_result(report: &impl serde::Serialize) -> Result<Value, (i64, String)> {
     let mut report = serde_json::to_value(report).map_err(|e| (-32603, e.to_string()))?;
     if let Err(error) = crate::journal::transactions_dir() {
         report["journal_warning"] = json!(crate::journal::storage_warning(&error));
     }
-    tool_success(serde_json::to_string_pretty(&report).map_err(|e| (-32603, e.to_string()))?)
+    success_json(&report)
+}
+
+pub(crate) fn success_json(report: &Value) -> Result<Value, (i64, String)> {
+    tool_success(serde_json::to_string_pretty(report).map_err(|e| (-32603, e.to_string()))?)
 }
 
 fn build_elevated_mcp_apply_args(
@@ -2581,6 +2596,30 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn skill_lists_the_tools_for_each_launch_mode() {
+        let skill = include_str!("../skills/privr/SKILL.md");
+        let (normal, _) = skill.split_once("### Additional tools").unwrap();
+        for allow_apply in [false, true] {
+            let listed = if allow_apply { skill } else { normal };
+            let mut expected: Vec<_> = listed
+                .lines()
+                .filter_map(|line| line.strip_prefix("- `privr_"))
+                .map(|name| format!("privr_{}", name.split_once('`').unwrap().0))
+                .collect();
+            expected.sort();
+            let tools = handle_tools_list(allow_apply);
+            let mut actual: Vec<_> = tools["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect();
+            actual.sort();
+            assert_eq!(expected, actual);
         }
     }
 

@@ -26,6 +26,10 @@ What it will not become: a web app, a resident service, a paid tier, a
 
 ## Current state
 
+The [agent guide](skills/privr/SKILL.md) covers both MCP launch modes.
+Nine [synthetic cases](docs/AGENT_INTERFACE.md#synthetic-narration-checks)
+exercise schema 2 reporting. Model evaluation is still open in #179.
+
 This table is the single statement of counts and maturity; other documents link
 here. **Implemented**: code exists. **Tested**: automated tests cover it.
 **Validated**: run and checked on a real machine. **Experimental**: runs, but its

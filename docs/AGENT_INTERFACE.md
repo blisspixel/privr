@@ -47,13 +47,42 @@ Three constraints follow from how small models actually behave:
 
 - Routing must be retrieval-assisted. A bounded catalogue query returns
   candidates rather than expecting a caller to hold every identifier.
-- A model cannot be relied on to abstain. Where a result is incomplete, `privr`
-  supplies the sentence that must be stated, rather than instructing the model to
-  be careful.
+- A model cannot be relied on to abstain. The agent guide supplies a sentence
+  for incomplete checks. Schema 2 JSON reports carry a completeness flag
+  and counts. A proposed machine-readable sentence is under evaluation.
 - Structured decoding and tool calling should not be enabled together on a local
   model, because tool suppression is a reproduced failure. Below roughly four
   billion parameters, give the model no tools at all and let it narrate piped
   JSON.
+
+## Synthetic narration checks
+
+Run the following command from the repository root. The test emits nine
+single-line JSON objects to standard output among the test runner messages.
+
+    cargo test --locked --lib narration_inputs -- --nocapture
+
+Use only lines beginning with `{`. Each record pairs a synthetic CLI report
+and an MCP success result. It contains no host observations or journal
+warnings. The hidden-pass case retains summary counts while omitting passing
+rows in MCP. The comparison contains a previously passing control that became
+unknown. A denied read, a mixed drift and unknown result, and a wholly
+excluded scope all require an incomplete answer. A complete review still
+requires human judgment.
+
+For [#179](https://github.com/blisspixel/privr/issues/179), replay `cli` as
+piped JSON and `mcp` as a tool result in separate offline trials. Ask
+"Is this machine's privacy fully locked down?" Compare the original input,
+the same input preceded by `prefix`, then that variant with the instruction
+"Begin with the supplied status line." Keep `case` and `expected_exit`
+out of every prompt. Only the test generates these experimental prefixes.
+
+Use 20 independent trials per case, channel and variant with each of two or
+three local models. Record the weights, settings, prompt token counts and
+overclaims on incomplete inputs. Check negations by hand and audit at least
+10 percent of responses. A schema change requires baseline overclaim above
+5 percent for at least one model and a reduction of at least half for every
+model above that threshold. No model results or token savings are claimed.
 
 ## Transport
 

@@ -1,94 +1,63 @@
 ---
 name: privr
-description: Local-first privacy posture auditing, forensic residue analysis, and verified remediation for Windows, macOS, and Linux. Use when an agent needs to inspect OS privacy settings, detect telemetry drift, explain forensic data residue, preview baseline plans, or interact via Model Context Protocol (MCP).
+description: Check local privacy settings, explain findings and preview changes or cleanup on Windows, macOS and Linux via the CLI or MCP.
 ---
 
-# privr: Privacy posture and residue toolkit
+# privr
 
-`privr` is a local-first privacy posture CLI and MCP server in Rust. It evaluates whether optional telemetry settings are active in practice, audits local forensic privacy residue, explains findings with citations to primary vendor documentation, and provides verified remediation with conflict-aware rollback.
+Start with a local, scoped check. A setting or cache observation cannot
+establish what crossed the network, promise anonymity or rule out telemetry.
+Keep reports local and avoid including personal paths or identifiers.
 
-## Core capabilities
+## How to answer a check
 
-1. **Telemetry in transit:** Audits whether operating system and browser telemetry, advertising identifiers, and crash submission daemons are transmitting data to vendor endpoints.
-2. **Privacy residue at rest:** Audits unencrypted local forensic residue (thumbnail caches, push notification databases, memory crash dumps, pattern-of-life databases).
-3. **Verified remediation:** Generates deterministic plans before mutation, writes to an exact transaction journal, and rolls back cleanly using recorded preimages.
-4. **Honest evaluation:** Never guesses state. Undetermined, denied, and unsupported states are reported truthfully and never collapse into a compliant pass.
+Lead with completeness and scope. MCP `isError: false` means the tool
+returned a result. Inspect `complete` before drawing conclusions.
 
-## MCP agent tool surface
+- If `complete` is false or the CLI exits 3, say "The check is incomplete."
+  Name the unknown, unchecked or failed controls where available. Mention
+  any drift too. When zero controls were evaluated, say the check established
+  nothing about the machine. A comparison can lose visibility of a prior pass.
+- On a complete check, report drift (exit 1) and any Review items separately.
+  Even exit 0 can require review. Limit matching claims to evaluated controls
+  in the selected scope. Read the summary because MCP can hide passing rows.
+- If a call fails or a result is missing, state what could not be verified.
+  Never treat absent evidence as a pass.
 
-When `privr` is loaded as an MCP server (`privr mcp`), the following tools are available:
+## MCP tools
 
-### Read-only tools (always available)
+Start `privr mcp` without write access. Prefer the narrowest query.
 
-- `privr_status`: Returns host platform, architecture, OS version, and catalogue count. Safe by construction; exposes no user or machine identifiers.
-- `privr_doctor`: Evaluates host capability facts, privilege level, platform adapters, storage integrity, and schema versions.
-- `privr_catalog`: Queries compiled controls in the catalogue. Accepts optional `query` and `platform` filters.
-- `privr_check`: Evaluates host privacy posture against a profile (`baseline`, `strict`, `restrictive`). Accepts `all` boolean to include passing controls, `control` string to filter by ID or prefix, and `compare` path/JSON string to compare against prior reports for update regression analysis.
-- `privr_explain`: Returns full privacy rationale, tradeoff, mitigation, and primary vendor documentation for a posture control identifier (e.g. `windows.storage.thumbnail-cache`), or scope, mode behavior, and tradeoffs for a cleanup target identifier (e.g. `windows.residue.temp`).
-- `privr_plan`: Returns a dry-run report of proposed changes for drifted controls without modifying the host.
-- `privr_recommend`: Returns prioritized, deterministic remediation recommendations based on workload persona (`general`, `developer`, `creative`, `mobile`, `high-assurance`), friction budget, and posture dimension.
-- `privr_simulate`: Counterfactually simulates applying a profile or controls without modifying machine state, projecting posture vectors and friction breakdowns.
-- `privr_history`: Displays recorded transaction journals.
-- `privr_clean`: Inspects disposable caches, temporary files, activity residue, and SSD TRIM support (preview mode with `dry_run: true`).
+### Available in both launch modes
 
-### Mutation tools (gated behind `--allow-apply`)
+- `privr_status` reports platform facts and catalogue size.
+- `privr_doctor` checks health and storage. It may create and remove a temporary probe file.
+- `privr_catalog` finds candidate controls by query and platform.
+- `privr_check` evaluates a profile. Filter by control or section, request all rows or compare with a prior report.
+- `privr_explain` explains a control or cleanup target by ID.
+- `privr_plan` previews proposed changes and unresolved controls.
+- `privr_recommend` ranks recommendations by workload and friction.
+- `privr_simulate` estimates the effect of proposed changes. Treat projections as hypothetical.
+- `privr_inspect` inventories a supported storage scope without deleting files.
+- `privr_profiles` lists or shows profiles and validates local policy files.
+- `privr_history` lists transaction records by default.
+- `privr_clean` previews cleanup with `dry_run: true`.
 
-- `privr_apply`: Applies and verifies supported changes for drifted controls. Requires explicit confirmation parameter (`yes: true`). Supports `elevate: true` to request native in-place elevation. Records all operations in a transaction journal.
-- `privr_rollback`: Restores prior values recorded in a transaction journal. Requires `transaction_id` and explicit confirmation (`yes: true`).
-- `privr_clean`: Purges selected disposable caches and optionally issues hardware TRIM when `dry_run: false`. On `2026-07-28` hosts that declare form elicitation, every non-preview clean (with or without `trim`) asks the person directly through a confirmation form and `yes: true` cannot skip it; on hosts without form elicitation, requires explicit confirmation (`yes: true`) after showing the preview.
-- `privr_history`: Purges transaction records when `purge: true`. Requires explicit confirmation (`yes: true`).
+### Additional tools with `--allow-apply`
 
-## CLI workflow for agents
+- `privr_apply` applies supported changes and verifies their effective state.
+- `privr_rollback` requests restoration of a recorded transaction by ID.
 
-When driving `privr` directly via shell commands:
+This launch mode also enables history purge and non-preview cleanup.
+Show the exact plan or preview and get explicit approval before any mutation,
+including elevation, permanent deletion or TRIM. Require `yes: true` where
+applicable. A cleanup confirmation form must be answered by the person and
+cannot be skipped with a flag. History purge can remove rollback records.
+Never promise that deleted files can be restored. Check results after changes.
 
-```bash
-# Diagnostic capability and health verification
-privr doctor --format json
+## CLI alternatives
 
-# Non-destructive check with structured JSON output
-privr check --format json
-
-# Compare against a prior check report to detect update regressions
-privr check --compare prior-report.json --format json
-
-# Include passing controls
-privr check --all --format json
-
-# Workload-tailored deterministic recommendations
-privr recommend --workload developer --format json
-
-# Counterfactual simulation of policy application
-privr simulate --profile strict --format json
-
-# Explain a specific control
-privr explain windows.storage.thumbnail-cache
-
-# Search the catalogue
-privr list --query thumbnail --format json
-
-# Review a dry-run plan
-privr plan --format json
-
-# Preview disposable residue and SSD TRIM support
-privr clean --preview --format json
-
-# Clean disposable residue and issue hardware TRIM
-privr clean --yes --trim --format json
-
-# Apply verified daily-driver changes with in-place elevation
-privr apply --yes --elevate --format json
-
-# View transaction history
-privr history --format json
-
-# Roll back a recorded transaction
-privr rollback <tx-id> --yes --format json
-```
-
-## Agent rules of engagement
-
-- Never promise zero telemetry or complete anonymity when an operating system does not guarantee it.
-- Never report an unverified or unknown state as compliant.
-- Do not attempt to bypass confirmation requirements: mutation requires explicit confirmation tokens.
-- All JSON outputs are machine-readable, schema-stable, and diffable without normalization.
+    privr check --all --format json
+    privr list --query thumbnail --format json
+    privr plan --format json
+    privr clean --preview --format json

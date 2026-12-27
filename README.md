@@ -81,7 +81,11 @@ Mac. These commands never invoke a browser, Flatpak, or package manager.
 
 ### Choose what to clean
 
-For everyday cleanup, choose it from the numbered `privr` menu or run
+Run `privr` without arguments to check first. At the numbered menu, press
+Enter to exit without making changes. In a narrow window, warnings wrap
+under the choice they describe. Typing `clean` here selects nothing.
+
+For everyday cleanup, choose it from the numbered menu or run
 `privr clean --quick`. Review the
 estimate, press `d` for details or `y` to confirm permanent deletion.
 This path needs no administrator prompt. To skip a long Temp scan, use

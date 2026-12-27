@@ -933,7 +933,10 @@ fn dispatch(
                             let _ = write!(
                                 out,
                                 "{}",
-                                ui.paint(crate::ui::style::HEADING, &crate::menu::render(menu))
+                                ui.paint_lines(
+                                    crate::ui::style::HEADING,
+                                    &crate::menu::render(menu, &ui)
+                                )
                             );
                             let _ = out.flush();
                             let mut input = String::new();

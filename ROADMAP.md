@@ -77,10 +77,10 @@ Open defects in code already on `main`. Each blocks the milestone named.
 - Windows settings read at boot, such as pagefile clearing and crash dump
   mode, report their stored value without a pending restart marker
   (blocks 1.0).
-- The bare menu and progress line are tested with fixtures and a Linux
-  pseudo-terminal. A narrow PowerShell run on Windows remains open
-  ([#162](https://github.com/blisspixel/privr/issues/162),
-  [#165](https://github.com/blisspixel/privr/issues/165)). Windows Temp batch
+- The bare menu passed an [installed 40-column PowerShell check](docs/WINDOWS_MENU.md)
+  with writable and read-only files. The separate progress line still needs
+  Windows Terminal and classic console captures for
+  [#165](https://github.com/blisspixel/privr/issues/165). Windows Temp batch
   enumeration from [#164](https://github.com/blisspixel/privr/issues/164)
   needs Win32 calls the safe crates do not expose; parallel target scans
   shipped instead.

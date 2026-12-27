@@ -70,11 +70,25 @@ pub(crate) fn actions(drift: bool, can_change: bool) -> Vec<Action> {
     list
 }
 
-/// The menu text: one numbered action per line, then how to leave.
-pub(crate) fn render(actions: &[Action]) -> String {
-    let mut text = String::from("\nNo changes made. Choose a number to continue:\n");
+/// Give each action its own number and keep wrapped warnings under its label.
+pub(crate) fn render(actions: &[Action], ui: &crate::ui::Ui) -> String {
+    let mut text = String::from("\nNo changes made. Choose a number:\n");
     for (index, action) in actions.iter().enumerate() {
-        let _ = writeln!(text, "  {}  {}", index + 1, action.label());
+        let prefix = format!("  {}  ", index + 1);
+        let label = action.label();
+        if prefix.len() + label.len() > ui.width()
+            && let Some(start) = label.find('(')
+        {
+            let (title, warning) = label.split_at(start);
+            let _ = writeln!(text, "{prefix}{}", title.trim_end());
+            let _ = writeln!(text, "{}", ui.wrap(warning, prefix.len()));
+        } else {
+            let _ = writeln!(
+                text,
+                "{prefix}{}",
+                ui.wrap(label, prefix.len()).trim_start()
+            );
+        }
     }
     text.push_str("Press Enter to exit: ");
     text
@@ -119,7 +133,10 @@ mod tests {
 
     #[test]
     fn the_menu_is_numbered_and_labels_thorough_cleanup_as_advanced() {
-        let text = render(&actions(true, true));
+        let text = render(
+            &actions(true, true),
+            &crate::ui::Ui::render(false, false, 88),
+        );
         assert!(text.starts_with("\nNo changes made."));
         assert!(text.contains("  1  Review everyday cleanup and privacy fixes together"));
         assert!(text.contains("  3  Preview everyday cleanup (no administrator needed)"));
@@ -127,6 +144,38 @@ mod tests {
             text.contains("  5  Advanced: thorough cleanup (permanent, may ask for administrator)")
         );
         assert!(text.ends_with("Press Enter to exit: "));
+    }
+
+    #[test]
+    fn narrow_menus_keep_each_warning_with_its_number_and_action() {
+        for width in 40..=88 {
+            let ui = crate::ui::Ui::render(false, false, width);
+            for (drift, journal) in [(true, true), (true, false), (false, true), (false, false)] {
+                let choices = actions(drift, journal);
+                let text = render(&choices, &ui);
+                assert!(text.lines().all(|line| line.len() <= width));
+                if width == 40 && journal {
+                    assert!(
+                        text.contains("Preview everyday cleanup\n     (no administrator needed)")
+                    );
+                    assert!(text.contains("Advanced: thorough cleanup\n     (permanent,"));
+                }
+                let mut lines = text.lines().filter(|s| s.starts_with("  ")).peekable();
+                for (i, action) in choices.iter().enumerate() {
+                    let n = (i + 1).to_string();
+                    let first = lines.next().unwrap();
+                    let mut label = first.strip_prefix(&format!("  {n}  ")).unwrap().to_owned();
+                    while let Some(rest) = lines.next_if(|s| s.starts_with("     ")) {
+                        label.push(' ');
+                        label.push_str(&rest[5..]);
+                    }
+                    assert_eq!(label, action.label());
+                    assert_eq!(parse(&n, &choices), Some(*action));
+                }
+                assert!(lines.next().is_none());
+                assert!(text.ends_with("Press Enter to exit: "));
+            }
+        }
     }
 
     #[test]

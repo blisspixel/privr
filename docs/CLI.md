@@ -99,7 +99,9 @@ It never reads clipboard contents or assumes which mode was saved.
 - `--section <name>` and `--control <id-or-prefix>` are repeatable filters.
   Use them without a positional section.
 - `--profile` selects a built-in policy. `--policy` loads a local policy.
-- `--compare <saved-check.json>` compares observations against a saved report.
+- `--compare <saved-check.json>` compares observations against a saved report
+  (see [POST_UPDATE_WORKFLOW.md](POST_UPDATE_WORKFLOW.md) for post-update
+  baseline and native scheduler recipes).
 
 ## `explain`
 

@@ -134,7 +134,10 @@ builds with the toolchain pinned in `rust-toolchain.toml`, `--locked`, no build
 cache, and `PRIVR_RELEASE_BUILD=1`, which `build.rs` records so the binary
 reports `Build: release` and `privr update` uses release mode. Targets:
 Windows x64 and ARM64 (static C runtime), macOS x64 and ARM64, and Linux x64
-and ARM64 (static musl). Native targets are smoke-tested. A separate job with
+and ARM64 (static musl). All six targets are smoke-tested before attestation
+and publication: the four native builds run their smoke step in the build job,
+and the two cross-compiled archives (Windows ARM64 and macOS x64) are unpacked
+and smoke-tested on `windows-11-arm` and `macos-26-intel` in `smoke-cross`. A separate job with
 only `id-token` and `attestations` write writes `SHA256SUMS` and a GitHub
 artifact attestation for every archive; a final job with only `contents`
 write verifies the checksums again and uploads to the release. Actions are

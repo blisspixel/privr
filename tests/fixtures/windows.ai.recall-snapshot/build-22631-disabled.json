@@ -5,7 +5,7 @@
   "provenance": {
     "origin": "synthetic",
     "authored_on": "2026-10-21",
-    "description": "On Windows builds prior to 26100, Recall is not present and resolves as inert disabled."
+    "description": "On Windows builds prior to 10.0.26100.3915, Recall is not present and resolves as inert disabled."
   },
   "host": {
     "platform": "windows",
@@ -82,6 +82,6 @@
     "support": "unsupported",
     "remediation": "none",
     "remediation_reason": "platform_limitation",
-    "note_contains": "Windows Recall is not present on Windows build 10.0.22631 (requires build 26100 or newer)."
+    "note_contains": "Windows Recall is not present on Windows build 10.0.22631 (requires build 10.0.26100.3915 or newer)."
   }
 }

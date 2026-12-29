@@ -1094,15 +1094,20 @@ fn dispatch_tool(
                 profile.as_str().to_owned()
             };
 
+            let verdict =
+                crate::report::Verdict::for_plan(&scope.summary, planned.len(), unautomated_drift);
             let mut report = json!({
                 "schema": 1,
+                "complete": scope.summary.is_complete(),
+                "status": verdict.status,
+                "statement": verdict.statement,
+                "next": verdict.next,
                 "profile": profile_name,
                 "workload": workload.map(|w| w.as_str()),
                 "platform": host.platform.as_str(),
                 "planned_changes": planned.len(),
                 "evaluated": scope.summary.evaluated(),
                 "could_not_be_established": scope.summary.concealed(),
-                "complete": scope.summary.is_complete(),
                 "unresolved_controls": scope.unresolved_controls,
                 "unautomated_drift": unautomated_drift,
                 "requires_elevation_drift": requires_elevation_drift,
@@ -1919,7 +1924,7 @@ fn load_mcp_policy(arg: &str) -> Result<crate::policy::CustomPolicy, (i64, Strin
 
 /// Load a client-supplied `compare` argument: inline JSON or a local file.
 fn load_mcp_comparison(arg: &str) -> Result<crate::report::Report, (i64, String)> {
-    let prior_report: crate::report::Report = if arg.trim_start().starts_with('{') {
+    let mut prior_report: crate::report::Report = if arg.trim_start().starts_with('{') {
         serde_json::from_str(arg)
             .map_err(|e| (-32602, format!("Malformed comparison report JSON: {e}")))?
     } else {
@@ -1934,15 +1939,19 @@ fn load_mcp_comparison(arg: &str) -> Result<crate::report::Report, (i64, String)
             )
         })?
     };
-    if prior_report.schema != crate::report::SCHEMA {
+    if !crate::report::is_supported_compare_schema(prior_report.schema) {
         return Err((
             -32602,
             format!(
-                "Unsupported comparison report schema {} (expected schema {})",
+                "Unsupported comparison report schema {} (expected schema {} or {})",
                 prior_report.schema,
+                crate::report::MIN_COMPARE_SCHEMA,
                 crate::report::SCHEMA
             ),
         ));
+    }
+    if prior_report.schema < crate::report::SCHEMA {
+        prior_report.refresh_verdict();
     }
     Ok(prior_report)
 }
@@ -2480,8 +2489,11 @@ mod tests {
         assert_eq!(mcp_no_ts, cli_no_ts);
         assert!(mcp["timestamp"].is_string());
         assert!(cli["timestamp"].is_string());
-        assert_eq!(mcp["schema"], 2);
+        assert_eq!(mcp["schema"], crate::report::SCHEMA);
         assert_eq!(mcp["complete"], true);
+        assert_eq!(mcp["status"], "drift");
+        assert!(mcp["statement"].is_string());
+        assert!(mcp["next"].is_string());
         assert_eq!(mcp["results"][0]["observed"], "enabled");
         assert_eq!(mcp["results"][0]["policy_mode"], "enforce");
         assert!(mcp["results"][0]["confident"].as_bool().unwrap());
@@ -4076,7 +4088,19 @@ expires = "2029-01-01"
             &["windows.delivery-optimization.mode".to_string()],
             &[],
         );
-        prior.schema = crate::report::SCHEMA.saturating_sub(1);
+        // Schema 2 saved reports remain accepted for backward compatibility.
+        let mut schema2 = serde_json::to_value(&prior).expect("serialize report");
+        schema2["schema"] = json!(crate::report::MIN_COMPARE_SCHEMA);
+        let obj = schema2.as_object_mut().expect("object");
+        obj.remove("status");
+        obj.remove("statement");
+        obj.remove("next");
+        let loaded_v2 = super::load_mcp_comparison(&schema2.to_string())
+            .expect("schema 2 baseline must remain accepted");
+        assert_eq!(loaded_v2.schema, crate::report::MIN_COMPARE_SCHEMA);
+
+        // Schema 1 (below MIN_COMPARE_SCHEMA) must be rejected.
+        prior.schema = crate::report::MIN_COMPARE_SCHEMA.saturating_sub(1);
         let inline_old = serde_json::to_string(&prior).expect("serialize old schema report");
 
         let (code, msg) = super::load_mcp_comparison(&inline_old)
@@ -4087,7 +4111,11 @@ expires = "2029-01-01"
             "{msg}"
         );
         assert!(
-            msg.contains(&format!("expected schema {}", crate::report::SCHEMA)),
+            msg.contains(&format!(
+                "expected schema {} or {}",
+                crate::report::MIN_COMPARE_SCHEMA,
+                crate::report::SCHEMA
+            )),
             "{msg}"
         );
 
@@ -4132,7 +4160,11 @@ expires = "2029-01-01"
             "{file_msg}"
         );
         assert!(
-            file_msg.contains(&format!("expected schema {}", crate::report::SCHEMA)),
+            file_msg.contains(&format!(
+                "expected schema {} or {}",
+                crate::report::MIN_COMPARE_SCHEMA,
+                crate::report::SCHEMA
+            )),
             "{file_msg}"
         );
     }

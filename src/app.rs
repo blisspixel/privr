@@ -23,13 +23,16 @@ struct PlanItem {
 #[derive(Serialize)]
 struct PlanReport {
     schema: u8,
+    complete: bool,
+    status: crate::report::ReportStatus,
+    statement: String,
+    next: String,
     profile: String,
     workload: Option<WorkloadPersona>,
     platform: String,
     planned_changes: usize,
     evaluated: usize,
     could_not_be_established: usize,
-    complete: bool,
     unresolved_controls: Vec<String>,
     unautomated_drift: usize,
     requires_elevation_drift: usize,
@@ -310,7 +313,7 @@ fn load_comparison_report(
                 return Err(2);
             }
         };
-    let prior_report: crate::report::Report = match serde_json::from_str(&content) {
+    let mut prior_report: crate::report::Report = match serde_json::from_str(&content) {
         Ok(r) => r,
         Err(e) => {
             let _ = writeln!(
@@ -321,15 +324,19 @@ fn load_comparison_report(
             return Err(2);
         }
     };
-    if prior_report.schema != crate::report::SCHEMA {
+    if !crate::report::is_supported_compare_schema(prior_report.schema) {
         let _ = writeln!(
             err,
-            "privr: unsupported comparison report schema {} in '{}' (expected schema {})",
+            "privr: unsupported comparison report schema {} in '{}' (expected schema {} or {})",
             prior_report.schema,
             compare_path.display(),
+            crate::report::MIN_COMPARE_SCHEMA,
             crate::report::SCHEMA
         );
         return Err(2);
+    }
+    if prior_report.schema < crate::report::SCHEMA {
+        prior_report.refresh_verdict();
     }
     Ok(prior_report)
 }
@@ -1251,15 +1258,20 @@ fn dispatch(
                 profile_val.as_str().to_owned()
             };
 
+            let verdict =
+                crate::report::Verdict::for_plan(&scope.summary, planned.len(), unautomated_drift);
             let plan_report = PlanReport {
                 schema: 1,
+                complete: scope.summary.is_complete(),
+                status: verdict.status,
+                statement: verdict.statement.to_owned(),
+                next: verdict.next.to_owned(),
                 profile: profile_name,
                 workload,
                 platform: host.platform.as_str().to_owned(),
                 planned_changes: planned.len(),
                 evaluated: scope.summary.evaluated(),
                 could_not_be_established: scope.summary.concealed(),
-                complete: scope.summary.is_complete(),
                 unresolved_controls: scope.unresolved_controls,
                 unautomated_drift,
                 requires_elevation_drift,

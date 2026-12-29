@@ -223,16 +223,19 @@ than being inlined into every result.
 Tier selection changes how much of each result is emitted. It never changes
 which controls are included, and it never changes an outcome.
 
-## Check report schema 2
+## Check report schema 3
 
-The check report `schema` field is 2. Schema 1 consumers must not parse a
-schema 2 document as schema 1. This release does not emit both.
-
-Schema 2 adds a shared `sources` table and, on each result, the facts needed
-to explain that result without probing again:
+The check report `schema` field is 3. Schema 3 extends schema 2 with three
+top-level verdict fields derived from the same full-scope summary as
+`exit_code()` and the text renderer (`status`, `statement`, and `next`).
+Schema 2 saved reports remain accepted by `--compare` and MCP `compare`;
+schema 1 and unsupported future versions are rejected.
 
 | Field | Meaning |
 |---|---|
+| `status` | Explicit machine-readable status mirroring exit codes `0`, `1`, and `3`: `"ok"`, `"drift"`, or `"incomplete"`. `"incomplete"` always wins over `"drift"`. |
+| `statement` | Grounded summary sentence derived from the full-scope summary counts, never claiming all-clear on incomplete, zero-evaluated, denied, or error checks. |
+| `next` | Concise next-step guidance consistent with `status`. |
 | `sources` | Compiled public `{url, claim, reviewed}` rows in first-seen catalogue order. Claims are whitespace-collapsed public text. |
 | `policy_mode` | `enforce`, `review`, or `ignore`. |
 | `desired` | Compiled preference. Not a claim about the host. |
@@ -314,7 +317,8 @@ requirement, not a side effect.
 ```
 
 Values, digests, and versions above are illustrative, not the live check
-schema. The live check contract is schema 2, described above. Plan, apply,
+schema. The live check contract is schema 3 (backward-compatible with schema 2
+baselines in `--compare`), described above. Plan, apply,
 rollback, recommend, simulate, and journal documents remain schema 1.
 
 ## Cleanup progress (additive schema 1 fields)

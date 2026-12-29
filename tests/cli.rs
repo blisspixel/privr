@@ -119,7 +119,10 @@ fn check_emits_a_versioned_json_report() {
     command
         .args(["check", "--format", "json"])
         .assert()
-        .stdout(predicate::str::contains("\"schema\": 2"))
+        .stdout(predicate::str::contains("\"schema\": 3"))
+        .stdout(predicate::str::contains("\"status\":"))
+        .stdout(predicate::str::contains("\"statement\":"))
+        .stdout(predicate::str::contains("\"next\":"))
         .stdout(predicate::str::contains("\"profile\": \"strict\""))
         .stdout(predicate::str::contains("\"summary\""))
         .stdout(predicate::str::contains("\"results\""));
@@ -462,7 +465,7 @@ fn check_cli_with_section_filter() {
             "--all",
         ])
         .assert()
-        .stdout(predicate::str::contains("\"schema\": 2"));
+        .stdout(predicate::str::contains("\"schema\": 3"));
 }
 
 #[test]
@@ -1615,7 +1618,10 @@ fn check_compare_format_json_emits_structured_comparison() {
     let cmp_output = String::from_utf8(assert_cmp.get_output().stdout.clone()).expect("utf-8");
     let parsed: serde_json::Value =
         serde_json::from_str(&cmp_output).expect("valid comparison json");
-    assert_eq!(parsed["schema"], 2);
+    assert_eq!(parsed["schema"], 3);
+    assert!(parsed["status"].is_string());
+    assert!(parsed["statement"].is_string());
+    assert!(parsed["next"].is_string());
     assert!(parsed["prior"].is_object());
     assert!(parsed["current"].is_object());
     assert!(parsed["regressions"].is_array());

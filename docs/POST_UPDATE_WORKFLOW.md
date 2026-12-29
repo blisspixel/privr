@@ -48,9 +48,9 @@ privr check --all --compare /path/to/baseline.json --format json
 
 The same comparison works through the read-only MCP tool `privr_check` by
 passing the absolute local baseline file path (or inline JSON) in its `compare`
-argument. Both CLI `--compare` and MCP `privr_check` require the current report
-schema (`schema: 2`) and refuse mismatched schemas rather than misinterpreting
-an older or newer format.
+argument. Both CLI `--compare` and MCP `privr_check` accept current schema 3
+and prior schema 2 reports and refuse unsupported older or newer formats rather
+than misinterpreting them.
 
 ### Reading the comparison output
 
@@ -192,8 +192,8 @@ and unload with `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/local.pri
   `unchanged_drift`, and `3` when incomplete). Automated scripts should inspect
   `regressions`, `lost_visibility`, `removed`, and `platform_upgraded` in the
   JSON output rather than alerting solely on a non-zero exit code.
-- **Schema upgrades:** Saved reports are validated against the current report
-  schema (`schema: 2`). After a `privr` release that increments the report
-  schema, generate a fresh baseline file.
+- **Schema upgrades:** Saved reports are validated against supported comparison
+  schemas (`schema: 2` or `schema: 3`). After a future `privr` release that
+  retires an older schema, generate a fresh baseline file.
 - **Platform maturity:** Windows checks are the most complete; Linux and macOS
   checks remain experimental (see [ROADMAP.md](../ROADMAP.md#current-state)).

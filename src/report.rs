@@ -1609,6 +1609,14 @@ pub(crate) fn render_cleanup_preview(
         out.push('\n');
     }
 
+    let any_cache_selected = items.iter().any(|item| {
+        item.selected
+            && item.native_handoff.is_none()
+            && (matches!(
+                item.category,
+                BrowserCache | PackageCache | AppCache | ThumbnailCache | ShaderCache
+            ) || item.id == "windows.residue.delivery-optimization")
+    });
     let mut notes = vec!["Deletion is permanent.".to_owned()];
     if !details {
         if items
@@ -1628,12 +1636,20 @@ pub(crate) fn render_cleanup_preview(
         }
         if packages {
             notes.push(
-                "Caches rebuild. Packages may need downloading again. Use --polite to keep them."
+                "Caches rebuild on next launch or build, so lasting free space can be smaller than this preview. Packages may need downloading again. Use --polite to keep them."
                     .to_owned(),
             );
         } else if caches {
-            notes.push("Caches rebuild and may need downloads.".to_owned());
+            notes.push(
+                "Caches rebuild on next launch, so lasting free space can be smaller than this preview and resources may need downloads."
+                    .to_owned(),
+            );
         }
+    } else if any_cache_selected {
+        notes.push(
+            "Caches rebuild on next launch or build, so lasting free space can be smaller than this preview."
+                .to_owned(),
+        );
     }
     if items.iter().any(|item| {
         item.selected && item.category == crate::model::residue::ResidueCategory::RecentActivity
@@ -5201,5 +5217,69 @@ mod tests {
         assert!(rendered_handoff.contains(
             "Native browser UI handoff required (not deleted by privr): browser.history.firefox."
         ));
+    }
+
+    #[test]
+    fn cleanup_preview_explains_cache_regrowth_in_brief_and_detailed_views() {
+        use crate::model::residue::{PurgeMode, ResidueCategory, ResiduePreviewItem, ResidueRisk};
+        let items = vec![
+            ResiduePreviewItem {
+                id: "dev.residue.cargo-cache".to_owned(),
+                title: "Cargo package cache".to_owned(),
+                category: ResidueCategory::PackageCache,
+                trade_off: "Cargo will download crates again when needed.".to_owned(),
+                path_display: "~/.cargo/registry/cache".to_owned(),
+                file_count: 10,
+                size_bytes: 163_840,
+                selected: true,
+                retained_reason: None,
+                requires_risk_ack: false,
+                requires_elevation: false,
+                risk: ResidueRisk::SafeCache,
+                sync_warning: None,
+                native_handoff: None,
+            },
+            ResiduePreviewItem {
+                id: "browser.residue.firefox-cache".to_owned(),
+                title: "Firefox web cache".to_owned(),
+                category: ResidueCategory::BrowserCache,
+                trade_off: "Pages will reload cached assets.".to_owned(),
+                path_display: "Firefox cache2".to_owned(),
+                file_count: 5,
+                size_bytes: 81_920,
+                selected: true,
+                retained_reason: None,
+                requires_risk_ack: false,
+                requires_elevation: false,
+                risk: ResidueRisk::SafeCache,
+                sync_warning: None,
+                native_handoff: None,
+            },
+        ];
+
+        let brief = render_cleanup_preview(
+            &Ui::plain(),
+            PurgeMode::Aggressive,
+            &items,
+            None,
+            true,
+            false,
+        );
+        let brief_norm: String = brief.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(brief_norm.contains("Deletion is permanent."));
+        assert!(brief_norm.contains("lasting free space can be smaller than this preview"));
+        assert!(brief_norm.contains("Packages may need downloading again."));
+
+        let detailed = render_cleanup_preview(
+            &Ui::plain(),
+            PurgeMode::Aggressive,
+            &items,
+            None,
+            true,
+            true,
+        );
+        let detailed_norm: String = detailed.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(detailed_norm.contains("Deletion is permanent."));
+        assert!(detailed_norm.contains("lasting free space can be smaller than this preview"));
     }
 }

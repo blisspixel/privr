@@ -1919,20 +1919,32 @@ fn load_mcp_policy(arg: &str) -> Result<crate::policy::CustomPolicy, (i64, Strin
 
 /// Load a client-supplied `compare` argument: inline JSON or a local file.
 fn load_mcp_comparison(arg: &str) -> Result<crate::report::Report, (i64, String)> {
-    if arg.trim_start().starts_with('{') {
-        return serde_json::from_str(arg)
-            .map_err(|e| (-32602, format!("Malformed comparison report JSON: {e}")));
-    }
-    let content = read_mcp_file(arg, "comparison report file")?;
-    serde_json::from_str(&content).map_err(|error| {
-        (
+    let prior_report: crate::report::Report = if arg.trim_start().starts_with('{') {
+        serde_json::from_str(arg)
+            .map_err(|e| (-32602, format!("Malformed comparison report JSON: {e}")))?
+    } else {
+        let content = read_mcp_file(arg, "comparison report file")?;
+        serde_json::from_str(&content).map_err(|error| {
+            (
+                -32602,
+                format!(
+                    "comparison report file is not a valid privr report (JSON) at line {}",
+                    error.line()
+                ),
+            )
+        })?
+    };
+    if prior_report.schema != crate::report::SCHEMA {
+        return Err((
             -32602,
             format!(
-                "comparison report file is not a valid privr report (JSON) at line {}",
-                error.line()
+                "Unsupported comparison report schema {} (expected schema {})",
+                prior_report.schema,
+                crate::report::SCHEMA
             ),
-        )
-    })
+        ));
+    }
+    Ok(prior_report)
 }
 
 fn read_mcp_file(arg: &str, what: &str) -> Result<String, (i64, String)> {
@@ -4053,6 +4065,76 @@ expires = "2029-01-01"
         let parsed: Value = serde_json::from_str(text).expect("valid comparison json");
         assert!(parsed.get("regressions").is_some());
         assert_eq!(parsed["platform_upgraded"], true);
+    }
+
+    #[test]
+    fn test_privr_check_compare_rejects_mismatched_schema() {
+        let host = crate::platform::discover();
+        let mut prior = crate::report::Report::build_filtered(
+            &host,
+            "baseline",
+            &["windows.delivery-optimization.mode".to_string()],
+            &[],
+        );
+        prior.schema = crate::report::SCHEMA.saturating_sub(1);
+        let inline_old = serde_json::to_string(&prior).expect("serialize old schema report");
+
+        let (code, msg) = super::load_mcp_comparison(&inline_old)
+            .expect_err("inline mismatched schema must be rejected");
+        assert_eq!(code, -32602);
+        assert!(
+            msg.contains("Unsupported comparison report schema"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains(&format!("expected schema {}", crate::report::SCHEMA)),
+            "{msg}"
+        );
+
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "privr_check",
+                "arguments": {
+                    "control": "windows.delivery-optimization.mode",
+                    "compare": inline_old
+                }
+            }
+        });
+        let res = super::handle_message(&req, false, &mut Vec::new()).expect("response");
+        assert_eq!(res["result"]["isError"], true);
+        let err_text = res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            err_text.contains("Unsupported comparison report schema"),
+            "{err_text}"
+        );
+
+        prior.schema = crate::report::SCHEMA.saturating_add(1);
+        let future_bytes = serde_json::to_vec(&prior).expect("serialize future schema report");
+        let scratch_dir =
+            std::env::temp_dir().join(format!("privr-mcp-schema-test-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch_dir).expect("create temp dir");
+        let file_path = scratch_dir.join("future-schema-report.json");
+        std::fs::write(&file_path, &future_bytes).expect("write report");
+
+        let (file_code, file_msg) = super::load_mcp_comparison(file_path.to_str().expect("utf-8"))
+            .expect_err("file mismatched schema must be rejected");
+        let _ = std::fs::remove_file(&file_path);
+        let _ = std::fs::remove_dir(&scratch_dir);
+
+        assert_eq!(file_code, -32602);
+        assert!(
+            file_msg.contains("Unsupported comparison report schema"),
+            "{file_msg}"
+        );
+        assert!(
+            file_msg.contains(&format!("expected schema {}", crate::report::SCHEMA)),
+            "{file_msg}"
+        );
     }
 
     #[test]

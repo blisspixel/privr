@@ -4,7 +4,7 @@
 //! its privacy relevance, trade-offs, and eligibility for polite retention.
 //! No target path or deletion rule is accepted from outside the binary.
 
-use crate::model::residue::{PurgeMode, ResidueCategory, ResidueSpec};
+use crate::model::residue::{PurgeMode, ResidueCategory, ResidueRisk, ResidueSpec};
 
 /// The compiled list of supported Windows residue targets.
 pub static WINDOWS_RESIDUE_TARGETS: &[ResidueSpec] = &[ResidueSpec {
@@ -16,7 +16,187 @@ pub static WINDOWS_RESIDUE_TARGETS: &[ResidueSpec] = &[ResidueSpec {
     polite_retained: false,
     requires_risk_ack: false,
     requires_elevation: false,
+    risk: ResidueRisk::SafeCache,
+    explicit_only: false,
+    sync_warning: None,
+    native_handoff: None,
 }];
+
+fn default_risk_for(category: ResidueCategory) -> ResidueRisk {
+    match category {
+        ResidueCategory::RecentActivity => ResidueRisk::LocalHistory,
+        ResidueCategory::BrowserHistory => ResidueRisk::BrowserHistorySyncRisk,
+        ResidueCategory::BrowserSiteData => ResidueRisk::SiteDataSignOutRisk,
+        ResidueCategory::SystemMaintenance => ResidueRisk::SystemMaintenance,
+        _ => ResidueRisk::SafeCache,
+    }
+}
+
+fn residue_spec(
+    id: &str,
+    title: &str,
+    category: ResidueCategory,
+    description: &str,
+    trade_off: &str,
+    polite_retained: bool,
+    requires_elevation: bool,
+) -> ResidueSpec {
+    ResidueSpec {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        category,
+        description: description.to_owned(),
+        trade_off: trade_off.to_owned(),
+        polite_retained,
+        requires_risk_ack: false,
+        requires_elevation,
+        risk: default_risk_for(category),
+        explicit_only: false,
+        sync_warning: None,
+        native_handoff: None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BrowserKind {
+    Firefox,
+    Chrome,
+    #[cfg(not(target_os = "macos"))]
+    Chromium,
+    Brave,
+    Edge,
+    #[cfg(target_os = "macos")]
+    Safari,
+}
+
+fn browser_handoff_targets(browsers: &[BrowserKind]) -> Vec<ResidueSpec> {
+    let mut specs = Vec::with_capacity(browsers.len() * 2);
+    for &browser in browsers {
+        let (
+            slug,
+            history_title,
+            history_desc,
+            history_tradeoff,
+            history_sync,
+            history_handoff,
+            site_title,
+            site_desc,
+            site_tradeoff,
+            site_sync,
+            site_handoff,
+        ) = match browser {
+            BrowserKind::Firefox => (
+                "firefox",
+                "Firefox browsing and download history",
+                "Browsing and download history stored in Firefox profile databases (places.sqlite, which also stores bookmarks). Download history is distinct from downloaded files.",
+                "Removes visited URL history and address bar suggestions. Preserves bookmarks, saved passwords, extensions, and downloaded files; privr refuses direct SQLite edits and hands off to Firefox.",
+                "Firefox Sync can synchronize browsing history across signed-in devices. Verify Firefox Sync settings first if you want local-only history removal.",
+                "Open Firefox > Settings > Privacy & Security > History > Clear History, choose a time range, and select only Browsing & download history (keeps bookmarks, passwords, extensions, and downloaded files).",
+                "Firefox cookies and site data",
+                "Cookies, active website sessions, localStorage, IndexedDB, and persistent site storage in Firefox profiles (cookies.sqlite, storage/default/).",
+                "Signs you out of websites and permanently erases unsynced offline web-app data and per-site preferences. Preserves passwords, bookmarks, and extensions; privr refuses direct database or encrypted-store edits and hands off to Firefox.",
+                "Clearing cookies and site data signs out active web sessions and can erase unsynced offline web-app data in this profile. Use Manage Data for per-site exceptions.",
+                "Open Firefox > Settings > Privacy & Security > Cookies and Site Data > Clear Data (or Manage Data for per-site exceptions), and select Cookies and site data only when you accept signing out and clearing offline site storage.",
+            ),
+            BrowserKind::Chrome => (
+                "chrome",
+                "Chrome browsing and download history",
+                "Browsing and download history stored in Chrome profile databases (History, Visited Links). Download history is distinct from downloaded files.",
+                "Removes visited URL history and address bar suggestions. Preserves passwords, bookmarks, extensions, and downloaded files; privr refuses direct browser database edits and hands off to Chrome.",
+                "Chrome Sync may delete browsing history from your Google Account and other signed-in devices. Pause or turn off Chrome Sync first if you want local-only removal.",
+                "Open Chrome > Settings > Privacy and security > Delete browsing data, choose a time range, and select only Browsing history and Download history (keeps downloaded files, passwords, bookmarks, and extensions).",
+                "Chrome cookies and site data",
+                "Cookies, active sessions, localStorage, IndexedDB, and persistent site storage in Chrome profiles (Cookies, Network/Cookies, Local Storage, IndexedDB, Session Storage).",
+                "Signs you out of websites and permanently erases unsynced offline web-app data. Preserves passwords, bookmarks, and extensions; privr refuses direct database or encrypted-store edits and hands off to Chrome.",
+                "Verify whether you are signed into Chrome before clearing site data; clearing cookies signs out active web sessions and removes localStorage and IndexedDB in this profile.",
+                "Open Chrome > Settings > Privacy and security > Delete browsing data (or Site settings > View permissions and data stored across sites for per-site exceptions), and select Cookies and other site data only when you accept signing out.",
+            ),
+            #[cfg(not(target_os = "macos"))]
+            BrowserKind::Chromium => (
+                "chromium",
+                "Chromium browsing and download history",
+                "Browsing and download history stored in Chromium profile databases (History, Visited Links). Download history is distinct from downloaded files.",
+                "Removes visited URL history and address bar suggestions. Preserves passwords, bookmarks, extensions, and downloaded files; privr refuses direct browser database edits and hands off to Chromium.",
+                "If account sync is enabled in this Chromium build, deleting history may propagate to other synced devices. Confirm local-only profile scope first.",
+                "Open Chromium > Settings > Privacy and security > Delete browsing data, choose a time range, and select only Browsing history and Download history (keeps downloaded files, passwords, bookmarks, and extensions).",
+                "Chromium cookies and site data",
+                "Cookies, active sessions, localStorage, IndexedDB, and persistent site storage in Chromium profiles (Cookies, Network/Cookies, Local Storage, IndexedDB, Session Storage).",
+                "Signs you out of websites and permanently erases unsynced offline web-app data. Preserves passwords, bookmarks, and extensions; privr refuses direct database or encrypted-store edits and hands off to Chromium.",
+                "Clearing cookies and site storage signs out active web sessions and removes offline site storage in this profile. Use Site settings for per-site exceptions.",
+                "Open Chromium > Settings > Privacy and security > Delete browsing data (or Site settings > View permissions and data stored across sites for per-site exceptions), and select Cookies and other site data only when you accept signing out.",
+            ),
+            BrowserKind::Brave => (
+                "brave",
+                "Brave browsing and download history",
+                "Browsing and download history stored in Brave profile databases (History, Visited Links). Download history is distinct from downloaded files.",
+                "Removes visited URL history and address bar suggestions. Preserves Shields settings, passwords, bookmarks, extensions, and downloaded files; privr refuses direct database edits and hands off to Brave.",
+                "Brave Sync chains can synchronize browsing history across linked devices. Confirm Brave Sync settings before clearing history if you want local-only removal.",
+                "Open Brave > Settings > Privacy and security > Delete browsing data, choose a time range, and select only Browsing history and Download history (keeps downloaded files, Shields settings, passwords, and bookmarks).",
+                "Brave cookies and site data",
+                "Cookies, active sessions, localStorage, IndexedDB, and persistent site storage in Brave profiles (Cookies, Network/Cookies, Local Storage, IndexedDB, Session Storage).",
+                "Signs you out of websites and permanently erases unsynced offline web-app data. Preserves Shields settings, passwords, bookmarks, and extensions; privr refuses direct database or encrypted-store edits and hands off to Brave.",
+                "Clearing cookies and site storage signs out active web sessions and erases offline web-app storage in this profile. Use Site and Shields Settings for per-site exceptions.",
+                "Open Brave > Settings > Privacy and security > Delete browsing data (or Site and Shields Settings > View permissions and data stored across sites for per-site exceptions), and select Cookies and other site data only when you accept signing out.",
+            ),
+            BrowserKind::Edge => (
+                "edge",
+                "Edge browsing and download history",
+                "Browsing and download history stored in Microsoft Edge profile databases (History, Visited Links). Download history is distinct from downloaded files.",
+                "Removes visited URL history and address bar suggestions. Preserves passwords, favorites, extensions, and downloaded files; privr refuses direct browser database edits and hands off to Edge.",
+                "Microsoft Edge Sync can propagate history deletion across signed-in devices. Turn off Edge Sync before clearing history if you want local-only removal.",
+                "Open Edge > Settings > Privacy, search, and services > Clear browsing data > Choose what to clear, select only Browsing history and Download history, and turn off Edge Sync first for local-only clearing.",
+                "Edge cookies and site data",
+                "Cookies, active sessions, localStorage, IndexedDB, and persistent site storage in Microsoft Edge profiles (Cookies, Network/Cookies, Local Storage, IndexedDB, Session Storage).",
+                "Signs you out of websites and permanently erases unsynced offline web-app data. Preserves passwords, favorites, and extensions; privr refuses direct database or encrypted-store edits and hands off to Edge.",
+                "Clearing cookies and site data signs out active web sessions and can remove offline web-app state. Use Manage and delete cookies and site data for per-site exceptions.",
+                "Open Edge > Settings > Privacy, search, and services > Clear browsing data > Choose what to clear (or Cookies and site permissions > Manage and delete cookies and site data for per-site exceptions), and select Cookies and other site data only when you accept signing out.",
+            ),
+            #[cfg(target_os = "macos")]
+            BrowserKind::Safari => (
+                "safari",
+                "Safari browsing and download history",
+                "Browsing and download history stored by Safari (~/Library/Safari/History.db). Download history is distinct from downloaded files.",
+                "Removes visited URL history and top-hit suggestions. Preserves passwords, bookmarks, extensions, and downloaded files; privr refuses direct database edits and hands off to Safari.",
+                "Safari history can sync through iCloud across devices signed into the same Apple Account (per Apple support documentation). Check iCloud Safari sync settings first to avoid propagating history deletion to other devices.",
+                "Open Safari > History > Clear History after checking System Settings > Apple Account > iCloud > Safari so deletion does not unexpectedly propagate across synced devices.",
+                "Safari cookies and site data",
+                "Cookies, active website sessions, localStorage, IndexedDB, and persistent website data managed by Safari and WebKit.",
+                "Signs you out of websites and permanently erases unsynced offline web-app data. Preserves Keychain passwords, bookmarks, and extensions; privr refuses direct encrypted-store or database edits and hands off to Safari.",
+                "Clearing website data removes cookies, localStorage, and IndexedDB and signs you out of active sites. Use Manage Website Data for per-site exceptions.",
+                "Open Safari > Settings > Privacy > Manage Website Data, and remove specific sites or all website data only when you accept signing out and clearing offline site storage.",
+            ),
+        };
+        specs.push(ResidueSpec {
+            id: format!("browser.history.{slug}"),
+            title: history_title.to_owned(),
+            category: ResidueCategory::BrowserHistory,
+            description: history_desc.to_owned(),
+            trade_off: history_tradeoff.to_owned(),
+            polite_retained: true,
+            requires_risk_ack: true,
+            requires_elevation: false,
+            risk: ResidueRisk::BrowserHistorySyncRisk,
+            explicit_only: true,
+            sync_warning: Some(history_sync.to_owned()),
+            native_handoff: Some(history_handoff.to_owned()),
+        });
+        specs.push(ResidueSpec {
+            id: format!("browser.site-data.{slug}"),
+            title: site_title.to_owned(),
+            category: ResidueCategory::BrowserSiteData,
+            description: site_desc.to_owned(),
+            trade_off: site_tradeoff.to_owned(),
+            polite_retained: true,
+            requires_risk_ack: true,
+            requires_elevation: false,
+            risk: ResidueRisk::SiteDataSignOutRisk,
+            explicit_only: true,
+            sync_warning: Some(site_sync.to_owned()),
+            native_handoff: Some(site_handoff.to_owned()),
+        });
+    }
+    specs
+}
 
 /// Returns all reviewed residue target specifications for the current platform.
 pub fn compiled_residue_targets() -> Vec<ResidueSpec> {
@@ -40,660 +220,620 @@ pub fn compiled_residue_targets() -> Vec<ResidueSpec> {
 
 #[cfg(windows)]
 fn windows_targets() -> Vec<ResidueSpec> {
-    vec![
-        ResidueSpec {
-            id: "windows.residue.temp".to_owned(),
-            title: "User temporary files".to_owned(),
-            category: ResidueCategory::TemporaryFiles,
-            description: "Writable files last modified at least seven days ago in the standard user Temp folder. Custom TEMP and TMP locations are excluded.".to_owned(),
-            trade_off: "Close applications and finish installations first. All folders stay in place, as do files modified within the last week.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "windows.residue.crash-dumps".to_owned(),
-            title: "Application crash dumps".to_owned(),
-            category: ResidueCategory::CrashDumps,
-            description: "Memory dump files (*.dmp) written by Windows Error Reporting when applications crash.".to_owned(),
-            trade_off: "Removes diagnostic post-mortem information for recently crashed applications.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "windows.residue.thumbnail-cache".to_owned(),
-            title: "File Explorer thumbnail cache".to_owned(),
-            category: ResidueCategory::ThumbnailCache,
-            description: "Cached thumbnail preview databases (thumbcache_*.db) created by Windows Explorer.".to_owned(),
-            trade_off: "Explorer will momentarily regenerate previews when browsing picture and video folders.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "windows.residue.directx-shader".to_owned(),
-            title: "DirectX shader cache".to_owned(),
-            category: ResidueCategory::ShaderCache,
-            description: "Precompiled graphics shader cache files in D3DSCache.".to_owned(),
-            trade_off: "3D applications and games will recompile shaders on their next launch.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.edge-cache".to_owned(),
-            title: "Microsoft Edge web cache".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page resources, images, and script bytecode for Microsoft Edge.".to_owned(),
-            trade_off: "Visited websites will re-download images and resources; logins and cookies are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.chrome-cache".to_owned(),
-            title: "Google Chrome web cache".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page resources, images, and script bytecode for Google Chrome.".to_owned(),
-            trade_off: "Visited websites will re-download images and resources; logins and cookies are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "app.residue.discord".to_owned(),
-            title: "Discord media cache".to_owned(),
-            category: ResidueCategory::AppCache,
-            description: "Cached avatars, embedded images, and media attachments from Discord.".to_owned(),
-            trade_off: "Media in channels will be re-downloaded when viewed; account and session state are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "ai.residue.claude".to_owned(),
-            title: "Claude desktop and agent cache".to_owned(),
-            category: ResidueCategory::AgentResidue,
-            description: "Temporary clipboard paste caches, shell snapshots, debug traces, and Electron web cache.".to_owned(),
-            trade_off: "Cached UI assets will reload; credentials, active sessions, and conversation history are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "ai.residue.codex".to_owned(),
-            title: "Codex temporary files and debug logs".to_owned(),
-            category: ResidueCategory::AgentResidue,
-            description: "Scratch temporary files in .tmp, web cache, and dated sandbox execution logs.".to_owned(),
-            trade_off: "Temporary sandbox scratchpads are removed; chat history and credentials are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "windows.residue.recent-files".to_owned(),
-            title: "Windows recent items and Jump Lists".to_owned(),
-            category: ResidueCategory::RecentActivity,
-            description: "Recent document shortcut links (.lnk) and taskbar Jump List tracking databases (AutomaticDestinations).".to_owned(),
-            trade_off: "Clears recent menus and Jump Lists, which can also lose pinned entries. Underlying documents stay in place.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "windows.residue.inetcache".to_owned(),
-            title: "Windows temporary internet files".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Temporary internet files and cached web assets in INetCache.".to_owned(),
-            trade_off: "Cached web page assets from legacy Windows components and Office will reload.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "editor.residue.vscode".to_owned(),
-            title: "Visual Studio Code editor cache".to_owned(),
-            category: ResidueCategory::AppCache,
-            description: "Web cache and compiled bytecode in Code. Service worker storage stays in place.".to_owned(),
-            trade_off: "Extension web views and bytecode recompile on next use; user settings and projects are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "dev.residue.pip-cache".to_owned(),
-            title: "Python pip package cache".to_owned(),
-            category: ResidueCategory::PackageCache,
-            description: "Downloaded wheel archives and HTTP index cache for Python pip.".to_owned(),
-            trade_off: "Packages re-download from PyPI on next install; active virtualenvs are untouched.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "dev.residue.npm-cache".to_owned(),
-            title: "Node.js npm package cache".to_owned(),
-            category: ResidueCategory::PackageCache,
-            description: "Downloaded tarballs and index entries under npm-cache/_cacache.".to_owned(),
-            trade_off: "Packages re-download from npm registry on next install; node_modules directories are untouched.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "windows.residue.cryptnet-cache".to_owned(),
-            title: "CryptoAPI certificate URL cache".to_owned(),
-            category: ResidueCategory::RecentActivity,
-            description: "Cached certificate revocation (CRL/OCSP) queries that reveal domains and HTTPS endpoints contacted by the OS and background apps.".to_owned(),
-            trade_off: "Windows will re-query certificate revocation status on subsequent secure TLS connections.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "windows.residue.wer-reports".to_owned(),
-            title: "Windows Error Reporting archives and queues".to_owned(),
-            category: ResidueCategory::CrashDumps,
-            description: "Diagnostic error reports and crash metadata packages recording faulting binaries and memory offsets in WER.".to_owned(),
-            trade_off: "Removes historical crash telemetry packages prepared for submission to Microsoft.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.firefox-cache".to_owned(),
-            title: "Mozilla Firefox web cache".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page assets, images, and script bytecode for Mozilla Firefox.".to_owned(),
-            trade_off: "Visited websites will re-download images; logins, history, and cookies are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.brave-cache".to_owned(),
-            title: "Brave Browser web cache".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page assets and script bytecode for Brave Browser.".to_owned(),
-            trade_off: "Visited websites will re-download resources; logins, shields settings, and cookies are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "windows.residue.delivery-optimization".to_owned(),
-            title: "Windows Delivery Optimization peer cache".to_owned(),
-            category: ResidueCategory::TemporaryFiles,
-            description: "Cached peer-to-peer Windows update and application delivery chunks.".to_owned(),
-            trade_off: "Updates will re-download directly from Microsoft servers rather than local network peers.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "windows.residue.powershell-history".to_owned(),
-            title: "PowerShell console command history".to_owned(),
-            category: ResidueCategory::RecentActivity,
-            description: "Plaintext command history recorded by PSReadLine (ConsoleHost_history.txt), which frequently captures sensitive parameters and paths.".to_owned(),
-            trade_off: "Permanently removes saved ConsoleHost command recall. Close PowerShell first; open shells can rewrite history. Custom history paths and other hosts are not covered.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "windows.residue.activity-history".to_owned(),
-            title: "Windows Activity History database (Connected Devices Platform)".to_owned(),
-            category: ResidueCategory::RecentActivity,
-            description: "SQLite database logging chronological app launches, document access timestamps, and cross-device clipboard history payloads.".to_owned(),
-            trade_off: "Clears historical activity timeline and cross-device clipboard cache; system recreates an empty database.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "dev.residue.cargo-cache".to_owned(),
-            title: "Rust Cargo crate package cache".to_owned(),
-            category: ResidueCategory::PackageCache,
-            description: "Downloaded .crate archive packages cached by Cargo in the user profile.".to_owned(),
-            trade_off: "Cargo will re-download crates from the registry on next build if not already extracted in the project.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.chromium-cache".to_owned(),
-            title: "Chromium web cache (open-source)".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page assets and script bytecode for open-source Chromium builds.".to_owned(),
-            trade_off: "Visited websites will re-download assets; logins, cookies, and browsing history are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "windows.residue.icon-cache".to_owned(),
-            title: "Windows Explorer icon cache".to_owned(),
-            category: ResidueCategory::ThumbnailCache,
-            description: "Cached desktop and application icon preview databases (iconcache_*.db) created by File Explorer.".to_owned(),
-            trade_off: "Explorer will rebuild icon caches on demand as applications and shortcuts are viewed.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "dev.residue.nuget-cache".to_owned(),
-            title: "NuGet package and HTTP cache".to_owned(),
-            category: ResidueCategory::PackageCache,
-            description: "Cached .nupkg packages and HTTP response metadata in %LOCALAPPDATA%\\NuGet\\v3-cache.".to_owned(),
-            trade_off: "NuGet will re-download package metadata and packages on subsequent dotnet restore or build.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "dev.residue.go-cache".to_owned(),
-            title: "Go compiler build cache".to_owned(),
-            category: ResidueCategory::PackageCache,
-            description: "Cached compilation artifacts and test results in %LOCALAPPDATA%\\go-build.".to_owned(),
-            trade_off: "Go will recompile packages on subsequent go build or go test execution.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "windows.system.temp".to_owned(),
-            title: "Windows system temporary files".to_owned(),
-            category: ResidueCategory::SystemMaintenance,
-            description: "Machine-wide scratch files in %SystemRoot%\\Temp, of any age. Disk Cleanup removes only files older than seven days.".to_owned(),
-            trade_off: "Installers and services running now may re-create scratch files; files in use are skipped.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: true,
-        },
-        ResidueSpec {
-            id: "windows.system.update-download".to_owned(),
-            title: "Windows Update download cache".to_owned(),
-            category: ResidueCategory::SystemMaintenance,
-            description: "Downloaded update payloads in %SystemRoot%\\SoftwareDistribution\\Download.".to_owned(),
-            trade_off: "An update that is downloaded but not yet installed downloads again. Installed updates are unaffected.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: true,
-        },
-        ResidueSpec {
-            id: "windows.system.crash-dumps".to_owned(),
-            title: "System memory dumps and kernel reports".to_owned(),
-            category: ResidueCategory::SystemMaintenance,
-            description: "System crash dumps: %SystemRoot%\\MEMORY.DMP, %SystemRoot%\\Minidump, and %SystemRoot%\\LiveKernelReports.".to_owned(),
-            trade_off: "Removes the evidence needed to diagnose past blue screens and kernel hangs.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: true,
-        },
-        ResidueSpec {
-            id: "windows.system.error-reports".to_owned(),
-            title: "System Windows Error Reporting files".to_owned(),
-            category: ResidueCategory::SystemMaintenance,
-            description: "Machine-wide error report archives and queues in %ProgramData%\\Microsoft\\Windows\\WER.".to_owned(),
-            trade_off: "Removes queued and archived crash reports for all users and services.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: true,
-        },
-        ResidueSpec {
-            id: "windows.system.disk-cleanup".to_owned(),
-            title: "Windows Disk Cleanup (every system handler)".to_owned(),
-            category: ResidueCategory::SystemMaintenance,
-            description: "Runs the built-in Disk Cleanup (cleanmgr /sagerun) with every registered handler selected: Windows Update Cleanup, previous Windows installations (Windows.old), temporary setup and upgrade files, Recycle Bin, old device driver packages, Delivery Optimization files, Defender, error reports, memory dumps, setup and upgrade logs, language resources, ESD installation files, RetailDemo content, and more. Excludes the Downloads folder and File History backups, which are user files.".to_owned(),
-            trade_off: "Permanently empties the Recycle Bin. Removes Windows.old, so you cannot go back to the previous Windows version, and superseded update backups, so installed updates can no longer be uninstalled. Can take several minutes.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: true,
-        },
-    ]
+    let mut specs = vec![
+        residue_spec(
+            "windows.residue.temp",
+            "User temporary files",
+            ResidueCategory::TemporaryFiles,
+            "Writable files last modified at least seven days ago in the standard user Temp folder. Custom TEMP and TMP locations are excluded.",
+            "Close applications and finish installations first. All folders stay in place, as do files modified within the last week.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "windows.residue.crash-dumps",
+            "Application crash dumps",
+            ResidueCategory::CrashDumps,
+            "Memory dump files (*.dmp) written by Windows Error Reporting when applications crash.",
+            "Removes diagnostic post-mortem information for recently crashed applications.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "windows.residue.thumbnail-cache",
+            "File Explorer thumbnail cache",
+            ResidueCategory::ThumbnailCache,
+            "Cached thumbnail preview databases (thumbcache_*.db) created by Windows Explorer.",
+            "Explorer will momentarily regenerate previews when browsing picture and video folders.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "windows.residue.directx-shader",
+            "DirectX shader cache",
+            ResidueCategory::ShaderCache,
+            "Precompiled graphics shader cache files in D3DSCache.",
+            "3D applications and games will recompile shaders on their next launch.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.edge-cache",
+            "Microsoft Edge web cache",
+            ResidueCategory::BrowserCache,
+            "Cached web page resources, images, and script bytecode for Microsoft Edge.",
+            "Visited websites will re-download images and resources; logins, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.chrome-cache",
+            "Google Chrome web cache",
+            ResidueCategory::BrowserCache,
+            "Cached web page resources, images, and script bytecode for Google Chrome.",
+            "Visited websites will re-download images and resources; logins, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "app.residue.discord",
+            "Discord media cache",
+            ResidueCategory::AppCache,
+            "Cached avatars, embedded images, and media attachments from Discord.",
+            "Media in channels will be re-downloaded when viewed; account and session state are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "ai.residue.claude",
+            "Claude desktop and agent cache",
+            ResidueCategory::AgentResidue,
+            "Temporary clipboard paste caches, shell snapshots, debug traces, and Electron web cache.",
+            "Cached UI assets will reload; credentials, active sessions, and conversation history are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "ai.residue.codex",
+            "Codex temporary files and debug logs",
+            ResidueCategory::AgentResidue,
+            "Scratch temporary files in .tmp, web cache, and dated sandbox execution logs.",
+            "Temporary sandbox scratchpads are removed; chat history and credentials are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "windows.residue.recent-files",
+            "Windows recent items and Jump Lists",
+            ResidueCategory::RecentActivity,
+            "Recent document shortcut links (.lnk) and taskbar Jump List tracking databases (AutomaticDestinations).",
+            "Clears recent menus and Jump Lists, which can also lose pinned entries. Underlying documents stay in place.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "windows.residue.inetcache",
+            "Windows temporary internet files",
+            ResidueCategory::BrowserCache,
+            "Temporary internet files and cached web assets in INetCache.",
+            "Cached web page assets from legacy Windows components and Office will reload.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "editor.residue.vscode",
+            "Visual Studio Code editor cache",
+            ResidueCategory::AppCache,
+            "Web cache and compiled bytecode in Code. Service worker storage stays in place.",
+            "Extension web views and bytecode recompile on next use; user settings and projects are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "dev.residue.pip-cache",
+            "Python pip package cache",
+            ResidueCategory::PackageCache,
+            "Downloaded wheel archives and HTTP index cache for Python pip.",
+            "Packages re-download from PyPI on next install; active virtualenvs are untouched.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "dev.residue.npm-cache",
+            "Node.js npm package cache",
+            ResidueCategory::PackageCache,
+            "Downloaded tarballs and index entries under npm-cache/_cacache.",
+            "Packages re-download from npm registry on next install; node_modules directories are untouched.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "windows.residue.cryptnet-cache",
+            "CryptoAPI certificate URL cache",
+            ResidueCategory::RecentActivity,
+            "Cached certificate revocation (CRL/OCSP) queries that reveal domains and HTTPS endpoints contacted by the OS and background apps.",
+            "Windows will re-query certificate revocation status on subsequent secure TLS connections.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "windows.residue.wer-reports",
+            "Windows Error Reporting archives and queues",
+            ResidueCategory::CrashDumps,
+            "Diagnostic error reports and crash metadata packages recording faulting binaries and memory offsets in WER.",
+            "Removes historical crash telemetry packages prepared for submission to Microsoft.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.firefox-cache",
+            "Mozilla Firefox web cache",
+            ResidueCategory::BrowserCache,
+            "Cached web page assets, images, and script bytecode for Mozilla Firefox.",
+            "Visited websites will re-download images; logins, history, cookies, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.brave-cache",
+            "Brave Browser web cache",
+            ResidueCategory::BrowserCache,
+            "Cached web page assets and script bytecode for Brave Browser.",
+            "Visited websites will re-download resources; logins, shields settings, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "windows.residue.delivery-optimization",
+            "Windows Delivery Optimization peer cache",
+            ResidueCategory::TemporaryFiles,
+            "Cached peer-to-peer Windows update and application delivery chunks.",
+            "Updates will re-download directly from Microsoft servers rather than local network peers.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "windows.residue.powershell-history",
+            "PowerShell console command history",
+            ResidueCategory::RecentActivity,
+            "Plaintext command history recorded by PSReadLine (ConsoleHost_history.txt), which frequently captures sensitive parameters and paths.",
+            "Permanently removes saved ConsoleHost command recall. Close PowerShell first; open shells can rewrite history. Custom history paths and other hosts are not covered.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "windows.residue.activity-history",
+            "Windows Activity History database (Connected Devices Platform)",
+            ResidueCategory::RecentActivity,
+            "SQLite database logging chronological app launches, document access timestamps, and cross-device clipboard history payloads.",
+            "Clears historical activity timeline and cross-device clipboard cache; system recreates an empty database.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "dev.residue.cargo-cache",
+            "Rust Cargo crate package cache",
+            ResidueCategory::PackageCache,
+            "Downloaded .crate archive packages cached by Cargo in the user profile.",
+            "Cargo will re-download crates from the registry on next build if not already extracted in the project.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.chromium-cache",
+            "Chromium web cache (open-source)",
+            ResidueCategory::BrowserCache,
+            "Cached web page assets and script bytecode for open-source Chromium builds.",
+            "Visited websites will re-download assets; logins, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "windows.residue.icon-cache",
+            "Windows Explorer icon cache",
+            ResidueCategory::ThumbnailCache,
+            "Cached desktop and application icon preview databases (iconcache_*.db) created by File Explorer.",
+            "Explorer will rebuild icon caches on demand as applications and shortcuts are viewed.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "dev.residue.nuget-cache",
+            "NuGet package and HTTP cache",
+            ResidueCategory::PackageCache,
+            "Cached .nupkg packages and HTTP response metadata in %LOCALAPPDATA%\\NuGet\\v3-cache.",
+            "NuGet will re-download package metadata and packages on subsequent dotnet restore or build.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "dev.residue.go-cache",
+            "Go compiler build cache",
+            ResidueCategory::PackageCache,
+            "Cached compilation artifacts and test results in %LOCALAPPDATA%\\go-build.",
+            "Go will recompile packages on subsequent go build or go test execution.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "windows.system.temp",
+            "Windows system temporary files",
+            ResidueCategory::SystemMaintenance,
+            "Machine-wide scratch files in %SystemRoot%\\Temp, of any age. Disk Cleanup removes only files older than seven days.",
+            "Installers and services running now may re-create scratch files; files in use are skipped.",
+            false,
+            true,
+        ),
+        residue_spec(
+            "windows.system.update-download",
+            "Windows Update download cache",
+            ResidueCategory::SystemMaintenance,
+            "Downloaded update payloads in %SystemRoot%\\SoftwareDistribution\\Download.",
+            "An update that is downloaded but not yet installed downloads again. Installed updates are unaffected.",
+            false,
+            true,
+        ),
+        residue_spec(
+            "windows.system.crash-dumps",
+            "System memory dumps and kernel reports",
+            ResidueCategory::SystemMaintenance,
+            "System crash dumps: %SystemRoot%\\MEMORY.DMP, %SystemRoot%\\Minidump, and %SystemRoot%\\LiveKernelReports.",
+            "Removes the evidence needed to diagnose past blue screens and kernel hangs.",
+            false,
+            true,
+        ),
+        residue_spec(
+            "windows.system.error-reports",
+            "System Windows Error Reporting files",
+            ResidueCategory::SystemMaintenance,
+            "Machine-wide error report archives and queues in %ProgramData%\\Microsoft\\Windows\\WER.",
+            "Removes queued and archived crash reports for all users and services.",
+            false,
+            true,
+        ),
+        residue_spec(
+            "windows.system.disk-cleanup",
+            "Windows Disk Cleanup (every system handler)",
+            ResidueCategory::SystemMaintenance,
+            "Runs the built-in Disk Cleanup (cleanmgr /sagerun) with every registered handler selected: Windows Update Cleanup, previous Windows installations (Windows.old), temporary setup and upgrade files, Recycle Bin, old device driver packages, Delivery Optimization files, Defender, error reports, memory dumps, setup and upgrade logs, language resources, ESD installation files, RetailDemo content, and more. Excludes the Downloads folder and File History backups, which are user files.",
+            "Permanently empties the Recycle Bin. Removes Windows.old, so you cannot go back to the previous Windows version, and superseded update backups, so installed updates can no longer be uninstalled. Can take several minutes.",
+            true,
+            true,
+        ),
+    ];
+    specs.extend(browser_handoff_targets(&[
+        BrowserKind::Edge,
+        BrowserKind::Chrome,
+        BrowserKind::Firefox,
+        BrowserKind::Brave,
+        BrowserKind::Chromium,
+    ]));
+    specs
 }
 
 #[cfg(target_os = "linux")]
 fn linux_targets() -> Vec<ResidueSpec> {
-    vec![
-        ResidueSpec {
-            id: "linux.residue.thumbnails".to_owned(),
-            title: "FreeDesktop thumbnail cache".to_owned(),
-            category: ResidueCategory::ThumbnailCache,
-            description: "Cached thumbnail preview images ($XDG_CACHE_HOME/thumbnails) generated by desktop file managers.".to_owned(),
-            trade_off: "File managers will momentarily regenerate previews when browsing picture and video folders.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "linux.residue.mesa-shader".to_owned(),
-            title: "Mesa 3D graphics shader cache".to_owned(),
-            category: ResidueCategory::ShaderCache,
-            description: "Precompiled OpenGL and Vulkan pipeline shaders in $XDG_CACHE_HOME/mesa_shader_cache.".to_owned(),
-            trade_off: "3D applications and games will recompile shaders on their next launch.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "linux.residue.recent-files".to_owned(),
-            title: "GTK recently used files database".to_owned(),
-            category: ResidueCategory::RecentActivity,
-            description: "XML database logging opened file paths and applications in $XDG_DATA_HOME/recently-used.xbel.".to_owned(),
-            trade_off: "Clears GTK and desktop recent file lists; underlying files are untouched.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "linux.residue.powershell-history".to_owned(),
-            title: "PowerShell console command history".to_owned(),
-            category: ResidueCategory::RecentActivity,
-            description: "Plaintext command history recorded by PSReadLine in $XDG_DATA_HOME/powershell.".to_owned(),
-            trade_off: "Permanently removes saved ConsoleHost command recall. Close PowerShell first; open shells can rewrite history. Custom history paths and other hosts are not covered.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.firefox-cache".to_owned(),
-            title: "Mozilla Firefox web cache".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page assets, images, and script bytecode for Mozilla Firefox in $XDG_CACHE_HOME.".to_owned(),
-            trade_off: "Visited websites will re-download assets; logins, cookies, and browsing history are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.chrome-cache".to_owned(),
-            title: "Google Chrome web cache".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page resources, images, and script bytecode for Google Chrome.".to_owned(),
-            trade_off: "Visited websites will re-download resources; logins and cookies are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.chromium-cache".to_owned(),
-            title: "Chromium web cache (open-source)".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page assets and script bytecode for open-source Chromium builds.".to_owned(),
-            trade_off: "Visited websites will re-download assets; logins, cookies, and browsing history are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.brave-cache".to_owned(),
-            title: "Brave Browser web cache".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page assets and script bytecode for Brave Browser.".to_owned(),
-            trade_off: "Visited websites will re-download resources; logins, shields settings, and cookies are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.edge-cache".to_owned(),
-            title: "Microsoft Edge web cache".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page resources, images, and script bytecode for Microsoft Edge on Linux.".to_owned(),
-            trade_off: "Visited websites will re-download images and resources; logins and cookies are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "ai.residue.claude".to_owned(),
-            title: "Claude desktop and agent cache".to_owned(),
-            category: ResidueCategory::AgentResidue,
-            description: "Temporary clipboard paste caches, shell snapshots, and Electron web cache in ~/.claude and $XDG_CONFIG_HOME.".to_owned(),
-            trade_off: "Cached UI assets will reload; credentials, active sessions, and conversation history are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "ai.residue.codex".to_owned(),
-            title: "Codex temporary files and debug logs".to_owned(),
-            category: ResidueCategory::AgentResidue,
-            description: "Scratch temporary files in .tmp, web cache, and dated sandbox execution logs in ~/.codex and $XDG_CACHE_HOME/Codex.".to_owned(),
-            trade_off: "Temporary sandbox scratchpads and web caches are removed; chat history and credentials are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "editor.residue.vscode".to_owned(),
-            title: "Visual Studio Code editor cache".to_owned(),
-            category: ResidueCategory::AppCache,
-            description: "Compiled V8 bytecode, web view caches, and service worker storage in $XDG_CONFIG_HOME/Code.".to_owned(),
-            trade_off: "Extension web views and bytecode recompile on next use; user settings and projects are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "app.residue.discord".to_owned(),
-            title: "Discord media cache".to_owned(),
-            category: ResidueCategory::AppCache,
-            description: "Cached avatars, embedded images, and media attachments from Discord in $XDG_CONFIG_HOME/discord.".to_owned(),
-            trade_off: "Media in channels will be re-downloaded when viewed; account and session state are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "dev.residue.cargo-cache".to_owned(),
-            title: "Rust Cargo crate package cache".to_owned(),
-            category: ResidueCategory::PackageCache,
-            description: "Downloaded .crate archive packages cached by Cargo in ~/.cargo/registry/cache.".to_owned(),
-            trade_off: "Cargo will re-download crates from the registry on next build if not already extracted in the project.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "dev.residue.npm-cache".to_owned(),
-            title: "Node.js npm package cache".to_owned(),
-            category: ResidueCategory::PackageCache,
-            description: "Downloaded tarballs and index cache in ~/.npm/_cacache.".to_owned(),
-            trade_off: "Packages re-download from npm registry on next install; node_modules directories are untouched.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "dev.residue.pip-cache".to_owned(),
-            title: "Python pip package cache".to_owned(),
-            category: ResidueCategory::PackageCache,
-            description: "Downloaded wheel archives and HTTP index cache for Python pip in $XDG_CACHE_HOME/pip.".to_owned(),
-            trade_off: "Packages re-download from PyPI on next install; active virtualenvs are untouched.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "dev.residue.go-cache".to_owned(),
-            title: "Go compiler build cache".to_owned(),
-            category: ResidueCategory::PackageCache,
-            description: "Cached compilation artifacts and test results in $XDG_CACHE_HOME/go-build.".to_owned(),
-            trade_off: "Go will recompile packages on subsequent go build or go test execution.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-    ]
+    let mut specs = vec![
+        residue_spec(
+            "linux.residue.thumbnails",
+            "FreeDesktop thumbnail cache",
+            ResidueCategory::ThumbnailCache,
+            "Cached thumbnail preview images ($XDG_CACHE_HOME/thumbnails) generated by desktop file managers.",
+            "File managers will momentarily regenerate previews when browsing picture and video folders.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "linux.residue.mesa-shader",
+            "Mesa 3D graphics shader cache",
+            ResidueCategory::ShaderCache,
+            "Precompiled OpenGL and Vulkan pipeline shaders in $XDG_CACHE_HOME/mesa_shader_cache.",
+            "3D applications and games will recompile shaders on their next launch.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "linux.residue.recent-files",
+            "GTK recently used files database",
+            ResidueCategory::RecentActivity,
+            "XML database logging opened file paths and applications in $XDG_DATA_HOME/recently-used.xbel.",
+            "Clears GTK and desktop recent file lists; underlying files are untouched.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "linux.residue.powershell-history",
+            "PowerShell console command history",
+            ResidueCategory::RecentActivity,
+            "Plaintext command history recorded by PSReadLine in $XDG_DATA_HOME/powershell.",
+            "Permanently removes saved ConsoleHost command recall. Close PowerShell first; open shells can rewrite history. Custom history paths and other hosts are not covered.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.firefox-cache",
+            "Mozilla Firefox web cache",
+            ResidueCategory::BrowserCache,
+            "Cached web page assets, images, and script bytecode for Mozilla Firefox in $XDG_CACHE_HOME.",
+            "Visited websites will re-download assets; logins, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.chrome-cache",
+            "Google Chrome web cache",
+            ResidueCategory::BrowserCache,
+            "Cached web page resources, images, and script bytecode for Google Chrome.",
+            "Visited websites will re-download resources; logins, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.chromium-cache",
+            "Chromium web cache (open-source)",
+            ResidueCategory::BrowserCache,
+            "Cached web page assets and script bytecode for open-source Chromium builds.",
+            "Visited websites will re-download assets; logins, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.brave-cache",
+            "Brave Browser web cache",
+            ResidueCategory::BrowserCache,
+            "Cached web page assets and script bytecode for Brave Browser.",
+            "Visited websites will re-download resources; logins, shields settings, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.edge-cache",
+            "Microsoft Edge web cache",
+            ResidueCategory::BrowserCache,
+            "Cached web page resources, images, and script bytecode for Microsoft Edge on Linux.",
+            "Visited websites will re-download images and resources; logins, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "ai.residue.claude",
+            "Claude desktop and agent cache",
+            ResidueCategory::AgentResidue,
+            "Temporary clipboard paste caches, shell snapshots, and Electron web cache in ~/.claude and $XDG_CONFIG_HOME.",
+            "Cached UI assets will reload; credentials, active sessions, and conversation history are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "ai.residue.codex",
+            "Codex temporary files and debug logs",
+            ResidueCategory::AgentResidue,
+            "Scratch temporary files in .tmp, web cache, and dated sandbox execution logs in ~/.codex and $XDG_CACHE_HOME/Codex.",
+            "Temporary sandbox scratchpads and web caches are removed; chat history and credentials are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "editor.residue.vscode",
+            "Visual Studio Code editor cache",
+            ResidueCategory::AppCache,
+            "Compiled V8 bytecode, web view caches, and service worker storage in $XDG_CONFIG_HOME/Code.",
+            "Extension web views and bytecode recompile on next use; user settings and projects are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "app.residue.discord",
+            "Discord media cache",
+            ResidueCategory::AppCache,
+            "Cached avatars, embedded images, and media attachments from Discord in $XDG_CONFIG_HOME/discord.",
+            "Media in channels will be re-downloaded when viewed; account and session state are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "dev.residue.cargo-cache",
+            "Rust Cargo crate package cache",
+            ResidueCategory::PackageCache,
+            "Downloaded .crate archive packages cached by Cargo in ~/.cargo/registry/cache.",
+            "Cargo will re-download crates from the registry on next build if not already extracted in the project.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "dev.residue.npm-cache",
+            "Node.js npm package cache",
+            ResidueCategory::PackageCache,
+            "Downloaded tarballs and index cache in ~/.npm/_cacache.",
+            "Packages re-download from npm registry on next install; node_modules directories are untouched.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "dev.residue.pip-cache",
+            "Python pip package cache",
+            ResidueCategory::PackageCache,
+            "Downloaded wheel archives and HTTP index cache for Python pip in $XDG_CACHE_HOME/pip.",
+            "Packages re-download from PyPI on next install; active virtualenvs are untouched.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "dev.residue.go-cache",
+            "Go compiler build cache",
+            ResidueCategory::PackageCache,
+            "Cached compilation artifacts and test results in $XDG_CACHE_HOME/go-build.",
+            "Go will recompile packages on subsequent go build or go test execution.",
+            true,
+            false,
+        ),
+    ];
+    specs.extend(browser_handoff_targets(&[
+        BrowserKind::Firefox,
+        BrowserKind::Chrome,
+        BrowserKind::Chromium,
+        BrowserKind::Brave,
+        BrowserKind::Edge,
+    ]));
+    specs
 }
 
 #[cfg(target_os = "macos")]
 fn macos_targets() -> Vec<ResidueSpec> {
-    vec![
-        ResidueSpec {
-            id: "browser.residue.safari-cache".to_owned(),
-            title: "Apple Safari web cache".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page assets and script bytecode in ~/Library/Caches/com.apple.Safari.".to_owned(),
-            trade_off: "Visited websites will re-download assets; logins, cookies, and browsing history are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.chrome-cache".to_owned(),
-            title: "Google Chrome web cache".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page resources, images, and script bytecode for Google Chrome in ~/Library/Caches.".to_owned(),
-            trade_off: "Visited websites will re-download resources; logins and cookies are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.firefox-cache".to_owned(),
-            title: "Mozilla Firefox web cache".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page assets, images, and script bytecode for Mozilla Firefox in ~/Library/Caches.".to_owned(),
-            trade_off: "Visited websites will re-download assets; logins, cookies, and browsing history are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.brave-cache".to_owned(),
-            title: "Brave Browser web cache".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page assets and script bytecode for Brave Browser in ~/Library/Caches.".to_owned(),
-            trade_off: "Visited websites will re-download resources; logins, shields settings, and cookies are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "browser.residue.edge-cache".to_owned(),
-            title: "Microsoft Edge web cache".to_owned(),
-            category: ResidueCategory::BrowserCache,
-            description: "Cached web page resources, images, and script bytecode for Microsoft Edge on macOS.".to_owned(),
-            trade_off: "Visited websites will re-download images and resources; logins and cookies are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "ai.residue.claude".to_owned(),
-            title: "Claude desktop and agent cache".to_owned(),
-            category: ResidueCategory::AgentResidue,
-            description: "Temporary clipboard paste caches, shell snapshots, and Electron web cache in ~/.claude and ~/Library/Caches.".to_owned(),
-            trade_off: "Cached UI assets will reload; credentials, active sessions, and conversation history are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "ai.residue.codex".to_owned(),
-            title: "Codex temporary files and debug logs".to_owned(),
-            category: ResidueCategory::AgentResidue,
-            description: "Scratch temporary files in .tmp, web cache, and dated sandbox execution logs in ~/.codex.".to_owned(),
-            trade_off: "Temporary sandbox scratchpads are removed; chat history and credentials are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "editor.residue.vscode".to_owned(),
-            title: "Visual Studio Code editor cache".to_owned(),
-            category: ResidueCategory::AppCache,
-            description: "Compiled V8 bytecode, web view caches, and service worker storage in ~/Library/Caches/com.microsoft.VSCode.".to_owned(),
-            trade_off: "Extension web views and bytecode recompile on next use; user settings and projects are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "app.residue.discord".to_owned(),
-            title: "Discord media cache".to_owned(),
-            category: ResidueCategory::AppCache,
-            description: "Cached avatars, embedded images, and media attachments from Discord in ~/Library/Caches.".to_owned(),
-            trade_off: "Media in channels will be re-downloaded when viewed; account and session state are preserved.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "dev.residue.cargo-cache".to_owned(),
-            title: "Rust Cargo crate package cache".to_owned(),
-            category: ResidueCategory::PackageCache,
-            description: "Downloaded .crate archive packages cached by Cargo in ~/.cargo/registry/cache.".to_owned(),
-            trade_off: "Cargo will re-download crates from the registry on next build if not already extracted in the project.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "dev.residue.npm-cache".to_owned(),
-            title: "Node.js npm package cache".to_owned(),
-            category: ResidueCategory::PackageCache,
-            description: "Downloaded tarballs and index cache in ~/.npm/_cacache.".to_owned(),
-            trade_off: "Packages re-download from npm registry on next install; node_modules directories are untouched.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "dev.residue.pip-cache".to_owned(),
-            title: "Python pip package cache".to_owned(),
-            category: ResidueCategory::PackageCache,
-            description: "Downloaded wheel archives and HTTP index cache for Python pip in ~/Library/Caches/pip.".to_owned(),
-            trade_off: "Packages re-download from PyPI on next install; active virtualenvs are untouched.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "dev.residue.go-cache".to_owned(),
-            title: "Go compiler build cache".to_owned(),
-            category: ResidueCategory::PackageCache,
-            description: "Cached compilation artifacts and test results in ~/Library/Caches/go-build.".to_owned(),
-            trade_off: "Go will recompile packages on subsequent go build or go test execution.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "macos.residue.powershell-history".to_owned(),
-            title: "PowerShell console command history".to_owned(),
-            category: ResidueCategory::RecentActivity,
-            description: "Plaintext command history recorded by PSReadLine under XDG_DATA_HOME/powershell or ~/.local/share/powershell.".to_owned(),
-            trade_off: "Permanently removes saved ConsoleHost command recall. Close PowerShell first; open shells can rewrite history. Custom history paths and other hosts are not covered.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "macos.residue.diagnostic-reports".to_owned(),
-            title: "Diagnostic crash and error reports".to_owned(),
-            category: ResidueCategory::CrashDumps,
-            description: "Application crash logs and diagnostic reports in ~/Library/Logs/DiagnosticReports.".to_owned(),
-            trade_off: "Removes historical crash telemetry and diagnostic traces for third-party applications.".to_owned(),
-            polite_retained: false,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-        ResidueSpec {
-            id: "macos.residue.quicklook".to_owned(),
-            title: "Quick Look thumbnail preview cache".to_owned(),
-            category: ResidueCategory::ThumbnailCache,
-            description: "Cached thumbnail previews generated by Quick Look in ~/Library/Caches/com.apple.QuickLook.thumbnailcache.".to_owned(),
-            trade_off: "Finder momentarily regenerates previews when browsing folders with Quick Look.".to_owned(),
-            polite_retained: true,
-            requires_risk_ack: false,
-            requires_elevation: false,
-        },
-    ]
+    let mut specs = vec![
+        residue_spec(
+            "browser.residue.safari-cache",
+            "Apple Safari web cache",
+            ResidueCategory::BrowserCache,
+            "Cached web page assets and script bytecode in ~/Library/Caches/com.apple.Safari.",
+            "Visited websites will re-download assets; logins, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.chrome-cache",
+            "Google Chrome web cache",
+            ResidueCategory::BrowserCache,
+            "Cached web page resources, images, and script bytecode for Google Chrome in ~/Library/Caches.",
+            "Visited websites will re-download resources; logins, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.firefox-cache",
+            "Mozilla Firefox web cache",
+            ResidueCategory::BrowserCache,
+            "Cached web page assets, images, and script bytecode for Mozilla Firefox in ~/Library/Caches.",
+            "Visited websites will re-download assets; logins, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.brave-cache",
+            "Brave Browser web cache",
+            ResidueCategory::BrowserCache,
+            "Cached web page assets and script bytecode for Brave Browser in ~/Library/Caches.",
+            "Visited websites will re-download resources; logins, shields settings, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "browser.residue.edge-cache",
+            "Microsoft Edge web cache",
+            ResidueCategory::BrowserCache,
+            "Cached web page resources, images, and script bytecode for Microsoft Edge on macOS.",
+            "Visited websites will re-download images and resources; logins, cookies, browsing history, and persistent site data are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "ai.residue.claude",
+            "Claude desktop and agent cache",
+            ResidueCategory::AgentResidue,
+            "Temporary clipboard paste caches, shell snapshots, and Electron web cache in ~/.claude and ~/Library/Caches.",
+            "Cached UI assets will reload; credentials, active sessions, and conversation history are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "ai.residue.codex",
+            "Codex temporary files and debug logs",
+            ResidueCategory::AgentResidue,
+            "Scratch temporary files in .tmp, web cache, and dated sandbox execution logs in ~/.codex.",
+            "Temporary sandbox scratchpads are removed; chat history and credentials are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "editor.residue.vscode",
+            "Visual Studio Code editor cache",
+            ResidueCategory::AppCache,
+            "Compiled V8 bytecode, web view caches, and service worker storage in ~/Library/Caches/com.microsoft.VSCode.",
+            "Extension web views and bytecode recompile on next use; user settings and projects are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "app.residue.discord",
+            "Discord media cache",
+            ResidueCategory::AppCache,
+            "Cached avatars, embedded images, and media attachments from Discord in ~/Library/Caches.",
+            "Media in channels will be re-downloaded when viewed; account and session state are preserved.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "dev.residue.cargo-cache",
+            "Rust Cargo crate package cache",
+            ResidueCategory::PackageCache,
+            "Downloaded .crate archive packages cached by Cargo in ~/.cargo/registry/cache.",
+            "Cargo will re-download crates from the registry on next build if not already extracted in the project.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "dev.residue.npm-cache",
+            "Node.js npm package cache",
+            ResidueCategory::PackageCache,
+            "Downloaded tarballs and index cache in ~/.npm/_cacache.",
+            "Packages re-download from npm registry on next install; node_modules directories are untouched.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "dev.residue.pip-cache",
+            "Python pip package cache",
+            ResidueCategory::PackageCache,
+            "Downloaded wheel archives and HTTP index cache for Python pip in ~/Library/Caches/pip.",
+            "Packages re-download from PyPI on next install; active virtualenvs are untouched.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "dev.residue.go-cache",
+            "Go compiler build cache",
+            ResidueCategory::PackageCache,
+            "Cached compilation artifacts and test results in ~/Library/Caches/go-build.",
+            "Go will recompile packages on subsequent go build or go test execution.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "macos.residue.powershell-history",
+            "PowerShell console command history",
+            ResidueCategory::RecentActivity,
+            "Plaintext command history recorded by PSReadLine under XDG_DATA_HOME/powershell or ~/.local/share/powershell.",
+            "Permanently removes saved ConsoleHost command recall. Close PowerShell first; open shells can rewrite history. Custom history paths and other hosts are not covered.",
+            true,
+            false,
+        ),
+        residue_spec(
+            "macos.residue.diagnostic-reports",
+            "Diagnostic crash and error reports",
+            ResidueCategory::CrashDumps,
+            "Application crash logs and diagnostic reports in ~/Library/Logs/DiagnosticReports.",
+            "Removes historical crash telemetry and diagnostic traces for third-party applications.",
+            false,
+            false,
+        ),
+        residue_spec(
+            "macos.residue.quicklook",
+            "Quick Look thumbnail preview cache",
+            ResidueCategory::ThumbnailCache,
+            "Cached thumbnail previews generated by Quick Look in ~/Library/Caches/com.apple.QuickLook.thumbnailcache.",
+            "Finder momentarily regenerates previews when browsing folders with Quick Look.",
+            true,
+            false,
+        ),
+    ];
+    specs.extend(browser_handoff_targets(&[
+        BrowserKind::Safari,
+        BrowserKind::Chrome,
+        BrowserKind::Firefox,
+        BrowserKind::Brave,
+        BrowserKind::Edge,
+    ]));
+    specs
 }
 
 pub(crate) struct CategoryFilter {
@@ -764,8 +904,16 @@ const CATEGORY_FILTERS: &[CategoryFilter] = {
             categories: Some(&[ShaderCache]),
         },
         CategoryFilter {
-            names: &["browser", "browsers"],
+            names: &["browser", "browsers", "browser-cache"],
             categories: Some(&[BrowserCache]),
+        },
+        CategoryFilter {
+            names: &["browser-history"],
+            categories: Some(&[BrowserHistory]),
+        },
+        CategoryFilter {
+            names: &["browser-site-data", "cookies", "site-data"],
+            categories: Some(&[BrowserSiteData]),
         },
         CategoryFilter {
             names: &["app", "apps"],
@@ -869,18 +1017,35 @@ pub fn select_residue_targets(
             let matches_ctrl = if control_filters.is_empty() {
                 true
             } else {
-                control_filters
-                    .iter()
-                    .any(|filter| crate::model::id_selector_matches(&spec.id, filter))
+                control_filters.iter().any(|filter| {
+                    // Explicit-only targets (browser history and site data) never
+                    // match a broad single-segment prefix such as "browser".
+                    (!spec.explicit_only || filter.contains('.'))
+                        && crate::model::id_selector_matches(&spec.id, filter)
+                })
             };
 
             let matches_cat = if category_filters.is_empty() {
                 true
             } else {
-                category_filters
-                    .iter()
-                    .any(|cat| matches_category_filter(spec.category, cat))
+                category_filters.iter().any(|cat| {
+                    category_filter(cat).is_some_and(|entry| {
+                        (!spec.explicit_only || entry.categories.is_some())
+                            && entry.matches(spec.category)
+                    })
+                })
             };
+
+            if spec.explicit_only && control_filters.is_empty() && category_filters.is_empty() {
+                return (
+                    spec,
+                    false,
+                    Some(
+                        "explicit opt-in required (excluded from default and cache-only cleanup)"
+                            .to_owned(),
+                    ),
+                );
+            }
 
             if !matches_ctrl || !matches_cat {
                 return (spec, false, Some("not selected by filters".to_owned()));
@@ -1074,5 +1239,104 @@ mod tests {
         let exact =
             select_residue_targets(PurgeMode::Aggressive, std::slice::from_ref(&first.id), &[]);
         assert_eq!(exact.iter().filter(|(_, s, _)| *s).count(), 1);
+    }
+
+    #[test]
+    fn browser_cache_history_and_site_data_are_strictly_separated() {
+        use ResidueCategory::*;
+
+        // Default, quick, caches, browser, browser-cache, all, and broad "browser" /
+        // "browser.residue" target selectors must NEVER select history or site data.
+        let safe_invocations: &[(&[&str], &[&str])] = &[
+            (&[], &[]),
+            (&[], &["quick"]),
+            (&[], &["cache"]),
+            (&[], &["caches"]),
+            (&[], &["browser"]),
+            (&[], &["browsers"]),
+            (&[], &["browser-cache"]),
+            (&[], &["all"]),
+            (&["browser"], &[]),
+            (&["browser.residue"], &[]),
+        ];
+        for (controls, categories) in safe_invocations {
+            let ctrls: Vec<String> = controls.iter().map(|s| (*s).to_owned()).collect();
+            let cats: Vec<String> = categories.iter().map(|s| (*s).to_owned()).collect();
+            for (spec, selected, _) in select_residue_targets(PurgeMode::Aggressive, &ctrls, &cats)
+            {
+                if matches!(spec.category, BrowserHistory | BrowserSiteData) {
+                    assert!(
+                        !selected,
+                        "safe selector controls={controls:?} categories={categories:?} must never select {}",
+                        spec.id
+                    );
+                }
+            }
+        }
+
+        // Explicit browser-history selects ONLY BrowserHistory targets, with sync warnings and native handoff.
+        let history =
+            select_residue_targets(PurgeMode::Aggressive, &[], &["browser-history".to_owned()]);
+        let selected_history: Vec<_> = history.iter().filter(|(_, s, _)| *s).collect();
+        assert!(!selected_history.is_empty());
+        for (spec, _, _) in &selected_history {
+            assert_eq!(spec.category, BrowserHistory);
+            assert_eq!(spec.risk, ResidueRisk::BrowserHistorySyncRisk);
+            assert!(spec.explicit_only);
+            assert!(spec.requires_risk_ack);
+            assert!(spec.sync_warning.is_some());
+            assert!(spec.native_handoff.is_some());
+        }
+
+        // Explicit browser-site-data / cookies / site-data selects ONLY BrowserSiteData targets.
+        for alias in ["browser-site-data", "cookies", "site-data"] {
+            let site_data = select_residue_targets(PurgeMode::Aggressive, &[], &[alias.to_owned()]);
+            let selected_site: Vec<_> = site_data.iter().filter(|(_, s, _)| *s).collect();
+            assert!(!selected_site.is_empty(), "alias {alias} selects targets");
+            for (spec, _, _) in &selected_site {
+                assert_eq!(spec.category, BrowserSiteData);
+                assert_eq!(spec.risk, ResidueRisk::SiteDataSignOutRisk);
+                assert!(spec.explicit_only);
+                assert!(spec.requires_risk_ack);
+                assert!(spec.sync_warning.is_some());
+                assert!(spec.native_handoff.is_some());
+            }
+        }
+
+        // Dotted prefixes browser.history and browser.site-data select only their class.
+        let hist_prefix =
+            select_residue_targets(PurgeMode::Aggressive, &["browser.history".to_owned()], &[]);
+        assert!(
+            hist_prefix
+                .iter()
+                .filter(|(_, s, _)| *s)
+                .all(|(spec, _, _)| spec.category == BrowserHistory)
+        );
+        let site_prefix = select_residue_targets(
+            PurgeMode::Aggressive,
+            &["browser.site-data".to_owned()],
+            &[],
+        );
+        assert!(
+            site_prefix
+                .iter()
+                .filter(|(_, s, _)| *s)
+                .all(|(spec, _, _)| spec.category == BrowserSiteData)
+        );
+
+        #[cfg(target_os = "macos")]
+        {
+            let safari_history = compiled_residue_targets()
+                .into_iter()
+                .find(|s| s.id == "browser.history.safari")
+                .expect("safari history target on macOS");
+            assert!(
+                safari_history
+                    .sync_warning
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("iCloud")
+            );
+        }
     }
 }

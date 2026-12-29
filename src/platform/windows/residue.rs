@@ -1123,6 +1123,9 @@ pub fn inspect_target(
         retained_reason: crate::model::residue::preview_reason(retained_reason, linked),
         requires_risk_ack: spec.requires_risk_ack,
         requires_elevation: spec.requires_elevation,
+        risk: spec.risk,
+        sync_warning: spec.sync_warning.clone(),
+        native_handoff: spec.native_handoff.clone(),
     }
 }
 
@@ -1373,6 +1376,9 @@ pub fn purge_target(
                 error: None,
                 skipped_reason: linked
                     .then(|| crate::model::residue::LINKED_ROOT_SKIPPED.to_owned()),
+                risk: spec.risk,
+                sync_warning: spec.sync_warning.clone(),
+                native_handoff: spec.native_handoff.clone(),
             }
         }
         None => ResiduePurgeItem {
@@ -1386,6 +1392,9 @@ pub fn purge_target(
             files_denied: 0,
             error: Some("No adapter rule configured for target".to_owned()),
             skipped_reason: None,
+            risk: spec.risk,
+            sync_warning: spec.sync_warning.clone(),
+            native_handoff: spec.native_handoff.clone(),
         },
     }
 }

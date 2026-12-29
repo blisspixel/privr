@@ -223,6 +223,7 @@ fn run_with(
         trim: trim_result,
         elevated_transaction_id: None,
         not_run_requires_elevation: Vec::new(),
+        not_run_native_handoff: Vec::new(),
     })
 }
 
@@ -244,6 +245,10 @@ mod tests {
                 polite_retained: false,
                 requires_risk_ack: false,
                 requires_elevation: false,
+                risk: crate::model::residue::ResidueRisk::SafeCache,
+                explicit_only: false,
+                sync_warning: None,
+                native_handoff: None,
             })
             .collect();
         let journal = TransactionJournal {
@@ -284,6 +289,9 @@ mod tests {
             files_denied: 0,
             error: None,
             skipped_reason: None,
+            risk: spec.risk,
+            sync_warning: spec.sync_warning.clone(),
+            native_handoff: spec.native_handoff.clone(),
         }
     }
 

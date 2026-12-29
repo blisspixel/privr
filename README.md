@@ -96,7 +96,9 @@ anything. Run `privr explain residue` for all target IDs without a scan.
 | Command | Scope |
 |---|---|
 | `privr clean --quick` | Browser, app, thumbnail, shader and developer caches, plus eligible user temp files where supported. Skips command history, recent lists and system cleanup. |
-| `privr clean -c browser` | Browser caches only. Keeps cookies, sessions and browsing history. |
+| `privr clean -c browser` | Browser caches only (alias `-c browser-cache`). Keeps cookies, logins, site data, and browsing history byte-identical. |
+| `privr clean -c browser-history --preview` | Explicit-only browsing and download history review with cloud/iCloud sync warnings and native browser UI handoff. Never edits browser DBs directly. |
+| `privr clean -c browser-site-data --preview` | Explicit-only cookies, sessions, localStorage, and IndexedDB review with sign-out risk labeling and native browser UI handoff. |
 | `privr clean -c dev` | Developer caches. You may need to download packages again. |
 | `privr clean` | Thorough cleanup includes supported history, crash dumps, agent traces and, on Windows, system cleanup with one elevation prompt. |
 

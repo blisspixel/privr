@@ -606,7 +606,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
         }),
         json!({
             "name": "privr_clean",
-            "description": "Preview or clean disposable caches, temporary files, activity residue, and issue hardware SSD TRIM. Before a non-preview clean, show the person the preview and ask them. When the client declares form elicitation, a non-preview clean with or without TRIM asks the person to confirm in the client and removes nothing until they accept.",
+            "description": "Preview or clean disposable caches, temporary files, activity residue, and issue hardware SSD TRIM. Safe browser cache cleanup (-c browser / browser-cache) preserves logins, cookies, history, and site data; browser history (-c browser-history) and site data (-c browser-site-data) are explicit-only, risk-labeled native handoff targets that never edit browser databases directly. Before a non-preview clean, show the person the preview and ask them. When the client declares form elicitation, a non-preview clean with or without TRIM asks the person to confirm in the client and removes nothing until they accept.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -911,11 +911,14 @@ fn dispatch_tool(
                 });
                 tool_success(serde_json::to_string_pretty(&explanation).unwrap_or_default())
             } else if let Some(spec) = crate::explain::find_residue(id) {
-                let explanation = json!({
+                let mut explanation = json!({
                     "kind": "residue_target",
                     "id": spec.id,
                     "title": spec.title,
                     "category": spec.category,
+                    "risk": spec.risk,
+                    "risk_label": spec.risk.display_label(),
+                    "explicit_only": spec.explicit_only,
                     "description": spec.description,
                     "tradeoff": spec.trade_off,
                     "polite_retained": spec.polite_retained,
@@ -923,6 +926,12 @@ fn dispatch_tool(
                     "requires_risk_ack": spec.requires_risk_ack,
                     "reversibility": "irreversible"
                 });
+                if let Some(sync_warning) = &spec.sync_warning {
+                    explanation["sync_warning"] = json!(sync_warning);
+                }
+                if let Some(native_handoff) = &spec.native_handoff {
+                    explanation["native_handoff"] = json!(native_handoff);
+                }
                 tool_success(serde_json::to_string_pretty(&explanation).unwrap_or_default())
             } else {
                 let suggestions = crate::explain::explain_suggestions(id);
@@ -4679,5 +4688,190 @@ expires = "2029-01-01"
         // Valid JSON-RPC 2.0 notification still returns None.
         let notification = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
         assert!(super::handle_message(&notification, false, &mut Vec::new()).is_none());
+    }
+
+    #[test]
+    fn mcp_browser_history_and_site_data_require_explicit_risk_ack_and_return_native_handoff() {
+        let mut err = Vec::new();
+        // privr_explain exposes risk, explicit_only, sync_warning, and native_handoff.
+        let explain_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "privr_explain",
+                "arguments": {"id": "browser.site-data.firefox"}
+            }
+        });
+        let explain_resp =
+            super::handle_message(&explain_req, false, &mut err).expect("explain response");
+        assert_eq!(explain_resp["result"]["isError"], false);
+        let explained: Value = serde_json::from_str(
+            explain_resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .expect("explain json");
+        assert_eq!(explained["kind"], "residue_target");
+        assert_eq!(explained["category"], "browser_site_data");
+        assert_eq!(explained["risk"], "site_data_sign_out_risk");
+        assert_eq!(explained["explicit_only"], true);
+        assert_eq!(explained["requires_risk_ack"], true);
+        assert!(explained["sync_warning"].as_str().is_some());
+        assert!(explained["native_handoff"].as_str().is_some());
+
+        // Disposable host with one automated browser cache target and one native-handoff history target.
+        let mut host = clean_confirm::tests::DisposableHost::new(
+            "browser-sep",
+            &["browser.residue.firefox-cache"],
+        );
+        host.specs[0].category = crate::model::residue::ResidueCategory::BrowserCache;
+        let history_spec =
+            crate::explain::find_residue("browser.history.firefox").expect("firefox history");
+        host.specs.push(history_spec);
+
+        let mut version = super::PROTOCOL_VERSION;
+        // 1. Preview of browser.history.firefox works without accept_risk and deletes nothing.
+        let preview_req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "privr_clean",
+                "arguments": {
+                    "dry_run": true,
+                    "control": "browser.history.firefox"
+                }
+            }
+        });
+        let preview_resp = super::handle_message_with_host(
+            &preview_req,
+            true,
+            &mut err,
+            None,
+            &mut version,
+            &host,
+        )
+        .expect("preview response");
+        assert_eq!(preview_resp["result"]["isError"], false);
+        let preview: Value = serde_json::from_str(
+            preview_resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .expect("preview json");
+        assert_eq!(preview["total_files_affected"], 0);
+        assert_eq!(preview["items"][0]["risk"], "browser_history_sync_risk");
+        assert!(preview["items"][0]["native_handoff"].as_str().is_some());
+        assert_eq!(host.executions.get(), 0);
+
+        // 2. Non-preview without accept_risk fails closed.
+        let missing_ack_req = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "privr_clean",
+                "arguments": {
+                    "dry_run": false,
+                    "yes": true,
+                    "control": "browser.history.firefox"
+                }
+            }
+        });
+        let missing_ack_resp = super::handle_message_with_host(
+            &missing_ack_req,
+            true,
+            &mut err,
+            None,
+            &mut version,
+            &host,
+        )
+        .expect("missing ack response");
+        assert_eq!(missing_ack_resp["result"]["isError"], true);
+        assert!(
+            missing_ack_resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("accept_risk")
+        );
+        assert_eq!(host.executions.get(), 0);
+
+        // 3. Non-preview WITH accept_risk still refuses direct DB edits and returns handoff_required (isError: true).
+        let handoff_req = json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "privr_clean",
+                "arguments": {
+                    "dry_run": false,
+                    "yes": true,
+                    "control": "browser.history.firefox",
+                    "accept_risk": "browser.history.firefox"
+                }
+            }
+        });
+        let handoff_resp = super::handle_message_with_host(
+            &handoff_req,
+            true,
+            &mut err,
+            None,
+            &mut version,
+            &host,
+        )
+        .expect("handoff response");
+        assert_eq!(handoff_resp["result"]["isError"], true);
+        let handoff_report: Value = serde_json::from_str(
+            handoff_resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .expect("handoff report json");
+        assert_eq!(handoff_report["status"], "handoff_required");
+        assert_eq!(handoff_report["total_files_affected"], 0);
+        assert_eq!(
+            handoff_report["not_run_native_handoff"],
+            json!(["browser.history.firefox"])
+        );
+        assert!(
+            handoff_report["items"][0]["native_handoff"]
+                .as_str()
+                .is_some()
+        );
+        assert_eq!(host.executions.get(), 0);
+        assert_eq!(host.files_left(), 2);
+
+        // 4. Mixed selection (safe cache + explicit history with accept_risk) cleans ONLY the cache
+        //    and reports browser.history.firefox in not_run_native_handoff.
+        let mixed_req = json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "privr_clean",
+                "arguments": {
+                    "dry_run": false,
+                    "yes": true,
+                    "control": "browser.residue.firefox-cache,browser.history.firefox",
+                    "accept_risk": "browser.history.firefox"
+                }
+            }
+        });
+        let mixed_resp =
+            super::handle_message_with_host(&mixed_req, true, &mut err, None, &mut version, &host)
+                .expect("mixed response");
+        assert_eq!(mixed_resp["result"]["isError"], false);
+        let mixed_report: Value =
+            serde_json::from_str(mixed_resp["result"]["content"][0]["text"].as_str().unwrap())
+                .expect("mixed report json");
+        assert_eq!(mixed_report["status"], "completed");
+        assert_eq!(mixed_report["total_files_affected"], 2);
+        assert_eq!(
+            mixed_report["not_run_native_handoff"],
+            json!(["browser.history.firefox"])
+        );
+        assert_eq!(host.executions.get(), 1);
+        assert_eq!(host.files_left(), 0);
     }
 }

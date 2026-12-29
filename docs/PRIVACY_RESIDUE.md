@@ -389,8 +389,13 @@ privr clean [--control <id>] [--polite] [--preview] [--yes]
 Noninteractive calls preview unless `--yes` is supplied. `--preview` always
 prevents mutation. The default includes supported recent activity and saved
 command recall; `--polite` deliberately reduces scope. Tradeoffs appear beside
-target IDs before approval. Browser cookies, history, and session residue need
-future validated adapters and must not be described as cleared today.
+target IDs before approval. Browser cleanup strictly separates automated caches
+(`browser.residue.*-cache`, `-c browser` / `-c browser-cache`) from explicit-only
+browser history (`browser.history.*`, `-c browser-history`) and cookies/site
+data (`browser.site-data.*`, `-c browser-site-data`). History and site-data
+targets carry explicit sync/sign-out risk labels, require `--accept-risk`, and
+return native browser UI handoffs (`handoff_required`) instead of editing
+browser databases or encrypted stores directly or claiming deletion.
 
 Reports should expose verification limits and interrupted state. Cleanup cannot
 be reversed; its journal must not imply otherwise. Per-target totals and cooperative cancellation are implemented. Linux fixtures

@@ -20,7 +20,10 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::model::residue::{PurgeMode, PurgeReport, ResiduePreviewItem, ResidueSpec, TrimStatus};
+use crate::model::residue::{
+    NATIVE_HANDOFF_SKIPPED, PurgeMode, PurgeReport, ResiduePreviewItem, ResiduePurgeItem,
+    ResidueSpec, TrimStatus,
+};
 
 use super::{optional_bool, optional_string_list, tool_error, tool_success};
 
@@ -207,7 +210,48 @@ pub(super) fn clean_tool(
         .filter(|(_, selected, _)| *selected)
         .map(|(spec, _, _)| spec.clone())
         .collect();
-    if selected.is_empty() && !trim {
+    let (handoff, automated): (Vec<_>, Vec<_>) = selected
+        .into_iter()
+        .partition(|spec| spec.is_native_handoff());
+    let handoff_ids: Vec<String> = handoff.iter().map(|spec| spec.id.clone()).collect();
+    let handoff_items: Vec<ResiduePurgeItem> = handoff
+        .iter()
+        .map(|spec| ResiduePurgeItem {
+            id: spec.id.clone(),
+            title: spec.title.clone(),
+            category: spec.category,
+            trade_off: spec.trade_off.clone(),
+            files_removed: 0,
+            bytes_reclaimed: 0,
+            files_retained: 0,
+            files_denied: 0,
+            error: None,
+            skipped_reason: Some(NATIVE_HANDOFF_SKIPPED.to_owned()),
+            risk: spec.risk,
+            sync_warning: spec.sync_warning.clone(),
+            native_handoff: spec.native_handoff.clone(),
+        })
+        .collect();
+    if automated.is_empty() && !trim {
+        if !handoff_items.is_empty() {
+            let report = PurgeReport {
+                schema: 1,
+                mode,
+                dry_run: false,
+                status: Some(crate::model::residue::CleanupStatus::HandoffRequired),
+                transaction_id: None,
+                journal_error: None,
+                total_files_affected: 0,
+                total_bytes_affected: 0,
+                items: handoff_items,
+                trim: None,
+                elevated_transaction_id: None,
+                not_run_requires_elevation: Vec::new(),
+                not_run_native_handoff: handoff_ids,
+            };
+            // Never claim success when privr refused direct DB edits and requires a native UI handoff.
+            return tool_error(serde_json::to_string_pretty(&report).unwrap_or_default());
+        }
         let report = PurgeReport {
             schema: 1,
             mode,
@@ -221,13 +265,14 @@ pub(super) fn clean_tool(
             trim: None,
             elevated_transaction_id: None,
             not_run_requires_elevation: Vec::new(),
+            not_run_native_handoff: Vec::new(),
         };
         return tool_success(serde_json::to_string_pretty(&report).unwrap_or_default());
     }
     // The MCP server never raises a UAC prompt. Machine-scope targets run
     // only when the server itself is elevated.
     let elevated = host.elevated();
-    let (machine, runnable): (Vec<_>, Vec<_>) = selected
+    let (machine, runnable): (Vec<_>, Vec<_>) = automated
         .into_iter()
         .partition(|spec| spec.requires_elevation && !elevated);
     let not_run: Vec<String> = machine.into_iter().map(|spec| spec.id).collect();
@@ -249,15 +294,16 @@ pub(super) fn clean_tool(
             })
             .collect();
         let trim_status = trim.then(|| host.trim_status());
-        let digest = selection_digest(
+        let digest = selection_digest(&DigestInput {
             mode,
-            &control_filter,
-            &category_filter,
-            &accept_risks,
-            &items,
-            &not_run,
-            trim_status.as_ref(),
-        );
+            controls: &control_filter,
+            categories: &category_filter,
+            accept_risks: &accept_risks,
+            items: &items,
+            not_run: &not_run,
+            native_handoff: &handoff_ids,
+            trim: trim_status.as_ref(),
+        });
         let now = unix_now();
         match decide(elicitation, process_key(), consumed_states(), &digest, now) {
             Decision::Proceed => {
@@ -269,8 +315,14 @@ pub(super) fn clean_tool(
                 ));
             }
             Decision::Ask => {
-                let message =
-                    confirmation_message(mode, &items, &not_run, elevated, trim_status.as_ref());
+                let message = confirmation_message(
+                    mode,
+                    &items,
+                    &not_run,
+                    &handoff_ids,
+                    elevated,
+                    trim_status.as_ref(),
+                );
                 let state = issue_state(process_key(), &digest, now);
                 return Ok(input_required(message, state));
             }
@@ -280,6 +332,10 @@ pub(super) fn clean_tool(
     match host.execute(mode, &runnable, trim, &root) {
         Ok(mut report) => {
             report.not_run_requires_elevation = not_run;
+            if !handoff_items.is_empty() {
+                report.items.extend(handoff_items);
+                report.not_run_native_handoff.extend(handoff_ids);
+            }
             let json = serde_json::to_string_pretty(&report).unwrap_or_default();
             if report.status == Some(crate::model::residue::CleanupStatus::Completed) {
                 tool_success(json)
@@ -392,6 +448,7 @@ fn confirmation_message(
     mode: PurgeMode,
     items: &[ResiduePreviewItem],
     not_run: &[String],
+    native_handoff: &[String],
     elevated: bool,
     trim: Option<&TrimStatus>,
 ) -> String {
@@ -399,7 +456,10 @@ fn confirmation_message(
     let mut message =
         crate::report::render_purge_preview(&crate::ui::Ui::plain(), mode, items, trim, elevated);
     message.push_str("\nTargets to clean:\n");
-    for item in items.iter().filter(|item| item.selected) {
+    for item in items
+        .iter()
+        .filter(|item| item.selected && item.native_handoff.is_none())
+    {
         message.push_str(&format!(
             "  {} ({} {}, {})\n",
             item.id,
@@ -412,6 +472,12 @@ fn confirmation_message(
         message.push_str(&format!(
             "Not run, needs an elevated server: {}.\n",
             not_run.join(", ")
+        ));
+    }
+    if !native_handoff.is_empty() {
+        message.push_str(&format!(
+            "Not deleted by privr, native browser UI handoff required: {}.\n",
+            native_handoff.join(", ")
         ));
     }
     if let Some(status) = trim {
@@ -432,16 +498,20 @@ fn confirmation_message(
     message
 }
 
-/// Digest of everything that decides what a confirmed clean removes.
-fn selection_digest(
+/// Inputs that determine what a confirmed clean removes or hands off.
+struct DigestInput<'a> {
     mode: PurgeMode,
-    controls: &[String],
-    categories: &[String],
-    accept_risks: &[String],
-    items: &[ResiduePreviewItem],
-    not_run: &[String],
-    trim: Option<&TrimStatus>,
-) -> String {
+    controls: &'a [String],
+    categories: &'a [String],
+    accept_risks: &'a [String],
+    items: &'a [ResiduePreviewItem],
+    not_run: &'a [String],
+    native_handoff: &'a [String],
+    trim: Option<&'a TrimStatus>,
+}
+
+/// Digest of everything that decides what a confirmed clean removes.
+fn selection_digest(input: &DigestInput<'_>) -> String {
     fn sorted(values: impl IntoIterator<Item = String>) -> Vec<String> {
         let mut values: Vec<String> = values.into_iter().collect();
         values.sort();
@@ -450,7 +520,8 @@ fn selection_digest(
     }
     // Bind the displayed estimates per target. Do not retain filenames or
     // assume that identical totals establish the identity of individual files.
-    let mut estimates: Vec<_> = items
+    let mut estimates: Vec<_> = input
+        .items
         .iter()
         .filter(|item| item.selected)
         .map(|item| {
@@ -465,13 +536,14 @@ fn selection_digest(
     estimates.sort_unstable();
     let canonical = json!({
         "tool": "privr_clean",
-        "mode": mode.as_str(),
-        "control": sorted(controls.iter().cloned()),
-        "category": sorted(categories.iter().map(|c| c.to_ascii_lowercase())),
-        "accept_risk": sorted(accept_risks.iter().cloned()),
+        "mode": input.mode.as_str(),
+        "control": sorted(input.controls.iter().cloned()),
+        "category": sorted(input.categories.iter().map(|c| c.to_ascii_lowercase())),
+        "accept_risk": sorted(input.accept_risks.iter().cloned()),
         "run": estimates,
-        "not_run": sorted(not_run.iter().cloned()),
-        "trim": trim,
+        "not_run": sorted(input.not_run.iter().cloned()),
+        "native_handoff": sorted(input.native_handoff.iter().cloned()),
+        "trim": input.trim,
     });
     hex(&Sha256::digest(canonical.to_string().as_bytes()))
 }
@@ -716,6 +788,10 @@ pub(super) mod tests {
                         polite_retained: false,
                         requires_risk_ack: false,
                         requires_elevation: false,
+                        risk: crate::model::residue::ResidueRisk::SafeCache,
+                        explicit_only: false,
+                        sync_warning: None,
+                        native_handoff: None,
                     }
                 })
                 .collect();
@@ -819,6 +895,9 @@ pub(super) mod tests {
                 retained_reason,
                 requires_risk_ack: spec.requires_risk_ack,
                 requires_elevation: spec.requires_elevation,
+                risk: spec.risk,
+                sync_warning: spec.sync_warning.clone(),
+                native_handoff: spec.native_handoff.clone(),
             }
         }
 
@@ -857,6 +936,9 @@ pub(super) mod tests {
                     files_denied: 0,
                     error: None,
                     skipped_reason: None,
+                    risk: spec.risk,
+                    sync_warning: spec.sync_warning.clone(),
+                    native_handoff: spec.native_handoff.clone(),
                 });
             }
             Ok(PurgeReport {
@@ -875,6 +957,7 @@ pub(super) mod tests {
                 }),
                 elevated_transaction_id: None,
                 not_run_requires_elevation: Vec::new(),
+                not_run_native_handoff: Vec::new(),
             })
         }
     }

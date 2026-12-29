@@ -3570,24 +3570,30 @@ fn dispatch(
                 return 5;
             }
 
-            // Check for required risk acknowledgements
-            for (spec, selected, _) in &target_specs {
-                if *selected && spec.requires_risk_ack && !accept_risks.contains(&spec.id) {
-                    let _ = writeln!(
-                        err,
-                        "privr: target '{}' requires explicit acknowledgement via --accept-risk {}",
-                        spec.id, spec.id
-                    );
-                    return 2;
-                }
-            }
-
             // A JSON consumer cannot answer a prompt, and prompt text would
             // corrupt the JSON stream, so JSON never asks.
             let is_interactive = !cli.no_input
                 && format == OutputFormat::Text
                 && std::io::stdin().is_terminal()
                 && std::io::stdout().is_terminal();
+
+            if !is_preview_mode {
+                // Check for required risk acknowledgements before any non-preview
+                // prompt or execution; read-only --preview stays available so the
+                // operator can review risk labels, sync warnings, and UI handoff steps.
+                for (spec, selected, _) in &target_specs {
+                    if *selected && spec.requires_risk_ack && !accept_risks.contains(&spec.id) {
+                        let _ = writeln!(
+                            err,
+                            "privr: target '{}' ({}) requires explicit acknowledgement via --accept-risk {}",
+                            spec.id,
+                            spec.risk.display_label(),
+                            spec.id
+                        );
+                        return 2;
+                    }
+                }
+            }
 
             if !is_preview_mode && !yes && !is_interactive {
                 if polite || !categories.is_empty() || !controls.is_empty() || trim || elevate {
@@ -3702,7 +3708,58 @@ fn dispatch(
                 .into_iter()
                 .filter_map(|(spec, selected, _)| selected.then_some(spec))
                 .collect();
-            if selected.is_empty() && !trim {
+            let (handoff, automated): (Vec<_>, Vec<_>) = selected
+                .into_iter()
+                .partition(|spec| spec.is_native_handoff());
+            let handoff_ids: Vec<String> = handoff.iter().map(|spec| spec.id.clone()).collect();
+            let handoff_items: Vec<crate::model::residue::ResiduePurgeItem> = handoff
+                .iter()
+                .map(|spec| crate::model::residue::ResiduePurgeItem {
+                    id: spec.id.clone(),
+                    title: spec.title.clone(),
+                    category: spec.category,
+                    trade_off: spec.trade_off.clone(),
+                    files_removed: 0,
+                    bytes_reclaimed: 0,
+                    files_retained: 0,
+                    files_denied: 0,
+                    error: None,
+                    skipped_reason: Some(crate::model::residue::NATIVE_HANDOFF_SKIPPED.to_owned()),
+                    risk: spec.risk,
+                    sync_warning: spec.sync_warning.clone(),
+                    native_handoff: spec.native_handoff.clone(),
+                })
+                .collect();
+            if automated.is_empty() && !trim {
+                if !handoff_items.is_empty() {
+                    let report = crate::model::residue::PurgeReport {
+                        schema: 1,
+                        mode,
+                        dry_run: false,
+                        status: Some(crate::model::residue::CleanupStatus::HandoffRequired),
+                        transaction_id: None,
+                        journal_error: None,
+                        total_files_affected: 0,
+                        total_bytes_affected: 0,
+                        items: handoff_items,
+                        trim: None,
+                        elevated_transaction_id: None,
+                        not_run_requires_elevation: Vec::new(),
+                        not_run_native_handoff: handoff_ids,
+                    };
+                    match cli.format {
+                        OutputFormat::Json => {
+                            let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+                            let _ = writeln!(out, "{}", json);
+                        }
+                        OutputFormat::Text => {
+                            let rendered =
+                                crate::report::render_purge_report(&ui, &report, None, details);
+                            let _ = write!(out, "{}", rendered);
+                        }
+                    }
+                    return 5;
+                }
                 match cli.format {
                     OutputFormat::Json => {
                         let report = crate::model::residue::PurgeReport {
@@ -3718,6 +3775,7 @@ fn dispatch(
                             trim: None,
                             elevated_transaction_id: None,
                             not_run_requires_elevation: Vec::new(),
+                            not_run_native_handoff: Vec::new(),
                         };
                         let json = serde_json::to_string_pretty(&report).unwrap_or_default();
                         let _ = writeln!(out, "{}", json);
@@ -3733,7 +3791,7 @@ fn dispatch(
             // user-scope cleanup done and reported.
             let elevated =
                 crate::platform::discover().elevated == crate::model::host::Fact::Known(true);
-            let (machine, local): (Vec<_>, Vec<_>) = selected
+            let (machine, local): (Vec<_>, Vec<_>) = automated
                 .into_iter()
                 .partition(|spec| spec.requires_elevation && !elevated);
             let mut report = if local.is_empty() && !trim {
@@ -3781,12 +3839,15 @@ fn dispatch(
                     report.not_run_requires_elevation = ids;
                 }
             }
-            let exit_code =
-                if report.status == Some(crate::model::residue::CleanupStatus::Completed) {
-                    0
-                } else {
-                    4
-                };
+            if !handoff_items.is_empty() {
+                report.items.extend(handoff_items);
+                report.not_run_native_handoff.extend(handoff_ids);
+            }
+            let exit_code = match report.status {
+                Some(crate::model::residue::CleanupStatus::Completed) => 0,
+                Some(crate::model::residue::CleanupStatus::HandoffRequired) => 5,
+                _ => 4,
+            };
 
             match cli.format {
                 OutputFormat::Json => {
@@ -4063,6 +4124,7 @@ fn empty_purge_report(
         trim: None,
         elevated_transaction_id: None,
         not_run_requires_elevation: Vec::new(),
+        not_run_native_handoff: Vec::new(),
     }
 }
 
@@ -4200,6 +4262,9 @@ fn merge_purge_reports(
     report
         .not_run_requires_elevation
         .extend(child.not_run_requires_elevation);
+    report
+        .not_run_native_handoff
+        .extend(child.not_run_native_handoff);
 }
 
 #[cfg(test)]
@@ -5773,6 +5838,9 @@ desired = "disabled"
             files_denied: 0,
             error: None,
             skipped_reason: None,
+            risk: ResidueRisk::SafeCache,
+            sync_warning: None,
+            native_handoff: None,
         });
         assert!(render(&report).starts_with("Completed\n"));
         report.items[0].files_retained = 1;

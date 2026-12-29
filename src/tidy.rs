@@ -97,7 +97,13 @@ fn targets(options: &Options) -> Result<Vec<ResidueSpec>, &'static str> {
         return Ok(vec![]);
     }
     let mut specs = residue::select_residue_targets(PurgeMode::Aggressive, &[], &["quick".into()]);
-    specs.retain(|(s, selected, _)| *selected && !s.requires_risk_ack && !s.requires_elevation);
+    specs.retain(|(s, selected, _)| {
+        *selected
+            && !s.requires_risk_ack
+            && !s.requires_elevation
+            && !s.explicit_only
+            && !s.is_native_handoff()
+    });
     for (i, id) in options.only.iter().enumerate() {
         let file = specs.iter().any(|(s, _, _)| s.id == *id);
         let fix = FIXES.contains(&id.as_str()) && catalog::all().iter().any(|c| c.spec.id == *id);
@@ -1083,11 +1089,15 @@ mod tests {
                         files_denied: 0,
                         error: None,
                         skipped_reason: None,
+                        risk: spec.risk,
+                        sync_warning: spec.sync_warning.clone(),
+                        native_handoff: spec.native_handoff.clone(),
                     })
                     .collect(),
                 trim: None,
                 elevated_transaction_id: None,
                 not_run_requires_elevation: vec![],
+                not_run_native_handoff: vec![],
             })
         }
         fn apply(&mut self, _: &[Fix], _: bool, _: &Cancellation) -> Result<usize, ApplyError> {
@@ -1106,6 +1116,10 @@ mod tests {
             polite_retained: false,
             requires_risk_ack: false,
             requires_elevation: false,
+            risk: crate::model::residue::ResidueRisk::SafeCache,
+            explicit_only: false,
+            sync_warning: None,
+            native_handoff: None,
         }]
     }
 

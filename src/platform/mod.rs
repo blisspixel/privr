@@ -23,7 +23,9 @@ pub(crate) mod self_update;
 pub(crate) mod xdg;
 
 use crate::model::host::HostFacts;
-use crate::model::residue::{ResiduePreviewItem, ResiduePurgeItem, ResidueSpec, TrimStatus};
+use crate::model::residue::{
+    NATIVE_HANDOFF_SKIPPED, ResiduePreviewItem, ResiduePurgeItem, ResidueSpec, TrimStatus,
+};
 
 /// Discover the facts this host presents.
 ///
@@ -133,7 +135,7 @@ pub(crate) fn validate_residue_roots(
     targets: &[(ResidueSpec, bool, Option<String>)],
 ) -> Result<(), String> {
     for (spec, selected, _) in targets {
-        if !selected {
+        if !selected || spec.is_native_handoff() {
             continue;
         }
         #[cfg(target_os = "linux")]
@@ -171,6 +173,29 @@ pub fn inspect_residue_target(
             retained_reason,
             requires_risk_ack: spec.requires_risk_ack,
             requires_elevation: spec.requires_elevation,
+            risk: spec.risk,
+            sync_warning: spec.sync_warning.clone(),
+            native_handoff: spec.native_handoff.clone(),
+        };
+    }
+    // Native handoff targets never inspect, read, or mutate browser databases
+    // or encrypted stores directly.
+    if spec.is_native_handoff() {
+        return ResiduePreviewItem {
+            id: spec.id.clone(),
+            title: spec.title.clone(),
+            category: spec.category,
+            trade_off: spec.trade_off.clone(),
+            path_display: "(native browser UI handoff only)".to_owned(),
+            file_count: 0,
+            size_bytes: 0,
+            selected,
+            retained_reason: retained_reason.or_else(|| Some(NATIVE_HANDOFF_SKIPPED.to_owned())),
+            requires_risk_ack: spec.requires_risk_ack,
+            requires_elevation: spec.requires_elevation,
+            risk: spec.risk,
+            sync_warning: spec.sync_warning.clone(),
+            native_handoff: spec.native_handoff.clone(),
         };
     }
     #[cfg(windows)]
@@ -199,6 +224,9 @@ pub fn inspect_residue_target(
             retained_reason,
             requires_risk_ack: spec.requires_risk_ack,
             requires_elevation: spec.requires_elevation,
+            risk: spec.risk,
+            sync_warning: spec.sync_warning.clone(),
+            native_handoff: spec.native_handoff.clone(),
         }
     }
 }
@@ -208,6 +236,24 @@ pub fn purge_residue_target(
     spec: &ResidueSpec,
     cancellation: &cancellation::Cancellation,
 ) -> ResiduePurgeItem {
+    // Native handoff targets never delete or modify files on disk.
+    if spec.is_native_handoff() {
+        return ResiduePurgeItem {
+            id: spec.id.clone(),
+            title: spec.title.clone(),
+            category: spec.category,
+            trade_off: spec.trade_off.clone(),
+            files_removed: 0,
+            bytes_reclaimed: 0,
+            files_retained: 0,
+            files_denied: 0,
+            error: None,
+            skipped_reason: Some(NATIVE_HANDOFF_SKIPPED.to_owned()),
+            risk: spec.risk,
+            sync_warning: spec.sync_warning.clone(),
+            native_handoff: spec.native_handoff.clone(),
+        };
+    }
     #[cfg(windows)]
     {
         windows::residue::purge_target(spec, cancellation)
@@ -233,6 +279,9 @@ pub fn purge_residue_target(
             files_denied: 0,
             error: Some("Platform does not support residue purge".to_owned()),
             skipped_reason: None,
+            risk: spec.risk,
+            sync_warning: spec.sync_warning.clone(),
+            native_handoff: spec.native_handoff.clone(),
         }
     }
 }
@@ -328,6 +377,10 @@ mod parallel_tests {
             polite_retained: false,
             requires_risk_ack: false,
             requires_elevation: false,
+            risk: crate::model::residue::ResidueRisk::SafeCache,
+            explicit_only: false,
+            sync_warning: None,
+            native_handoff: None,
         }
     }
 
@@ -348,6 +401,9 @@ mod parallel_tests {
             retained_reason: reason,
             requires_risk_ack: false,
             requires_elevation: false,
+            risk: spec.risk,
+            sync_warning: spec.sync_warning.clone(),
+            native_handoff: spec.native_handoff.clone(),
         }
     }
 

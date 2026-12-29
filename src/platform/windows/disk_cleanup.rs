@@ -46,6 +46,9 @@ fn failed(spec: &ResidueSpec, reason: String) -> ResiduePurgeItem {
         files_denied: 0,
         error: Some(reason),
         skipped_reason: None,
+        risk: spec.risk,
+        sync_warning: spec.sync_warning.clone(),
+        native_handoff: spec.native_handoff.clone(),
     }
 }
 
@@ -199,6 +202,9 @@ pub fn run(spec: &ResidueSpec) -> ResiduePurgeItem {
                 files_denied: 0,
                 error: None,
                 skipped_reason: None,
+                risk: spec.risk,
+                sync_warning: spec.sync_warning.clone(),
+                native_handoff: spec.native_handoff.clone(),
             }
         }
         Ok(status) => failed(

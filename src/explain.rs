@@ -300,7 +300,9 @@ pub fn render_residue_target(spec: &ResidueSpec, ui: &Ui) -> String {
     let field_width = Ui::label_width(&[
         "Kind",
         "Category",
+        "Risk",
         "Scope",
+        "Execution",
         "Default mode",
         "Polite mode",
         "Risk ack",
@@ -318,6 +320,16 @@ pub fn render_residue_target(spec: &ResidueSpec, ui: &Ui) -> String {
         "machine (administrator / elevation required)"
     } else {
         "user (no elevation required)"
+    };
+    let execution = if spec.is_native_handoff() {
+        "native browser UI handoff only (privr refuses direct browser DB or encrypted-store edits)"
+    } else {
+        "automated local cleanup"
+    };
+    let default_mode = if spec.explicit_only {
+        "explicit opt-in only (excluded from default, --quick, and -c browser)"
+    } else {
+        "cleaned in thorough mode (default)"
     };
     let polite_behavior = if spec.polite_retained {
         "retained under --polite"
@@ -337,11 +349,14 @@ pub fn render_residue_target(spec: &ResidueSpec, ui: &Ui) -> String {
         spec.category.as_str(),
         spec.category.group_title()
     ));
-    out.push_str(&format!("{} {scope}\n", field("Scope")));
     out.push_str(&format!(
-        "{} cleaned in thorough mode (default)\n",
-        field("Default mode")
+        "{} {}\n",
+        field("Risk"),
+        spec.risk.display_label()
     ));
+    out.push_str(&format!("{} {scope}\n", field("Scope")));
+    out.push_str(&format!("{} {execution}\n", field("Execution")));
+    out.push_str(&format!("{} {default_mode}\n", field("Default mode")));
     out.push_str(&format!("{} {polite_behavior}\n", field("Polite mode")));
     out.push_str(&format!("{} {risk_ack}\n", field("Risk ack")));
     out.push_str(&format!(
@@ -356,6 +371,18 @@ pub fn render_residue_target(spec: &ResidueSpec, ui: &Ui) -> String {
     out.push_str(&format!("{}\n", ui.paint(style::HEADING, "What it costs")));
     out.push_str(&ui.wrap(&spec.trade_off, 0));
     out.push_str("\n\n");
+
+    if let Some(sync) = &spec.sync_warning {
+        out.push_str(&format!("{}\n", ui.paint(style::HEADING, "Sync warning")));
+        out.push_str(&ui.paint_lines(style::CAVEAT, &ui.wrap(sync, 0)));
+        out.push_str("\n\n");
+    }
+
+    if let Some(handoff) = &spec.native_handoff {
+        out.push_str(&format!("{}\n", ui.paint(style::HEADING, "Native handoff")));
+        out.push_str(&ui.wrap(handoff, 0));
+        out.push_str("\n\n");
+    }
 
     out.push_str(&format!("{}\n", ui.paint(style::HEADING, "Caveats")));
     out.push_str(&ui.paint_lines(
@@ -753,9 +780,15 @@ pub fn render_residue_explanation(ui: &Ui) -> String {
     ));
     out.push('\n');
     out.push_str(&ui.wrap(
-        "- Browser Coverage: Current browser adapters clean HTTP assets, images, and script bytecode. Cookie, \
-         browsing-history, and session-residue clearing are not implemented yet. Those traces remain; \
-         future validated targets should disclose sign-outs in the cleanup preview. Saved passwords remain user content.",
+        "- Browser Coverage: Browser cleanup strictly separates three data classes. Automated \
+         browser cache targets (-c browser or -c browser-cache, and --quick) remove only HTTP \
+         caches, bytecode, and GPU/shader caches while leaving cookies, logins, bookmarks, \
+         extensions, browsing history, and persistent site storage byte-identical. Browsing and \
+         download history (-c browser-history) and cookies/site data (-c browser-site-data, \
+         covering cookies, sessions, localStorage, and IndexedDB) are explicit-only targets with \
+         sync-propagation warnings (including Safari iCloud history sync) and sign-out risk labels; \
+         privr refuses direct browser database or encrypted-store edits and shows a native browser \
+         UI handoff instead of claiming deletion.",
         4,
     ));
     out.push_str("\n\n");
@@ -1296,11 +1329,31 @@ mod tests {
             polite_retained: true,
             requires_risk_ack: true,
             requires_elevation: true,
+            risk: crate::model::residue::ResidueRisk::SystemMaintenance,
+            explicit_only: false,
+            sync_warning: None,
+            native_handoff: None,
         };
         let rendered = render_residue_target(&elevated_spec, &Ui::plain());
         assert!(rendered.contains("machine (administrator / elevation required)"));
         assert!(rendered.contains("retained under --polite"));
         assert!(rendered.contains("required (--accept-risk test.system.example)"));
+
+        let ff_history = find_residue("browser.history.firefox").expect("firefox history spec");
+        let hist_rendered = render_residue_target(&ff_history, &Ui::plain());
+        assert!(hist_rendered.contains("browser history"));
+        assert!(hist_rendered.contains("explicit opt-in only"));
+        assert!(hist_rendered.contains("native browser UI handoff only"));
+        assert!(hist_rendered.contains("Sync warning"));
+        assert!(hist_rendered.contains("Native handoff"));
+        assert!(hist_rendered.contains("--accept-risk browser.history.firefox"));
+
+        let ff_site = find_residue("browser.site-data.firefox").expect("firefox site-data spec");
+        let site_rendered = render_residue_target(&ff_site, &Ui::plain());
+        assert!(site_rendered.contains("browser site data"));
+        assert!(site_rendered.contains("signs you out"));
+        assert!(site_rendered.contains("Native handoff"));
+        assert!(site_rendered.contains("--accept-risk browser.site-data.firefox"));
     }
 
     #[test]

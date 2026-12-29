@@ -1949,3 +1949,290 @@ fn inspect_flatpak_emits_schema_one_inventory_without_running_flatpak() {
         assert_eq!(app_caches["bytes"], 10);
     }
 }
+
+fn sha256_file(path: &std::path::Path) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    Sha256::digest(&bytes).into()
+}
+
+#[test]
+fn browser_cache_cleanup_preserves_planted_history_cookies_site_data_and_logins_byte_identical() {
+    let fixture = DoctorStorage::new();
+    let root = &fixture.0;
+
+    // Disposable Firefox profile: cache2 + planted negative controls (history, cookies,
+    // logins, keys, site storage, bookmarks, preferences, extensions, downloads, 2nd profile).
+    let ff_profile = root
+        .join(if cfg!(windows) {
+            "Mozilla/Firefox/Profiles"
+        } else if cfg!(target_os = "macos") {
+            "Library/Caches/Firefox/Profiles"
+        } else {
+            "mozilla/firefox"
+        })
+        .join("canary-ff-profile");
+    let ff_cache = ff_profile.join("cache2/entries/http_cached_asset");
+
+    // Disposable Chrome profile: Cache/Code Cache/GPUCache + planted negative controls
+    // (History, Visited Links, Cookies, Network/Cookies, Local Storage, IndexedDB, Sessions,
+    // Login Data, Web Data, Bookmarks, Preferences, Extensions, untouched Profile 2).
+    let chrome_cache_root = root.join(if cfg!(windows) {
+        "Google/Chrome/User Data"
+    } else if cfg!(target_os = "macos") {
+        "Library/Caches/Google/Chrome"
+    } else {
+        "google-chrome"
+    });
+    let chrome_data_root = root.join(if cfg!(windows) {
+        "Google/Chrome/User Data"
+    } else if cfg!(target_os = "macos") {
+        "Library/Application Support/Google/Chrome"
+    } else {
+        "google-chrome"
+    });
+    let chrome_cache_files = [
+        chrome_cache_root.join("Default/Cache/f_0001"),
+        chrome_cache_root.join("Default/Code Cache/js/chunk.bin"),
+        chrome_cache_root.join("Default/GPUCache/data_0"),
+        chrome_cache_root.join("ShaderCache/shader.bin"),
+    ];
+
+    let mut cache_files = vec![ff_cache];
+    cache_files.extend(chrome_cache_files);
+    for (idx, path) in cache_files.iter().enumerate() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("disposable-cache-payload-{idx}")).unwrap();
+    }
+
+    let protected_sentinels = [
+        // Firefox history, bookmarks, cookies, site storage, logins, keys, prefs, extensions
+        ff_profile.join("places.sqlite"),
+        ff_profile.join("cookies.sqlite"),
+        ff_profile.join("storage/default/https+++example.test/idb/data.sqlite"),
+        ff_profile.join("storage/default/https+++example.test/ls/data.sqlite"),
+        ff_profile.join("logins.json"),
+        ff_profile.join("key4.db"),
+        ff_profile.join("prefs.js"),
+        ff_profile.join("extensions/addon.xpi"),
+        ff_profile.join("startupCache/state.bin"),
+        // Chrome history, cookies, sessions, localStorage, IndexedDB, Service Worker, logins, bookmarks
+        chrome_data_root.join("Default/History"),
+        chrome_data_root.join("Default/History-journal"),
+        chrome_data_root.join("Default/Visited Links"),
+        chrome_data_root.join("Default/Cookies"),
+        chrome_data_root.join("Default/Network/Cookies"),
+        chrome_data_root.join("Default/Local Storage/leveldb/000003.ldb"),
+        chrome_data_root
+            .join("Default/IndexedDB/https_example.test_0.indexeddb.leveldb/000003.ldb"),
+        chrome_data_root.join("Default/Session Storage/000003.log"),
+        chrome_data_root.join("Default/Sessions/Session_1001"),
+        chrome_data_root.join("Default/Service Worker/CacheStorage/app.bin"),
+        chrome_data_root.join("Default/Login Data"),
+        chrome_data_root.join("Default/Login Data For Account"),
+        chrome_data_root.join("Default/Web Data"),
+        chrome_data_root.join("Default/Bookmarks"),
+        chrome_data_root.join("Default/Preferences"),
+        chrome_data_root.join("Default/Secure Preferences"),
+        chrome_data_root.join("Default/Extensions/ext-id/manifest.json"),
+        // Second profile protected data + Safari paths + user download sentinel
+        chrome_data_root.join("Profile 2/History"),
+        chrome_data_root.join("Profile 2/Cookies"),
+        chrome_data_root.join("Profile 2/Bookmarks"),
+        root.join("Library/Safari/History.db"),
+        root.join("Library/Safari/Bookmarks.plist"),
+        root.join("Library/Cookies/Cookies.binarycookies"),
+        root.join("Downloads/downloaded-report.pdf"),
+    ];
+
+    let mut expected_hashes = Vec::with_capacity(protected_sentinels.len());
+    for (idx, path) in protected_sentinels.iter().enumerate() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            format!("protected-sentinel-{idx}-must-remain-byte-identical"),
+        )
+        .unwrap();
+        expected_hashes.push((path.clone(), sha256_file(path)));
+    }
+
+    let assert_all_sentinels_byte_identical = |stage: &str| {
+        for (path, expected) in &expected_hashes {
+            assert!(
+                path.exists(),
+                "stage '{stage}': protected sentinel deleted: {}",
+                path.display()
+            );
+            assert_eq!(
+                sha256_file(path),
+                *expected,
+                "stage '{stage}': protected sentinel modified: {}",
+                path.display()
+            );
+        }
+    };
+
+    // 1. Safe cache-only preview (-c browser-cache) reports only caches, zero profile canaries.
+    let preview_out = fixture
+        .cleanup_command()
+        .args([
+            "clean",
+            "--preview",
+            "-c",
+            "browser-cache",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success();
+    let preview_text = std::str::from_utf8(&preview_out.get_output().stdout).unwrap();
+    assert!(!preview_text.contains("canary-ff-profile"));
+    let preview_json: serde_json::Value = serde_json::from_str(preview_text).unwrap();
+    assert_eq!(preview_json["total_files_affected"], cache_files.len());
+    for item in preview_json["items"].as_array().unwrap() {
+        assert_eq!(item["category"], "browser_cache");
+        assert_eq!(item["risk"], "safe_cache");
+        assert!(item.get("native_handoff").is_none());
+    }
+    assert_all_sentinels_byte_identical("cache-preview");
+
+    // 2. Safe cache-only cleanup (-c browser-cache --yes) deletes ONLY disposable caches
+    //    and leaves every history, cookie, session, localStorage, IndexedDB, login, bookmark,
+    //    extension, and download file byte-identical.
+    let clean_out = fixture
+        .cleanup_command()
+        .args(["clean", "-c", "browser-cache", "--yes", "--format", "json"])
+        .assert()
+        .success();
+    let clean_text = std::str::from_utf8(&clean_out.get_output().stdout).unwrap();
+    assert!(!clean_text.contains("canary-ff-profile"));
+    let clean_json: serde_json::Value = serde_json::from_str(clean_text).unwrap();
+    assert_eq!(clean_json["status"], "completed");
+    assert_eq!(clean_json["total_files_affected"], cache_files.len());
+    for path in &cache_files {
+        assert!(
+            !path.exists(),
+            "cache file should be removed: {}",
+            path.display()
+        );
+    }
+    assert_all_sentinels_byte_identical("after-cache-clean");
+
+    // 3. Repeat cache preview finds zero remaining files.
+    let repeat_out = fixture
+        .cleanup_command()
+        .args([
+            "clean",
+            "--preview",
+            "-c",
+            "browser-cache",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success();
+    let repeat_json: serde_json::Value =
+        serde_json::from_slice(&repeat_out.get_output().stdout).unwrap();
+    assert_eq!(repeat_json["total_files_affected"], 0);
+
+    // 4. Explicit browser-history and browser-site-data previews work read-only without --accept-risk,
+    //    expose risk labels, sync warnings, and native handoff instructions, and touch nothing.
+    for (category, expected_risk) in [
+        ("browser-history", "browser_history_sync_risk"),
+        ("browser-site-data", "site_data_sign_out_risk"),
+    ] {
+        let out = fixture
+            .cleanup_command()
+            .args(["clean", "--preview", "-c", category, "--format", "json"])
+            .assert()
+            .success();
+        let json: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(json["total_files_affected"], 0);
+        let items = json["items"].as_array().unwrap();
+        assert!(!items.is_empty(), "{category} preview must list targets");
+        for item in items {
+            assert_eq!(item["risk"], expected_risk);
+            assert!(item["sync_warning"].as_str().is_some());
+            assert!(item["native_handoff"].as_str().is_some());
+            assert!(item["skipped_reason"].as_str().is_some());
+        }
+    }
+    assert_all_sentinels_byte_identical("after-history-and-site-data-preview");
+
+    // 5. Non-preview execution of browser-history or browser-site-data WITHOUT --accept-risk fails closed (exit 2).
+    for category in ["browser-history", "browser-site-data"] {
+        fixture
+            .cleanup_command()
+            .args(["clean", "-c", category, "--yes"])
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("--accept-risk"));
+    }
+    assert_all_sentinels_byte_identical("after-refused-missing-accept-risk");
+
+    // 6. Non-preview execution WITH --accept-risk refuses direct browser DB/store edits,
+    //    exits 5 with status=handoff_required (never claiming success), and preserves all sentinels.
+    for (target, expected_risk) in [
+        ("browser.history.firefox", "browser_history_sync_risk"),
+        ("browser.site-data.firefox", "site_data_sign_out_risk"),
+        ("browser.history.chrome", "browser_history_sync_risk"),
+        ("browser.site-data.chrome", "site_data_sign_out_risk"),
+    ] {
+        let out = fixture
+            .cleanup_command()
+            .args([
+                "clean",
+                "--target",
+                target,
+                "--yes",
+                "--accept-risk",
+                target,
+                "--format",
+                "json",
+            ])
+            .assert()
+            .code(5);
+        let json: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(json["status"], "handoff_required");
+        assert_eq!(json["total_files_affected"], 0);
+        assert_eq!(json["not_run_native_handoff"], serde_json::json!([target]));
+        assert_eq!(json["items"][0]["risk"], expected_risk);
+        assert!(json["items"][0]["sync_warning"].as_str().is_some());
+        assert!(json["items"][0]["native_handoff"].as_str().is_some());
+    }
+    assert_all_sentinels_byte_identical("after-handoff-execution");
+}
+
+#[test]
+fn browser_history_and_site_data_never_enter_default_quick_or_tidy_selection() {
+    let fixture = DoctorStorage::new();
+    for args in [
+        vec!["clean", "--preview", "--format", "json"],
+        vec!["clean", "--quick", "--preview", "--format", "json"],
+        vec!["clean", "-c", "browser", "--preview", "--format", "json"],
+        vec!["clean", "-c", "all", "--preview", "--format", "json"],
+    ] {
+        let out = fixture.cleanup_command().args(&args).assert().success();
+        let json: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        for item in json["items"].as_array().unwrap() {
+            let category = item["category"].as_str().unwrap();
+            assert_ne!(
+                category, "browser_history",
+                "args={args:?} selected history"
+            );
+            assert_ne!(
+                category, "browser_site_data",
+                "args={args:?} selected site data"
+            );
+        }
+    }
+
+    let tidy_out = fixture
+        .cleanup_command()
+        .args(["tidy", "--preview", "--files-only", "--format", "json"])
+        .assert()
+        .success();
+    let tidy_text = std::str::from_utf8(&tidy_out.get_output().stdout).unwrap();
+    assert!(!tidy_text.contains("browser.history."));
+    assert!(!tidy_text.contains("browser.site-data."));
+}

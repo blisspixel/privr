@@ -2055,11 +2055,24 @@ pub struct ControlDelta {
     pub note: Option<String>,
 }
 
-/// Comparison between a historical check report and current live evaluation.
+/// Mode that produced a [`ReportComparison`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComparisonMode {
+    /// Standard `--compare` comparison (exits 1 on any standing or regressed drift).
+    Compare,
+    /// Opt-in `--since-baseline` comparison (change-only exit codes).
+    SinceBaseline,
+}
+
+/// Comparison between a historical check report or baseline and current live evaluation.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReportComparison {
     pub schema: u8,
     pub complete: bool,
+    /// Comparison mode (`since_baseline` when produced by `--since-baseline`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ComparisonMode>,
     /// Machine-readable comparison status (`ok`, `drift`, or `incomplete`).
     #[serde(default)]
     pub status: ReportStatus,
@@ -2069,6 +2082,15 @@ pub struct ReportComparison {
     /// Concise next-step guidance derived from the comparison verdict.
     #[serde(default)]
     pub next: String,
+    /// Elapsed seconds between `prior.timestamp` and `current.timestamp`, when parseable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_age_secs: Option<u64>,
+    /// Current machine check status (`ok`, `drift`, or `incomplete`), shown even on quiet exit 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_status: Option<ReportStatus>,
+    /// Total enforce-mode drift currently present on the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_drift: Option<usize>,
     pub prior: ComparisonMeta,
     pub current: ComparisonMeta,
     pub platform_upgraded: bool,
@@ -2090,6 +2112,22 @@ pub struct ReportComparison {
     pub unchanged_drift: usize,
     /// Other outcome transitions.
     pub other_changes: Vec<ControlDelta>,
+}
+
+impl ReportComparison {
+    /// Change-only exit code for `privr check --since-baseline`:
+    /// - `3` when incomplete, visibility was lost, or prior controls were removed
+    /// - `1` when one or more controls regressed from pass to drift
+    /// - `0` when complete with zero regressions (even if standing drift exists)
+    pub fn since_baseline_exit_code(&self) -> i32 {
+        if !self.complete || !self.lost_visibility.is_empty() || !self.removed.is_empty() {
+            3
+        } else if !self.regressions.is_empty() {
+            1
+        } else {
+            0
+        }
+    }
 }
 
 fn is_established_outcome(outcome: Outcome) -> bool {
@@ -2235,13 +2273,19 @@ pub fn compare_reports(prior: &Report, current: &Report) -> ReportComparison {
         regressions.len(),
         unchanged_drift,
     );
+    let baseline_age_secs =
+        crate::baseline::compute_baseline_age_secs(&prior.timestamp, &current.timestamp);
 
     ReportComparison {
         schema: SCHEMA,
         complete,
+        mode: None,
         status: verdict.status,
         statement: verdict.statement.to_owned(),
         next: verdict.next.to_owned(),
+        baseline_age_secs,
+        current_status: Some(current.status),
+        current_drift: Some(current.summary.drift),
         prior: ComparisonMeta {
             timestamp: prior.timestamp.clone(),
             tool_version: prior.tool_version.clone(),
@@ -2271,12 +2315,63 @@ pub fn compare_reports(prior: &Report, current: &Report) -> ReportComparison {
     }
 }
 
+/// Compare a current check report against a saved opt-in baseline using
+/// `--since-baseline` verdict phrasing and metadata.
+pub fn compare_since_baseline(prior: &Report, current: &Report) -> ReportComparison {
+    let mut comparison = compare_reports(prior, current);
+    comparison.mode = Some(ComparisonMode::SinceBaseline);
+    let verdict = Verdict::for_since_baseline(
+        comparison.complete,
+        comparison.lost_visibility.len(),
+        comparison.removed.len(),
+        comparison.regressions.len(),
+        comparison.unchanged_drift,
+    );
+    comparison.status = verdict.status;
+    comparison.statement = verdict.statement.to_owned();
+    comparison.next = verdict.next.to_owned();
+    comparison
+}
+
 pub fn render_comparison(ui: &Ui, comparison: &ReportComparison) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "{}\n\n",
         ui.paint(style::HEADING, "privr check (post-update comparison)")
     ));
+
+    if comparison.platform_upgraded {
+        let prior_ver = comparison.prior.os_version.as_deref().unwrap_or("unknown");
+        let curr_ver = comparison
+            .current
+            .os_version
+            .as_deref()
+            .unwrap_or("unknown");
+        let edition_suffix = if comparison.prior.edition != comparison.current.edition {
+            format!(
+                " ({} -> {})",
+                comparison
+                    .prior
+                    .edition
+                    .as_deref()
+                    .unwrap_or(&comparison.prior.platform),
+                comparison
+                    .current
+                    .edition
+                    .as_deref()
+                    .unwrap_or(&comparison.current.platform),
+            )
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "  {}\n\n",
+            ui.paint(
+                style::outcome_style(Outcome::Drift),
+                &format!("Platform change detected: {prior_ver} -> {curr_ver}{edition_suffix}")
+            )
+        ));
+    }
 
     out.push_str(&format!(
         "  {}\n",
@@ -2308,22 +2403,24 @@ pub fn render_comparison(ui: &Ui, comparison: &ReportComparison) -> String {
             .as_deref()
             .unwrap_or("unknown")
     ));
-
-    if comparison.platform_upgraded {
+    if let Some(age_secs) = comparison.baseline_age_secs {
         out.push_str(&format!(
-            "    {}\n",
-            ui.paint(
-                style::outcome_style(Outcome::Drift),
-                &format!(
-                    "Platform change detected: {} -> {}",
-                    comparison.prior.os_version.as_deref().unwrap_or("unknown"),
-                    comparison
-                        .current
-                        .os_version
-                        .as_deref()
-                        .unwrap_or("unknown")
-                )
-            )
+            "    Baseline age:  {}\n",
+            crate::baseline::format_baseline_age(age_secs)
+        ));
+    } else if comparison.mode == Some(ComparisonMode::SinceBaseline) {
+        out.push_str("    Baseline age:  unknown\n");
+    }
+    if let Some(curr_status) = comparison.current_status {
+        let standing = comparison.unchanged_drift;
+        let total_drift = comparison
+            .current_drift
+            .unwrap_or(standing + comparison.regressions.len());
+        out.push_str(&format!(
+            "    Current status: {} ({} current drift, {} standing drift)\n",
+            curr_status.as_str(),
+            total_drift,
+            standing
         ));
     }
     if comparison.profile_mismatch {
@@ -2529,14 +2626,19 @@ pub fn render_comparison(ui: &Ui, comparison: &ReportComparison) -> String {
         comparison.unchanged_pass,
         comparison.unchanged_drift
     ));
-    let verdict = Verdict::for_comparison(
-        comparison.complete,
-        comparison.lost_visibility.len(),
-        comparison.removed.len(),
-        comparison.regressions.len(),
-        comparison.unchanged_drift,
-    );
-    out.push_str(&format!("Status: {}\n", verdict.statement));
+    let statement = if !comparison.statement.is_empty() {
+        comparison.statement.as_str()
+    } else {
+        Verdict::for_comparison(
+            comparison.complete,
+            comparison.lost_visibility.len(),
+            comparison.removed.len(),
+            comparison.regressions.len(),
+            comparison.unchanged_drift,
+        )
+        .statement
+    };
+    out.push_str(&format!("Status: {statement}\n"));
 
     out
 }
@@ -4361,6 +4463,118 @@ mod tests {
         assert!(rendered.contains("Lost Visibility (1 previously established controls"));
         assert!(rendered.contains("Removed Controls (1 absent from current report)"));
         assert!(rendered.contains("1 lost visibility, 1 removed"));
+    }
+
+    #[test]
+    fn compare_since_baseline_exits_0_with_standing_drift_and_leads_with_upgrade_and_age() {
+        use crate::model::outcome::ObservationBasis;
+
+        let mut prior = empty_report();
+        prior.platform = "windows".to_owned();
+        prior.timestamp = "2026-11-01T10:00:00Z".to_owned();
+        prior.os_version = Some("10.0.22631".to_owned());
+        prior.edition = Some("Windows 11 Home".to_owned());
+        prior.complete = true;
+
+        let mut current = empty_report();
+        current.platform = "windows".to_owned();
+        current.timestamp = "2026-11-04T12:00:00Z".to_owned();
+        current.os_version = Some("10.0.22631".to_owned());
+        current.edition = Some("Windows 11 Home".to_owned());
+        current.complete = true;
+
+        let mut standing_drift = synthetic_result(
+            "windows.advertising.id",
+            Outcome::Drift,
+            None,
+            ObservationBasis::Established,
+            Some("enabled"),
+            None,
+            true,
+        );
+        standing_drift.title = "Advertising ID".to_owned();
+
+        let mut passing = synthetic_result(
+            "windows.security.llmnr",
+            Outcome::Pass,
+            None,
+            ObservationBasis::Established,
+            Some("disabled"),
+            None,
+            true,
+        );
+        passing.title = "LLMNR".to_owned();
+
+        prior.results = vec![standing_drift.clone(), passing.clone()];
+        prior.summary = Summary::of(&prior.results);
+        prior.refresh_verdict();
+
+        current.results = vec![standing_drift.clone(), passing.clone()];
+        current.summary = Summary::of(&current.results);
+        current.refresh_verdict();
+
+        // Case 1: Standing drift with zero regressions exits 0, while honestly reporting
+        // current drift status, standing drift count, and baseline age.
+        let quiet = compare_since_baseline(&prior, &current);
+        assert_eq!(quiet.mode, Some(ComparisonMode::SinceBaseline));
+        assert_eq!(quiet.since_baseline_exit_code(), 0);
+        assert_eq!(quiet.status, ReportStatus::Drift);
+        assert_eq!(quiet.current_status, Some(ReportStatus::Drift));
+        assert_eq!(quiet.current_drift, Some(1));
+        assert_eq!(quiet.unchanged_drift, 1);
+        assert_eq!(quiet.baseline_age_secs, Some(3 * 86400 + 2 * 3600));
+        let quiet_text = render_comparison(&Ui::plain(), &quiet);
+        assert!(quiet_text.contains("Baseline age:  3d 2h"), "{quiet_text}");
+        assert!(
+            quiet_text.contains("Current status: drift (1 current drift, 1 standing drift)"),
+            "{quiet_text}"
+        );
+        assert!(
+            quiet_text.contains(
+                "No new regressions since the saved baseline, but standing policy drift remains"
+            ),
+            "{quiet_text}"
+        );
+
+        // Case 2: Regression + OS/edition upgrade exits 1 and leads output with upgrade banner.
+        let mut regressed = passing.clone();
+        regressed.outcome = Outcome::Drift;
+        regressed.observed = Some("enabled".to_owned());
+        current.os_version = Some("10.0.26100".to_owned());
+        current.edition = Some("Windows 11 Pro".to_owned());
+        current.results = vec![standing_drift.clone(), regressed];
+        current.summary = Summary::of(&current.results);
+        current.refresh_verdict();
+
+        let regressed_cmp = compare_since_baseline(&prior, &current);
+        assert_eq!(regressed_cmp.since_baseline_exit_code(), 1);
+        let regressed_text = render_comparison(&Ui::plain(), &regressed_cmp);
+        let upgrade_pos = regressed_text
+            .find("Platform change detected: 10.0.22631 -> 10.0.26100 (Windows 11 Home -> Windows 11 Pro)")
+            .expect("upgrade banner present");
+        let provenance_pos = regressed_text
+            .find("Observation Provenance")
+            .expect("provenance present");
+        assert!(
+            upgrade_pos < provenance_pos,
+            "upgrade banner must lead before provenance:\n{regressed_text}"
+        );
+
+        // Case 3: Lost visibility exits 3 (incomplete).
+        let mut unknown = passing;
+        unknown.outcome = Outcome::Unknown;
+        unknown.observed = None;
+        unknown.observation_basis = ObservationBasis::Inconclusive;
+        unknown.confident = false;
+        current.results = vec![standing_drift, unknown];
+        current.summary = Summary::of(&current.results);
+        current.complete = current.summary.is_complete();
+        current.refresh_verdict();
+
+        let incomplete_cmp = compare_since_baseline(&prior, &current);
+        assert_eq!(incomplete_cmp.since_baseline_exit_code(), 3);
+        assert!(!incomplete_cmp.complete);
+        assert_eq!(incomplete_cmp.status, ReportStatus::Incomplete);
     }
 
     #[test]

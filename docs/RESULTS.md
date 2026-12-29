@@ -207,6 +207,24 @@ caller, human or agent, can distinguish "this stopped and changed nothing" from
 If a check contains both drift and incomplete results, exit code `3` wins. JSON
 still carries both counts.
 
+### Change-only exit codes (`privr check --since-baseline <file>`)
+
+When comparing against a saved opt-in baseline or report with
+`--since-baseline`, exit codes signal changes since the baseline rather than
+standing drift:
+
+| Code | Meaning |
+|---|---|
+| `0` | Complete comparison with zero regressions, zero lost visibility, and zero removed controls, even if standing drift (`unchanged_drift`) remains |
+| `1` | One or more previously passing controls regressed to enforce-mode drift |
+| `2` | Usage error, missing/unreadable/oversized (> 1 MiB)/malformed/tampered baseline, unsupported schema, or cross-platform baseline mismatch |
+| `3` | Incomplete comparison from current unknown/error/not-checked controls, lost visibility, or removed prior controls |
+
+Even on exit `0`, text and JSON output always report the current machine status
+(`current_status`), standing drift count (`unchanged_drift` and
+`current_drift`), and baseline age (`baseline_age_secs`) so standing drift never
+reads as "private".
+
 ## Output determinism
 
 Results are emitted in a stable, documented order that does not vary between

@@ -26,6 +26,7 @@ privr tidy [--preview] [--yes] [--details] --only <id> [--only <id>]...
 privr inspect <firefox|browsers|workspace|homebrew|packages|flatpak>
 privr check [<section>] [--details] [--profile <name> | --policy <path>] [--control <id-or-prefix>]
             [--section <name>] [--all]
+            [--save-baseline <file> | --since-baseline <file> | --compare <file>]
 privr explain [<control-id-or-topic>]
 privr list [--platform <name>] [--profile <name>] [--section <name>]
 privr plan [--profile <name> | --policy <path>] [--control <id-or-prefix>]
@@ -100,8 +101,18 @@ It never reads clipboard contents or assumes which mode was saved.
   Use them without a positional section.
 - `--profile` selects a built-in policy. `--policy` loads a local policy.
 - `--compare <saved-check.json>` compares observations against a saved report
-  (see [POST_UPDATE_WORKFLOW.md](POST_UPDATE_WORKFLOW.md) for post-update
-  baseline and native scheduler recipes).
+  or reduced baseline file and exits `1` on any standing or regressed drift
+  (see [POST_UPDATE_WORKFLOW.md](POST_UPDATE_WORKFLOW.md)).
+- `--save-baseline <file>` explicitly exports a reduced, privacy-preserving
+  baseline JSON file atomically to the operator-named path (replacing any
+  existing file there). Default `privr check` remains strictly read-only and
+  writes nothing.
+- `--since-baseline <file>` runs a fresh read-only check against a saved
+  reduced baseline or schema 2/3 report using change-only exit codes (`0` when
+  complete with zero regressions even with standing drift, `1` on regression,
+  `2` on invalid/incompatible/cross-platform baseline, `3` when incomplete or
+  visibility was lost), while always reporting current status, standing drift
+  count, and baseline age.
 
 ## `explain`
 

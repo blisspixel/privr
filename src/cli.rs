@@ -165,7 +165,9 @@ pub enum Command {
                         privr check --all                Show passing, drifted, and not-selected controls\n  \
                         privr check --workload developer Audit against developer persona rules\n  \
                         privr check --section diagnostics  Check diagnostic data sharing\n  \
-                        privr check --format json        Emit machine-readable JSON report"
+                        privr check --format json        Emit machine-readable JSON report\n  \
+                        privr check --all --save-baseline baseline.json   Export an opt-in baseline\n  \
+                        privr check --all --since-baseline baseline.json  Alert only on new regressions or lost visibility"
     )]
     Check {
         /// Focus on one section, for example clipboard on Windows.
@@ -192,9 +194,23 @@ pub enum Command {
         /// List passing, not applicable, and not selected controls in text output.
         #[arg(long)]
         all: bool,
-        /// Compare this check against a saved historical JSON report to detect update regressions.
+        /// Compare this check against a saved historical JSON report or baseline to detect update regressions.
         #[arg(long = "compare", value_name = "SAVED_REPORT")]
         compare: Option<PathBuf>,
+        /// Export a reduced, privacy-preserving opt-in baseline JSON to FILE (replaces FILE atomically).
+        #[arg(
+            long = "save-baseline",
+            value_name = "FILE",
+            conflicts_with_all = ["compare", "since_baseline"]
+        )]
+        save_baseline: Option<PathBuf>,
+        /// Compare against a saved baseline or report using change-only exit codes (0 if no regressions even with standing drift, 1 on regression, 3 if incomplete or visibility lost).
+        #[arg(
+            long = "since-baseline",
+            value_name = "FILE",
+            conflicts_with = "compare"
+        )]
+        since_baseline: Option<PathBuf>,
     },
     /// Show the exact supported changes without applying them.
     #[command(

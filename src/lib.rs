@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+pub mod baseline;
 pub mod catalog;
 mod cleanup;
 mod cli;

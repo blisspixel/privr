@@ -439,7 +439,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     },
                     "compare": {
                         "type": "string",
-                        "description": "Optional absolute local file path (at most 1 MiB) or JSON string of a saved prior report to compare against and detect update regressions"
+                        "description": "Optional absolute local file path (at most 1 MiB) or JSON string of a saved prior report (schema 2 or 3) or reduced --save-baseline file to compare against and detect update regressions"
                     }
                 }
             }
@@ -875,6 +875,8 @@ fn dispatch_tool(
             };
             if let Some(compare_val) = compare_arg {
                 let prior_report = load_mcp_comparison(compare_val)?;
+                crate::baseline::validate_compatible_platform(&prior_report, &report)
+                    .map_err(|e| (-32602, e))?;
                 let comparison = crate::report::compare_reports(&prior_report, &report);
                 return audit_tool_result(&comparison);
             }
@@ -1931,38 +1933,73 @@ fn load_mcp_policy(arg: &str) -> Result<crate::policy::CustomPolicy, (i64, Strin
         })
 }
 
-/// Load a client-supplied `compare` argument: inline JSON or a local file.
+/// Load a client-supplied `compare` argument: inline JSON or a local file
+/// (either a full schema 2/3 check report or a reduced `--save-baseline` file).
 fn load_mcp_comparison(arg: &str) -> Result<crate::report::Report, (i64, String)> {
-    let mut prior_report: crate::report::Report = if arg.trim_start().starts_with('{') {
-        serde_json::from_str(arg)
-            .map_err(|e| (-32602, format!("Malformed comparison report JSON: {e}")))?
+    let is_inline = arg.trim_start().starts_with('{');
+    let content = if is_inline {
+        arg.to_owned()
     } else {
-        let content = read_mcp_file(arg, "comparison report file")?;
-        serde_json::from_str(&content).map_err(|error| {
-            (
+        read_mcp_file(arg, "comparison report file")?
+    };
+
+    let parsed = crate::baseline::parse_comparison_input(&content).map_err(|err| {
+        use crate::baseline::ComparisonLoadError;
+        match err {
+            ComparisonLoadError::UnsupportedReportSchema(schema) => (
                 -32602,
                 format!(
-                    "comparison report file is not a valid privr report (JSON) at line {}",
-                    error.line()
+                    "Unsupported comparison report schema {schema} (expected schema {} or {})",
+                    crate::report::MIN_COMPARE_SCHEMA,
+                    crate::report::SCHEMA
                 ),
-            )
-        })?
-    };
-    if !crate::report::is_supported_compare_schema(prior_report.schema) {
-        return Err((
-            -32602,
-            format!(
-                "Unsupported comparison report schema {} (expected schema {} or {})",
-                prior_report.schema,
-                crate::report::MIN_COMPARE_SCHEMA,
-                crate::report::SCHEMA
             ),
-        ));
-    }
-    if prior_report.schema < crate::report::SCHEMA {
-        prior_report.refresh_verdict();
-    }
-    Ok(prior_report)
+            ComparisonLoadError::UnsupportedBaselineSchema(schema) => (
+                -32602,
+                format!(
+                    "Unsupported comparison baseline schema {schema} (expected schema {})",
+                    crate::baseline::BASELINE_SCHEMA
+                ),
+            ),
+            ComparisonLoadError::MalformedJson { message, line } => {
+                if is_inline {
+                    (-32602, format!("Malformed comparison report JSON: {message}"))
+                } else {
+                    (
+                        -32602,
+                        format!(
+                            "comparison report file is not a valid privr report or baseline (JSON) at line {line}"
+                        ),
+                    )
+                }
+            }
+            ComparisonLoadError::InvalidBaseline { message, line } => {
+                if is_inline {
+                    (-32602, format!("Invalid comparison baseline JSON: {message}"))
+                } else {
+                    (
+                        -32602,
+                        format!(
+                            "comparison report file is not a valid privr baseline (JSON) at line {line}"
+                        ),
+                    )
+                }
+            }
+            ComparisonLoadError::InvalidReport { message, line } => {
+                if is_inline {
+                    (-32602, format!("Malformed comparison report JSON: {message}"))
+                } else {
+                    (
+                        -32602,
+                        format!(
+                            "comparison report file is not a valid privr report (JSON) at line {line}"
+                        ),
+                    )
+                }
+            }
+        }
+    })?;
+    Ok(parsed.report)
 }
 
 fn read_mcp_file(arg: &str, what: &str) -> Result<String, (i64, String)> {
@@ -4176,6 +4213,87 @@ expires = "2029-01-01"
             )),
             "{file_msg}"
         );
+    }
+
+    #[test]
+    fn test_privr_check_compare_accepts_reduced_baseline_and_rejects_cross_platform() {
+        let host = crate::platform::discover();
+        let mut prior = crate::report::Report::build_filtered(
+            &host,
+            "baseline",
+            &["windows.delivery-optimization.mode".to_string()],
+            &[],
+        );
+        prior.timestamp = "2026-11-01T10:00:00Z".to_owned();
+        let baseline = crate::baseline::BaselineReport::from_report(&prior);
+        let inline_baseline = serde_json::to_string(&baseline).expect("serialize baseline");
+
+        // Inline reduced baseline is accepted and reports structured delta with age and current status.
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "privr_check",
+                "arguments": {
+                    "control": "windows.delivery-optimization.mode",
+                    "compare": inline_baseline
+                }
+            }
+        });
+        let res = super::handle_message(&req, false, &mut Vec::new()).expect("response");
+        assert_eq!(res["result"]["isError"], false, "res: {res}");
+        let text = res["result"]["content"][0]["text"].as_str().expect("text");
+        let parsed: Value = serde_json::from_str(text).expect("valid comparison json");
+        assert!(parsed.get("regressions").is_some());
+        assert!(parsed.get("current_status").is_some());
+        assert!(parsed.get("current_drift").is_some());
+
+        // Cross-platform baseline fails closed with isError: true.
+        let mut wrong_platform = baseline.clone();
+        wrong_platform.platform = if cfg!(windows) {
+            "linux".to_owned()
+        } else {
+            "windows".to_owned()
+        };
+        let wrong_req = json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "privr_check",
+                "arguments": {
+                    "control": "windows.delivery-optimization.mode",
+                    "compare": serde_json::to_string(&wrong_platform).unwrap()
+                }
+            }
+        });
+        let wrong_res =
+            super::handle_message(&wrong_req, false, &mut Vec::new()).expect("response");
+        assert_eq!(wrong_res["result"]["isError"], true);
+        let err_text = wrong_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            err_text.contains("does not match current host platform"),
+            "{err_text}"
+        );
+
+        // Local file baseline with unknown/tampered field fails closed without leaking file contents.
+        let dir = crate::journal::TestDirectory::new();
+        let file_path = dir.0.join("tampered-baseline.json");
+        let mut tampered_val = serde_json::to_value(&baseline).expect("value");
+        tampered_val
+            .as_object_mut()
+            .unwrap()
+            .insert("secret_marker_xyz".to_owned(), json!("do_not_echo_this"));
+        std::fs::write(&file_path, tampered_val.to_string()).expect("write tampered");
+        let (code, msg) = super::load_mcp_comparison(file_path.to_str().expect("utf-8"))
+            .expect_err("tampered local baseline must fail closed");
+        assert_eq!(code, -32602);
+        assert!(msg.contains("at line"), "{msg}");
+        assert!(!msg.contains("secret_marker_xyz"), "{msg}");
+        assert!(!msg.contains("do_not_echo_this"), "{msg}");
     }
 
     #[test]

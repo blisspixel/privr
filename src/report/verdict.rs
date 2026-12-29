@@ -160,6 +160,58 @@ impl Verdict {
         }
     }
 
+    /// Derive the canonical verdict for `privr check --since-baseline`.
+    ///
+    /// Even when `--since-baseline` exits `0` because nothing regressed,
+    /// `status` and `statement` still reflect any standing drift so the result
+    /// never reads as "private".
+    pub fn for_since_baseline(
+        complete: bool,
+        lost_visibility: usize,
+        removed: usize,
+        regressions: usize,
+        unchanged_drift: usize,
+    ) -> Self {
+        if !complete || lost_visibility > 0 || removed > 0 {
+            let statement = if lost_visibility > 0 && (regressions > 0 || unchanged_drift > 0) {
+                "The baseline comparison is incomplete: visibility was lost for previously evaluated controls and drift remains."
+            } else if lost_visibility > 0 {
+                "The baseline comparison is incomplete: visibility was lost for previously evaluated controls."
+            } else if removed > 0 {
+                "The baseline comparison is incomplete: controls present in the baseline are absent from the current report."
+            } else {
+                "The baseline comparison is incomplete: some controls in the current check could not be checked."
+            };
+            return Self {
+                status: ReportStatus::Incomplete,
+                statement,
+                next: "Inspect lost-visibility and unknown controls with 'privr explain <id>' before drawing conclusions.",
+            };
+        }
+
+        if regressions > 0 {
+            return Self {
+                status: ReportStatus::Drift,
+                statement: "The check found new policy regressions since the saved baseline.",
+                next: "Review proposed changes with 'privr plan' or inspect regressed controls with 'privr explain <id>'.",
+            };
+        }
+
+        if unchanged_drift > 0 {
+            return Self {
+                status: ReportStatus::Drift,
+                statement: "No new regressions since the saved baseline, but standing policy drift remains in evaluated controls.",
+                next: "Review standing drift with 'privr plan' or inspect findings with 'privr explain <id>'.",
+            };
+        }
+
+        Self {
+            status: ReportStatus::Ok,
+            statement: "No regressions since the saved baseline; evaluated controls match policy.",
+            next: "Re-run 'privr check --since-baseline <file>' after future updates to detect drift.",
+        }
+    }
+
     /// Derive the canonical verdict for a read-only remediation plan.
     pub fn for_plan(summary: &Summary, planned_changes: usize, unautomated_drift: usize) -> Self {
         if !summary.is_complete() {

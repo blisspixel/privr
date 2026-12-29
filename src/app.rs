@@ -313,32 +313,40 @@ fn load_comparison_report(
                 return Err(2);
             }
         };
-    let mut prior_report: crate::report::Report = match serde_json::from_str(&content) {
-        Ok(r) => r,
-        Err(e) => {
+    match crate::baseline::parse_comparison_input(&content) {
+        Ok(parsed) => Ok(parsed.report),
+        Err(crate::baseline::ComparisonLoadError::UnsupportedReportSchema(schema)) => {
             let _ = writeln!(
                 err,
-                "privr: invalid or incompatible comparison report in '{}': {e}",
+                "privr: unsupported comparison report schema {schema} in '{}' (expected schema {} or {})",
+                compare_path.display(),
+                crate::report::MIN_COMPARE_SCHEMA,
+                crate::report::SCHEMA
+            );
+            Err(2)
+        }
+        Err(crate::baseline::ComparisonLoadError::UnsupportedBaselineSchema(schema)) => {
+            let _ = writeln!(
+                err,
+                "privr: unsupported baseline schema {schema} in '{}' (expected schema {})",
+                compare_path.display(),
+                crate::baseline::BASELINE_SCHEMA
+            );
+            Err(2)
+        }
+        Err(
+            crate::baseline::ComparisonLoadError::MalformedJson { message, .. }
+            | crate::baseline::ComparisonLoadError::InvalidBaseline { message, .. }
+            | crate::baseline::ComparisonLoadError::InvalidReport { message, .. },
+        ) => {
+            let _ = writeln!(
+                err,
+                "privr: invalid or incompatible comparison report in '{}': {message}",
                 compare_path.display()
             );
-            return Err(2);
+            Err(2)
         }
-    };
-    if !crate::report::is_supported_compare_schema(prior_report.schema) {
-        let _ = writeln!(
-            err,
-            "privr: unsupported comparison report schema {} in '{}' (expected schema {} or {})",
-            prior_report.schema,
-            compare_path.display(),
-            crate::report::MIN_COMPARE_SCHEMA,
-            crate::report::SCHEMA
-        );
-        return Err(2);
     }
-    if prior_report.schema < crate::report::SCHEMA {
-        prior_report.refresh_verdict();
-    }
-    Ok(prior_report)
 }
 
 fn rollback_operations<F>(
@@ -761,6 +769,8 @@ fn dispatch(
         sections: Vec::new(),
         all: false,
         compare: None,
+        save_baseline: None,
+        since_baseline: None,
     }) {
         Command::Completions { shell } => {
             use clap::CommandFactory;
@@ -805,6 +815,8 @@ fn dispatch(
             mut sections,
             all,
             compare,
+            save_baseline,
+            since_baseline,
         } => {
             let catalog = crate::catalog::all();
             if let Some(topic) = topic {
@@ -838,12 +850,41 @@ fn dispatch(
                 None => None,
             };
 
-            let prior_report = match compare {
-                Some(ref compare_path) => match load_comparison_report(compare_path, err) {
-                    Ok(report) => Some(report),
+            if compare.is_some() && since_baseline.is_some() {
+                let _ = writeln!(
+                    err,
+                    "privr: --compare and --since-baseline cannot be used together"
+                );
+                return 2;
+            }
+            if save_baseline.is_some() && (compare.is_some() || since_baseline.is_some()) {
+                let _ = writeln!(
+                    err,
+                    "privr: --save-baseline cannot be combined with --compare or --since-baseline"
+                );
+                return 2;
+            }
+            if let Some(ref baseline_path) = save_baseline
+                && let Err(e) = crate::baseline::validate_save_baseline_path(baseline_path)
+            {
+                let _ = writeln!(
+                    err,
+                    "privr: cannot save baseline to '{}': {e}",
+                    baseline_path.display()
+                );
+                return 2;
+            }
+
+            let comparison_source = match (&compare, &since_baseline) {
+                (Some(compare_path), None) => match load_comparison_report(compare_path, err) {
+                    Ok(report) => Some((report, false)),
                     Err(code) => return code,
                 },
-                None => None,
+                (None, Some(baseline_path)) => match load_comparison_report(baseline_path, err) {
+                    Ok(report) => Some((report, true)),
+                    Err(code) => return code,
+                },
+                _ => None,
             };
 
             let profile_str = if let Some(pol) = &loaded_policy {
@@ -896,8 +937,18 @@ fn dispatch(
                 }
             };
 
-            if let Some(prior_report) = prior_report {
-                let comparison = crate::report::compare_reports(&prior_report, &report);
+            if let Some((prior_report, is_since_baseline)) = comparison_source {
+                if let Err(e) =
+                    crate::baseline::validate_compatible_platform(&prior_report, &report)
+                {
+                    let _ = writeln!(err, "privr: {e}");
+                    return 2;
+                }
+                let comparison = if is_since_baseline {
+                    crate::report::compare_since_baseline(&prior_report, &report)
+                } else {
+                    crate::report::compare_reports(&prior_report, &report)
+                };
                 match format {
                     OutputFormat::Json => {
                         journal.write_report(out, &comparison);
@@ -906,6 +957,9 @@ fn dispatch(
                         let rendered = crate::report::render_comparison(&ui, &comparison);
                         let _ = write!(out, "{rendered}");
                     }
+                }
+                if is_since_baseline {
+                    return comparison.since_baseline_exit_code();
                 }
                 if !comparison.complete {
                     return 3;
@@ -916,6 +970,18 @@ fn dispatch(
                 return 0;
             }
 
+            if let Some(ref baseline_path) = save_baseline {
+                let baseline = crate::baseline::BaselineReport::from_report(&report);
+                if let Err(e) = crate::baseline::write_baseline_atomic(baseline_path, &baseline) {
+                    let _ = writeln!(
+                        err,
+                        "privr: cannot save baseline to '{}': {e}",
+                        baseline_path.display()
+                    );
+                    return 2;
+                }
+            }
+
             match format {
                 OutputFormat::Text => {
                     let text = if all || details {
@@ -924,6 +990,9 @@ fn dispatch(
                         report.overview(&ui, focused)
                     };
                     let _ = write!(out, "{text}");
+                    if let Some(ref baseline_path) = save_baseline {
+                        let _ = writeln!(out, "Baseline saved to {}.", baseline_path.display());
+                    }
                     let _ = out.flush();
 
                     // A terminal session can choose a next step. Drift keeps the
@@ -4672,6 +4741,8 @@ mod tests {
             sections: Vec::new(),
             all: false,
             compare: None,
+            save_baseline: None,
+            since_baseline: None,
         }));
         assert_eq!(code, 2);
         assert!(stdout.is_empty());
@@ -4868,6 +4939,8 @@ mod tests {
             sections: Vec::new(),
             all: false,
             compare: None,
+            save_baseline: None,
+            since_baseline: None,
         }));
         assert_eq!(code, 2);
         assert!(stdout.is_empty());
@@ -4939,6 +5012,8 @@ mod tests {
             sections: Vec::new(),
             all: true,
             compare: None,
+            save_baseline: None,
+            since_baseline: None,
         }));
         let flat = flatten(&stdout);
         assert!(flat.contains("Profile baseline"));
@@ -5220,6 +5295,8 @@ desired = "disabled"
             sections: vec!["advertising".to_owned()],
             all: true,
             compare: None,
+            save_baseline: None,
+            since_baseline: None,
         }));
         assert!(matches!(code, 0 | 1 | 3));
         if cfg!(windows) {
@@ -5239,6 +5316,8 @@ desired = "disabled"
             sections: Vec::new(),
             all: false,
             compare: None,
+            save_baseline: None,
+            since_baseline: None,
         }));
         assert!(matches!(code, 0 | 1 | 3), "code: {code}, stderr: {stderr}");
         assert!(stdout.contains("workload:developer"));
@@ -6005,6 +6084,8 @@ desired = "disabled"
                 sections: Vec::new(),
                 all: false,
                 compare: None,
+                save_baseline: None,
+                since_baseline: None,
             },
             Command::Plan {
                 profile: Some(Profile::Baseline),
@@ -6379,6 +6460,8 @@ desired = "disabled"
                     sections: Vec::new(),
                     all: false,
                     compare: Some(oversized),
+                    save_baseline: None,
+                    since_baseline: None,
                 }),
             },
             &mut out,
@@ -6427,6 +6510,8 @@ desired = "disabled"
                     sections: Vec::new(),
                     all: false,
                     compare: Some(bad_schema),
+                    save_baseline: None,
+                    since_baseline: None,
                 }),
             },
             &mut out,
@@ -6547,5 +6632,327 @@ desired = "disabled"
         assert!(!PLAN_FOLLOWUP_APPLY_PROMPT.contains("[N]"));
         assert!(!PLAN_FOLLOWUP_APPLY_PROMPT.contains("s:"));
         assert!(!PLAN_FOLLOWUP_APPLY_PROMPT.contains("d:"));
+    }
+
+    #[test]
+    fn check_save_baseline_and_since_baseline_workflow_keeps_default_check_read_only() {
+        use clap::Parser;
+
+        let journal_dir = crate::journal::TestDirectory::new();
+        let baseline_dir = crate::journal::TestDirectory::new();
+        let baseline_file = baseline_dir.0.join("host-baseline.json");
+
+        // Negative control: default `privr check` must never write any baseline or journal file.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let default_code = run_with_check_context(
+            Cli {
+                color: crate::cli::ColorWhen::Never,
+                format: OutputFormat::Json,
+                no_input: true,
+                strict_journal: false,
+                command: Some(Command::Check {
+                    topic: None,
+                    details: false,
+                    profile: Some(Profile::Baseline),
+                    policy: None,
+                    workload: None,
+                    controls: Vec::new(),
+                    sections: Vec::new(),
+                    all: true,
+                    compare: None,
+                    save_baseline: None,
+                    since_baseline: None,
+                }),
+            },
+            &mut out,
+            &mut err,
+            &journal_dir.0,
+            None,
+        );
+        assert!(matches!(default_code, 0 | 1 | 3));
+        assert!(!baseline_file.exists());
+        assert!(
+            std::fs::read_dir(&journal_dir.0).unwrap().next().is_none(),
+            "default check must not write anything to privr journal storage"
+        );
+
+        // Opt-in save-baseline writes reduced JSON atomically while stdout stays pure JSON.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let save_code = run_with_check_context(
+            Cli {
+                color: crate::cli::ColorWhen::Never,
+                format: OutputFormat::Json,
+                no_input: true,
+                strict_journal: false,
+                command: Some(Command::Check {
+                    topic: None,
+                    details: false,
+                    profile: Some(Profile::Baseline),
+                    policy: None,
+                    workload: None,
+                    controls: Vec::new(),
+                    sections: Vec::new(),
+                    all: true,
+                    compare: None,
+                    save_baseline: Some(baseline_file.clone()),
+                    since_baseline: None,
+                }),
+            },
+            &mut out,
+            &mut err,
+            &journal_dir.0,
+            None,
+        );
+        assert!(matches!(save_code, 0 | 1 | 3));
+        assert!(baseline_file.exists());
+        assert!(
+            std::fs::read_dir(&journal_dir.0).unwrap().next().is_none(),
+            "save-baseline must not write into privr journal storage"
+        );
+        let stdout_report: serde_json::Value =
+            serde_json::from_slice(&out).expect("stdout must remain pure JSON");
+        assert_eq!(stdout_report["schema"], crate::report::SCHEMA);
+
+        let saved_raw = std::fs::read_to_string(&baseline_file).expect("read saved baseline");
+        let saved_json: serde_json::Value =
+            serde_json::from_str(&saved_raw).expect("valid baseline JSON");
+        assert_eq!(saved_json["kind"], crate::baseline::BASELINE_KIND);
+        assert_eq!(saved_json["schema"], crate::baseline::BASELINE_SCHEMA);
+        assert!(saved_json.get("sources").is_none());
+
+        // Compare back-to-back with --since-baseline in JSON and text modes.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let since_code = run_with_check_context(
+            Cli {
+                color: crate::cli::ColorWhen::Never,
+                format: OutputFormat::Json,
+                no_input: true,
+                strict_journal: false,
+                command: Some(Command::Check {
+                    topic: None,
+                    details: false,
+                    profile: Some(Profile::Baseline),
+                    policy: None,
+                    workload: None,
+                    controls: Vec::new(),
+                    sections: Vec::new(),
+                    all: true,
+                    compare: None,
+                    save_baseline: None,
+                    since_baseline: Some(baseline_file.clone()),
+                }),
+            },
+            &mut out,
+            &mut err,
+            &journal_dir.0,
+            None,
+        );
+        let cmp_json: serde_json::Value =
+            serde_json::from_slice(&out).expect("valid comparison JSON");
+        assert_eq!(cmp_json["mode"], "since_baseline");
+        assert!(cmp_json.get("baseline_age_secs").is_some());
+        assert!(cmp_json.get("current_status").is_some());
+        if cmp_json["complete"] == true {
+            assert_eq!(
+                since_code, 0,
+                "unchanged complete host must exit 0 under --since-baseline even with standing drift"
+            );
+        } else {
+            assert_eq!(since_code, 3);
+        }
+
+        // Schema-2 saved report is also accepted by --since-baseline.
+        let mut v2_report = stdout_report.clone();
+        v2_report["schema"] = serde_json::json!(crate::report::MIN_COMPARE_SCHEMA);
+        let v2_obj = v2_report.as_object_mut().expect("report object");
+        v2_obj.remove("status");
+        v2_obj.remove("statement");
+        v2_obj.remove("next");
+        let v2_file = baseline_dir.0.join("legacy-schema2.json");
+        std::fs::write(&v2_file, v2_report.to_string()).expect("write schema 2 report");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let v2_code = run_with_check_context(
+            Cli {
+                color: crate::cli::ColorWhen::Never,
+                format: OutputFormat::Text,
+                no_input: true,
+                strict_journal: false,
+                command: Some(Command::Check {
+                    topic: None,
+                    details: false,
+                    profile: Some(Profile::Baseline),
+                    policy: None,
+                    workload: None,
+                    controls: Vec::new(),
+                    sections: Vec::new(),
+                    all: true,
+                    compare: None,
+                    save_baseline: None,
+                    since_baseline: Some(v2_file),
+                }),
+            },
+            &mut out,
+            &mut err,
+            &journal_dir.0,
+            None,
+        );
+        assert!(
+            matches!(v2_code, 0 | 3),
+            "stderr: {}",
+            String::from_utf8_lossy(&err)
+        );
+        let text_out = String::from_utf8(out).expect("utf-8");
+        assert!(text_out.contains("Baseline age:"), "{text_out}");
+        assert!(text_out.contains("Current status:"), "{text_out}");
+
+        // CLI parser rejects conflicting flag combinations cleanly.
+        assert!(
+            Cli::try_parse_from([
+                "privr",
+                "check",
+                "--compare",
+                "a.json",
+                "--since-baseline",
+                "b.json",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "privr",
+                "check",
+                "--save-baseline",
+                "a.json",
+                "--since-baseline",
+                "b.json",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn check_since_baseline_negative_controls_fail_closed_with_exit_2() {
+        let dir = crate::journal::TestDirectory::new();
+
+        // 1. Cross-platform baseline must fail closed (exit 2), never reading as "nothing changed".
+        let wrong_platform = if cfg!(windows) { "linux" } else { "windows" };
+        let cross_platform_file = dir.0.join("cross-platform-baseline.json");
+        let cross_json = serde_json::json!({
+            "kind": crate::baseline::BASELINE_KIND,
+            "schema": crate::baseline::BASELINE_SCHEMA,
+            "timestamp": "2026-11-01T10:00:00Z",
+            "tool_version": env!("CARGO_PKG_VERSION"),
+            "platform": wrong_platform,
+            "profile": "baseline",
+            "complete": true,
+            "controls": []
+        });
+        std::fs::write(&cross_platform_file, cross_json.to_string()).expect("write cross-platform");
+
+        // 2. Tampered baseline with injected unknown field must fail closed (exit 2).
+        let tampered_file = dir.0.join("tampered-baseline.json");
+        let mut tampered_json = cross_json.clone();
+        tampered_json["platform"] = serde_json::json!(if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        });
+        tampered_json
+            .as_object_mut()
+            .unwrap()
+            .insert("injected".to_owned(), serde_json::json!(true));
+        std::fs::write(&tampered_file, tampered_json.to_string()).expect("write tampered");
+
+        // 3. Truncated JSON baseline must fail closed (exit 2).
+        let corrupt_file = dir.0.join("corrupt-baseline.json");
+        std::fs::write(&corrupt_file, "{\"kind\":\"privr_baseline\"").expect("write corrupt");
+
+        for (label, path, expected_err) in [
+            (
+                "cross-platform",
+                cross_platform_file,
+                "does not match current host platform",
+            ),
+            (
+                "tampered",
+                tampered_file,
+                "invalid or incompatible comparison report",
+            ),
+            (
+                "corrupt",
+                corrupt_file,
+                "invalid or incompatible comparison report",
+            ),
+        ] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = run_with_check_context(
+                Cli {
+                    color: crate::cli::ColorWhen::Never,
+                    format: OutputFormat::Json,
+                    no_input: true,
+                    strict_journal: false,
+                    command: Some(Command::Check {
+                        topic: None,
+                        details: false,
+                        profile: Some(Profile::Baseline),
+                        policy: None,
+                        workload: None,
+                        controls: Vec::new(),
+                        sections: Vec::new(),
+                        all: false,
+                        compare: None,
+                        save_baseline: None,
+                        since_baseline: Some(path),
+                    }),
+                },
+                &mut out,
+                &mut err,
+                &dir.0,
+                None,
+            );
+            let err_str = String::from_utf8(err).expect("utf-8");
+            assert_eq!(code, 2, "{label} case failed: {err_str}");
+            assert!(out.is_empty(), "{label} case wrote stdout");
+            assert!(err_str.contains(expected_err), "{label}: {err_str}");
+        }
+
+        // 4. --save-baseline targeting a directory must fail closed (exit 2).
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_with_check_context(
+            Cli {
+                color: crate::cli::ColorWhen::Never,
+                format: OutputFormat::Text,
+                no_input: true,
+                strict_journal: false,
+                command: Some(Command::Check {
+                    topic: None,
+                    details: false,
+                    profile: Some(Profile::Baseline),
+                    policy: None,
+                    workload: None,
+                    controls: Vec::new(),
+                    sections: Vec::new(),
+                    all: false,
+                    compare: None,
+                    save_baseline: Some(dir.0.clone()),
+                    since_baseline: None,
+                }),
+            },
+            &mut out,
+            &mut err,
+            &dir.0,
+            None,
+        );
+        assert_eq!(code, 2);
+        assert!(out.is_empty());
+        assert!(String::from_utf8_lossy(&err).contains("directory"));
     }
 }

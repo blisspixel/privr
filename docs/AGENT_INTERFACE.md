@@ -217,8 +217,11 @@ tool response with `isError: false`, not a protocol error. Review results count
 as evaluated but do not establish a policy match. CLI JSON and `privr_check`
 are the same report. See [RESULTS.md](RESULTS.md).
 
-Check reports are schema 3 (`--compare` and MCP `compare` continue to accept
-schema 2 saved reports). Top-level `status`, `statement`, and `next` appear
+Check reports are schema 3 (`--compare`, `--since-baseline`, and MCP `compare`
+accept reduced `--save-baseline` files as well as schema 2 and schema 3 saved
+reports, and fail closed on unsupported schemas or cross-platform baselines;
+saving baselines stays CLI-only so MCP `privr_check` remains strictly
+read-only). Top-level `status`, `statement`, and `next` appear
 first alongside `schema` and `complete`, derived from the full selected scope
 even when `all: false` hides passing rows. Each result carries policy mode,
 desired state, an observed semantic state or a typed inconclusive reason, an

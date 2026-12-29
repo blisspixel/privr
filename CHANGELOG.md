@@ -4,6 +4,16 @@ All notable changes to privr. Versions follow [Semantic Versioning](https://semv
 while the major version is 0, a minor bump may change defaults or contracts.
 What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shipped.
 
+## 0.17.0 - 2026-12-29
+
+### Check baselines and post-update drift
+
+- **Opt-in check baselines (`src/baseline.rs`, `src/cli.rs`, `src/app.rs`, `src/report.rs`, `src/mcp.rs`, #181, #200):** Add `privr check --save-baseline <FILE>` for atomic, privacy-preserving reduced baseline export strictly to an operator-named path (default `privr check` remains read-only) and `privr check --since-baseline <FILE>` with change-only exit codes (`0` when complete with zero regressions even with standing drift, `1` on regression, `2` on invalid/tampered/cross-platform baseline, `3` when incomplete or visibility is lost), always surfacing current status, standing drift count, baseline age, and leading OS/edition upgrade banners; unify CLI and read-only MCP `privr_check` `compare` on the shared schema 2/3 + reduced-baseline loader and fail-closed cross-platform check.
+
+### Browser cleanup safety
+
+- **Separate browser cache, history, and site-data cleanup (`#149`, `#199`):** Separate disposable browser caches from explicit-risk browser history and site-data/cookie targets, requiring explicit `--accept-risk` and reporting native browser UI handoffs (`handoff_required`) instead of mutating live browser databases or encrypted stores directly.
+
 ## 0.16.0 - 2026-12-29
 
 ### Security and update verification

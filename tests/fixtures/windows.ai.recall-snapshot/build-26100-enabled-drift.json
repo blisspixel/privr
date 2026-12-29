@@ -5,7 +5,7 @@
   "provenance": {
     "origin": "synthetic",
     "authored_on": "2026-10-21",
-    "description": "On Windows build 26100+, DisableAIDataAnalysis set to 0 leaves Recall active."
+    "description": "On Windows build 10.0.26100.3915+, DisableAIDataAnalysis set to 0 leaves Recall active."
   },
   "host": {
     "platform": "windows",
@@ -15,9 +15,10 @@
         "components": [
           10,
           0,
-          26100
+          26100,
+          3915
         ],
-        "display": "10.0.26100"
+        "display": "10.0.26100.3915"
       }
     },
     "architecture": {

@@ -15,6 +15,7 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 ### Windows
 
 - Mark `windows.ai.recall-snapshot` as irreversible audit-only (#183).
+- Replace three HTTP 404 Microsoft Learn policy citations (`policy-csp-windowscopilot`, `policy-csp-applicationcompatibility`, `policy-csp-dnsclient`) with their live replacements and raise the `windows.ai.recall-snapshot` build floor to `10.0.26100.3915` (Refs #178).
 
 ## 0.15.0 - 2026-12-21
 

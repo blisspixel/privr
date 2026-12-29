@@ -22,6 +22,7 @@ mod menu;
 pub mod model;
 pub mod platform;
 pub mod policy;
+pub mod regrowth;
 mod report;
 mod tidy;
 pub mod ui;

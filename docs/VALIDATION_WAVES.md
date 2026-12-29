@@ -20,6 +20,22 @@ observation distinct from an empty result.
 
 ## Current evidence
 
+**Offline cache persistence and regrowth harness (#189).**
+- Implemented `privr::regrowth` and disposable paired-arm fixtures in
+  `tests/cache_regrowth.rs` (see [CACHE_REGROWTH.md](CACHE_REGROWTH.md)): five
+  paired untouched-vs-cleaned runs at 1 and 10 simulated uses across a
+  synthetic offline Cargo workspace (`dev.residue.cargo-cache` plus read-only
+  `privr inspect workspace` over a real `cargo check --offline` target) and a
+  local Firefox cache fixture (`browser.residue.firefox-cache` plus read-only
+  `privr inspect firefox`/`browsers` and SHA-256 protected profile sentinels).
+- Reliably separated sustained savings (~95.2% retained) from tenfold-gap rapid
+  regrowth (5.0% retained) in 5/5 paired runs and classified 100% immediate
+  regrowth as `rapid_regrowth`; planted hard-link/shared-extent, background
+  write, unsupported-counter, and noisy-ordering controls all fail closed to
+  `uncertain`. Cleanup previews now explain that caches rebuild so lasting free
+  space can be smaller than the preview; cleanup authority and consent stay
+  unchanged.
+
 **v0.12.0 to v0.14.0, Linux (Omarchy/Hyprland, isolated trials).**
 - Isolated KDE `privr tidy --settings-only --yes` and `privr undo --yes`
   transitioned `PlasmaUserFeedback` `FeedbackLevel` from `16` to `0` and

@@ -16,7 +16,7 @@ use crate::model::applicability::Applies;
 use crate::model::host::{Fact, HostFacts, ManagementAuthority};
 use crate::model::outcome::{ControlResult, Exception, Outcome, Summary};
 use crate::model::posture::{FrictionTier, PostureVector};
-use crate::model::residue::LINKED_ROOT_SKIPPED;
+use crate::model::residue::{LINKED_ROOT_SKIPPED, NATIVE_HANDOFF_SKIPPED};
 use crate::ui::{Ui, style};
 
 /// Evidence completeness for the controls selected by a plan.
@@ -1343,7 +1343,7 @@ pub(crate) fn render_cleanup_preview(
 
     let mut selected_files = 0;
     let mut selected_bytes = 0;
-    let mut selected_count = 0;
+    let mut selected_count: usize = 0;
     let mut retained_count = 0;
 
     let mut group_map: std::collections::BTreeMap<
@@ -1378,7 +1378,11 @@ pub(crate) fn render_cleanup_preview(
         let size_hidden =
             |item: &crate::model::residue::ResiduePreviewItem| item.requires_elevation && !elevated;
         let is_empty = |item: &crate::model::residue::ResiduePreviewItem| {
-            item.selected && item.file_count == 0 && item.size_bytes == 0 && !size_hidden(item)
+            item.selected
+                && item.file_count == 0
+                && item.size_bytes == 0
+                && !size_hidden(item)
+                && item.native_handoff.is_none()
         };
         let mut shown = Vec::new();
         let mut routine = Vec::new();
@@ -1387,6 +1391,7 @@ pub(crate) fn render_cleanup_preview(
                 && item.selected
                 && !item.requires_elevation
                 && !item.requires_risk_ack
+                && item.native_handoff.is_none()
                 && !linked_root_skipped(item)
                 && matches!(
                     item.category,
@@ -1488,7 +1493,9 @@ pub(crate) fn render_cleanup_preview(
 
             let bullet = if ui.unicode() { "•" } else { "*" };
             let tag = ui.paint(style::outcome_style(Outcome::Drift), bullet);
-            let scope = if size_hidden(item) && item.size_bytes == 0 {
+            let scope = if item.native_handoff.is_some() {
+                ui.paint(style::CAVEAT, "[native handoff only; no direct DB edits]")
+            } else if size_hidden(item) && item.size_bytes == 0 {
                 ui.paint(style::MUTED, "size known after elevation")
             } else {
                 ui.paint(style::VALUE, &scope_str)
@@ -1505,6 +1512,21 @@ pub(crate) fn render_cleanup_preview(
             };
             out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(&detail, 6)));
             out.push('\n');
+            if item.native_handoff.is_some() {
+                let risk_line = format!("Risk: {}", item.risk.display_label());
+                out.push_str(&ui.paint_lines(style::CAVEAT, &ui.wrap(&risk_line, 6)));
+                out.push('\n');
+                if let Some(sync) = &item.sync_warning {
+                    let sync_line = format!("Sync warning: {sync}");
+                    out.push_str(&ui.paint_lines(style::CAVEAT, &ui.wrap(&sync_line, 6)));
+                    out.push('\n');
+                }
+                if let Some(handoff) = &item.native_handoff {
+                    let handoff_line = format!("Native handoff: {handoff}");
+                    out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(&handoff_line, 6)));
+                    out.push('\n');
+                }
+            }
             if linked_root_skipped(item) {
                 let note = format!("Some locations {LINKED_ROOT_SKIPPED}.");
                 out.push_str(&ui.paint_lines(style::CAVEAT, &ui.wrap(&note, 6)));
@@ -1618,6 +1640,12 @@ pub(crate) fn render_cleanup_preview(
     }) {
         notes.push("History and recent activity will be removed. Close affected applications first; open applications can recreate records.".to_owned());
     }
+    if items
+        .iter()
+        .any(|item| item.selected && item.native_handoff.is_some())
+    {
+        notes.push("Browser history and site-data targets use native browser UI handoff only; privr does not edit browser databases or encrypted stores directly.".to_owned());
+    }
     let machine = items
         .iter()
         .filter(|item| item.selected && item.requires_elevation)
@@ -1630,14 +1658,35 @@ pub(crate) fn render_cleanup_preview(
     }
     out.push_str(&ui.wrap(&notes.join(" "), 0));
     out.push('\n');
-    let plan = format!(
-        "Plan: clean an estimated {} in {} {} ({} {} found now)",
-        format_byte_size(selected_bytes),
-        selected_count,
-        count_label(selected_count, "target", "targets"),
-        selected_files,
-        count_label(selected_files, "file", "files"),
-    );
+    let handoff_count = items
+        .iter()
+        .filter(|item| item.selected && item.native_handoff.is_some())
+        .count();
+    let automated_count = selected_count.saturating_sub(handoff_count);
+    let plan = if handoff_count > 0 && automated_count == 0 {
+        format!(
+            "Plan: native browser UI handoff only for {handoff_count} {} (0 files deleted by privr)",
+            count_label(handoff_count, "target", "targets"),
+        )
+    } else if handoff_count > 0 {
+        format!(
+            "Plan: clean an estimated {} in {automated_count} {} ({} {} found now); native browser UI handoff for {handoff_count} {}",
+            format_byte_size(selected_bytes),
+            count_label(automated_count, "target", "targets"),
+            selected_files,
+            count_label(selected_files, "file", "files"),
+            count_label(handoff_count, "target", "targets"),
+        )
+    } else {
+        format!(
+            "Plan: clean an estimated {} in {} {} ({} {} found now)",
+            format_byte_size(selected_bytes),
+            selected_count,
+            count_label(selected_count, "target", "targets"),
+            selected_files,
+            count_label(selected_files, "file", "files"),
+        )
+    };
     let retained = if details && retained_count > 0 {
         format!(
             ", skip {retained_count} {} without inspection",
@@ -1658,7 +1707,7 @@ pub(crate) fn purge_preview_report(
     preview: &[crate::model::residue::ResiduePreviewItem],
     trim: Option<crate::model::residue::TrimStatus>,
 ) -> impl Serialize + '_ {
-    use crate::model::residue::{PurgeMode, ResidueCategory, TrimStatus};
+    use crate::model::residue::{PurgeMode, ResidueCategory, ResidueRisk, TrimStatus};
 
     #[derive(Serialize)]
     struct PreviewItem<'a> {
@@ -1675,6 +1724,11 @@ pub(crate) fn purge_preview_report(
         error: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         skipped_reason: Option<&'a str>,
+        risk: ResidueRisk,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sync_warning: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        native_handoff: Option<&'a str>,
     }
 
     #[derive(Serialize)]
@@ -1704,7 +1758,14 @@ pub(crate) fn purge_preview_report(
             files_retained: 0,
             files_denied: 0,
             error: None,
-            skipped_reason: linked_root_skipped(item).then_some(LINKED_ROOT_SKIPPED),
+            skipped_reason: if item.native_handoff.is_some() {
+                Some(NATIVE_HANDOFF_SKIPPED)
+            } else {
+                linked_root_skipped(item).then_some(LINKED_ROOT_SKIPPED)
+            },
+            risk: item.risk,
+            sync_warning: item.sync_warning.as_deref(),
+            native_handoff: item.native_handoff.as_deref(),
         })
         .collect();
 
@@ -1737,12 +1798,16 @@ pub(crate) fn render_purge_report(
             .items
             .iter()
             .any(|i| i.files_denied > 0 || i.files_retained > 0 || i.skipped_reason.is_some());
+    let has_handoff = !report.not_run_native_handoff.is_empty()
+        || report.items.iter().any(|i| i.native_handoff.is_some());
     let verdict = match report.status {
         Some(CleanupStatus::Interrupted) => "Interrupted",
         Some(CleanupStatus::Failed) => "Failed",
+        Some(CleanupStatus::HandoffRequired) => "Native handoff required (nothing deleted)",
         _ if report.journal_error.is_some() || report.items.iter().any(|i| i.error.is_some()) => {
             "Failed"
         }
+        Some(CleanupStatus::Completed) if has_handoff => "Completed with native handoff required",
         Some(CleanupStatus::Completed) if skips => "Completed with skips",
         Some(CleanupStatus::Completed)
             if report.total_files_affected == 0
@@ -1811,6 +1876,25 @@ pub(crate) fn render_purge_report(
                 ));
             } else if item.error.is_some() {
                 // The error line above already reports this target.
+            } else if item.native_handoff.is_some() {
+                out.push_str(&format!(
+                    "    {tag} {}: not deleted by privr (native browser UI handoff required)\n",
+                    item.title
+                ));
+                let risk_line = format!("Risk: {}", item.risk.display_label());
+                out.push_str(&ui.paint_lines(style::CAVEAT, &ui.wrap(&risk_line, 6)));
+                out.push('\n');
+                if let Some(sync) = &item.sync_warning {
+                    let sync_line = format!("Sync warning: {sync}");
+                    out.push_str(&ui.paint_lines(style::CAVEAT, &ui.wrap(&sync_line, 6)));
+                    out.push('\n');
+                }
+                if let Some(handoff) = &item.native_handoff {
+                    let handoff_line = format!("Native handoff: {handoff}");
+                    out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(&handoff_line, 6)));
+                    out.push('\n');
+                }
+                continue;
             } else if item.files_removed == 0
                 && item.bytes_reclaimed == 0
                 && let Some(reason) = &item.skipped_reason
@@ -1922,6 +2006,12 @@ pub(crate) fn render_purge_report(
         out.push_str(&format!(
             "System cleanup did not run (administrator rights required): {}.\n",
             report.not_run_requires_elevation.join(", ")
+        ));
+    }
+    if !report.not_run_native_handoff.is_empty() {
+        out.push_str(&format!(
+            "Native browser UI handoff required (not deleted by privr): {}.\n",
+            report.not_run_native_handoff.join(", ")
         ));
     }
     if let Some(tx) = tx_id
@@ -4334,6 +4424,9 @@ mod tests {
                     files_denied: 0,
                     error: None,
                     skipped_reason: None,
+                    risk: ResidueRisk::SafeCache,
+                    sync_warning: None,
+                    native_handoff: None,
                 },
                 ResiduePurgeItem {
                     id: "target.denied".to_owned(),
@@ -4346,6 +4439,9 @@ mod tests {
                     files_denied: 2,
                     error: None,
                     skipped_reason: None,
+                    risk: ResidueRisk::SafeCache,
+                    sync_warning: None,
+                    native_handoff: None,
                 },
             ],
             total_files_affected: 3,
@@ -4357,6 +4453,7 @@ mod tests {
             transaction_id: None,
             elevated_transaction_id: None,
             not_run_requires_elevation: Vec::new(),
+            not_run_native_handoff: Vec::new(),
         };
 
         let rendered = render_purge_report(&Ui::plain(), &report, None, true);
@@ -4415,6 +4512,9 @@ mod tests {
             retained_reason: reason.map(str::to_owned),
             requires_risk_ack: false,
             requires_elevation: false,
+            risk: ResidueRisk::SafeCache,
+            sync_warning: None,
+            native_handoff: None,
         };
         let items = vec![
             preview("t.linked", 0, Some(LINKED_ROOT_SKIPPED)),
@@ -4450,6 +4550,9 @@ mod tests {
             files_denied: 0,
             error: None,
             skipped_reason: reason.map(str::to_owned),
+            risk: ResidueRisk::SafeCache,
+            sync_warning: None,
+            native_handoff: None,
         };
         let report = PurgeReport {
             schema: 1,
@@ -4467,6 +4570,7 @@ mod tests {
             transaction_id: None,
             elevated_transaction_id: None,
             not_run_requires_elevation: Vec::new(),
+            not_run_native_handoff: Vec::new(),
         };
         let rendered = render_purge_report(&Ui::plain(), &report, None, true);
         let flat = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -4769,5 +4873,119 @@ mod tests {
         assert!(rendered.contains("unverified"), "{rendered}");
         assert!(rendered.contains("(2 unknown)"), "{rendered}");
         assert!(!rendered.contains("not in profile"), "{rendered}");
+    }
+
+    #[test]
+    fn browser_handoff_targets_render_risk_sync_warning_and_native_handoff_in_preview_and_report() {
+        use crate::model::residue::*;
+        let preview_items = vec![
+            ResiduePreviewItem {
+                id: "browser.history.firefox".to_owned(),
+                title: "Firefox browsing and download history".to_owned(),
+                category: ResidueCategory::BrowserHistory,
+                trade_off: "Removes visited URL history.".to_owned(),
+                path_display: "(native browser UI handoff only)".to_owned(),
+                file_count: 0,
+                size_bytes: 0,
+                selected: true,
+                retained_reason: Some(NATIVE_HANDOFF_SKIPPED.to_owned()),
+                requires_risk_ack: true,
+                requires_elevation: false,
+                risk: ResidueRisk::BrowserHistorySyncRisk,
+                sync_warning: Some("Firefox Sync may propagate history deletion.".to_owned()),
+                native_handoff: Some("Open Firefox > History > Clear History.".to_owned()),
+            },
+            ResiduePreviewItem {
+                id: "browser.site-data.firefox".to_owned(),
+                title: "Firefox cookies and site data".to_owned(),
+                category: ResidueCategory::BrowserSiteData,
+                trade_off: "Signs you out of websites.".to_owned(),
+                path_display: "(native browser UI handoff only)".to_owned(),
+                file_count: 0,
+                size_bytes: 0,
+                selected: true,
+                retained_reason: Some(NATIVE_HANDOFF_SKIPPED.to_owned()),
+                requires_risk_ack: true,
+                requires_elevation: false,
+                risk: ResidueRisk::SiteDataSignOutRisk,
+                sync_warning: Some("Clearing cookies signs out active web sessions.".to_owned()),
+                native_handoff: Some(
+                    "Open Firefox > Settings > Cookies and Site Data > Clear Data.".to_owned(),
+                ),
+            },
+        ];
+
+        let preview_text = render_cleanup_preview(
+            &Ui::plain(),
+            PurgeMode::Aggressive,
+            &preview_items,
+            None,
+            false,
+            false,
+        );
+        assert!(preview_text.contains("[native handoff only; no direct DB edits]"));
+        assert!(preview_text.contains("Firefox Sync may propagate history deletion."));
+        assert!(preview_text.contains("Open Firefox > History > Clear History."));
+        assert!(preview_text.contains("signs you out"));
+        assert!(preview_text.contains(
+            "Plan: native browser UI handoff only for 2 targets (0 files deleted by privr)"
+        ));
+        assert!(!preview_text.contains("Already empty, nothing to remove"));
+
+        let preview_json = serde_json::to_value(purge_preview_report(
+            PurgeMode::Aggressive,
+            &preview_items,
+            None,
+        ))
+        .expect("preview json");
+        assert_eq!(
+            preview_json["items"][0]["risk"],
+            "browser_history_sync_risk"
+        );
+        assert_eq!(
+            preview_json["items"][0]["skipped_reason"],
+            NATIVE_HANDOFF_SKIPPED
+        );
+        assert!(preview_json["items"][0]["sync_warning"].is_string());
+        assert!(preview_json["items"][0]["native_handoff"].is_string());
+        assert_eq!(preview_json["items"][1]["risk"], "site_data_sign_out_risk");
+
+        let handoff_report = PurgeReport {
+            schema: 1,
+            mode: PurgeMode::Aggressive,
+            dry_run: false,
+            status: Some(CleanupStatus::HandoffRequired),
+            transaction_id: None,
+            journal_error: None,
+            total_files_affected: 0,
+            total_bytes_affected: 0,
+            items: vec![ResiduePurgeItem {
+                id: "browser.history.firefox".to_owned(),
+                title: "Firefox browsing and download history".to_owned(),
+                category: ResidueCategory::BrowserHistory,
+                trade_off: "Removes visited URL history.".to_owned(),
+                files_removed: 0,
+                bytes_reclaimed: 0,
+                files_retained: 0,
+                files_denied: 0,
+                error: None,
+                skipped_reason: Some(NATIVE_HANDOFF_SKIPPED.to_owned()),
+                risk: ResidueRisk::BrowserHistorySyncRisk,
+                sync_warning: Some("Firefox Sync may propagate history deletion.".to_owned()),
+                native_handoff: Some("Open Firefox > History > Clear History.".to_owned()),
+            }],
+            trim: None,
+            elevated_transaction_id: None,
+            not_run_requires_elevation: Vec::new(),
+            not_run_native_handoff: vec!["browser.history.firefox".to_owned()],
+        };
+        let rendered_handoff = render_purge_report(&Ui::plain(), &handoff_report, None, false);
+        assert!(rendered_handoff.starts_with("Native handoff required (nothing deleted)"));
+        assert!(
+            rendered_handoff.contains("not deleted by privr (native browser UI handoff required)")
+        );
+        assert!(rendered_handoff.contains(
+            "Native browser UI handoff required (not deleted by privr): browser.history.firefox."
+        ));
     }
 }

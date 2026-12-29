@@ -419,9 +419,32 @@ targets `_cacache` only. VS Code service worker data is excluded.
 cache and temporary-file targets, recent-file lists, and the default PowerShell
 ConsoleHost history file. Ordinary history loss and cache rebuilding are expected
 consequences, disclosed in the preview. Actual target coverage depends on the
-platform. Browser cookies, browser history, and persistent site/session data do
-not yet have cleanup adapters. Their absence is a coverage gap, not proof that
-those traces are gone.
+platform.
+
+Browser cleanup strictly separates three data classes:
+
+- **Browser caches** (`-c browser`, `-c browsers`, `-c browser-cache`; IDs
+  `browser.residue.<browser>-cache`): automated local-only removal of HTTP
+  caches, bytecode, and GPU/shader caches. Leaves cookies, active sessions,
+  browsing and download history, localStorage, IndexedDB, saved passwords,
+  bookmarks, extensions, and downloaded files byte-identical.
+- **Browser history** (`-c browser-history`; IDs `browser.history.<browser>`):
+  explicit opt-in only, excluded from default `clean`, `--quick`, `-c caches`,
+  `-c browser`, `-c all`, and `tidy`. Carries `risk: "browser_history_sync_risk"`,
+  cloud/account sync warnings (including Safari iCloud history sync), and
+  `native_handoff` browser UI instructions. Requires `--accept-risk <id>` on
+  non-preview runs; privr refuses direct browser SQLite database edits and
+  exits `5` with `status: "handoff_required"` when only native-handoff targets
+  are selected rather than claiming deletion.
+- **Browser site data** (`-c browser-site-data`, aliases `cookies`,
+  `site-data`; IDs `browser.site-data.<browser>`): explicit opt-in only,
+  excluded from default `clean`, `--quick`, `-c caches`, `-c browser`,
+  `-c all`, and `tidy`. Covers cookies, active sessions, localStorage,
+  IndexedDB, and persistent site storage with `risk: "site_data_sign_out_risk"`
+  and sign-out / unsynced offline data warnings. Requires `--accept-risk <id>`
+  on non-preview runs; privr refuses direct encrypted-store or database edits
+  and shows native browser UI handoff instructions (`not_run_native_handoff`)
+  instead of claiming deletion.
 
 On Windows the thorough default also covers at least everything Disk Cleanup
 covers ([decision 13a](DECISIONS.md#13a-cleanup-covers-at-least-what-windows-disk-cleanup-covers)).
@@ -447,7 +470,8 @@ supported history. Routine activity targets do not require separate
 as needing additional acknowledgement.
 
 `--preview` (or `--dry-run`) always prevents deletion and exits `0`, even with
-`--no-input` or `--yes`.
+`--no-input` or `--yes`, and allows inspecting risk labels, sync warnings, and
+native handoff instructions without `--accept-risk`.
 `--polite` reduces selection by retaining convenience-sensitive categories such
 as recent activity and thumbnails. `--control` and `--category` narrow scope.
 Run `privr clean --help` for categories and aliases available in the current
@@ -461,9 +485,15 @@ for IDs even when nothing is eligible. JSON preview and
 execution reports use `"mode": "aggressive"` (and cleanup journals record
 `"profile": "clean:aggressive"`) as the stable schema-1 serialized name for
 thorough mode, and `"mode": "polite"` (`"profile": "clean:polite"`) for
-`--polite`. JSON preview and execution items include an additive `trade_off`
-string; older items without it remain readable. Preview items expose
-`files_affected` and `bytes_affected`.
+`--polite`. JSON preview and execution items include additive `trade_off`, `risk`
+(`safe_cache`, `local_history`, `browser_history_sync_risk`,
+`site_data_sign_out_risk`, or `system_maintenance`), and optional
+`sync_warning` and `native_handoff` fields; older items without them remain
+readable. Executed `PurgeReport` JSON includes additive
+`not_run_native_handoff` alongside `not_run_requires_elevation`, and uses
+`"status": "handoff_required"` (CLI exit `5`) when only native-handoff targets
+were selected so privr never claims deletion it did not perform. Preview items
+expose `files_affected` and `bytes_affected`.
 Schema 1 retains `files_removed` and `bytes_reclaimed` as compatibility
 aliases in previews. Consumers should use the affected fields when
 `dry_run` is true and the removal fields for executed cleanup. Text summaries

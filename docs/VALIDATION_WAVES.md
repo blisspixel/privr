@@ -173,6 +173,13 @@ boundary. Keep the native interface for operations the CLI cannot scope.
 The 0.6 synthetic Firefox test checks preview, deletion and a zero repeat
 against ten protected files. This caught a Windows path outside `cache2`.
 The Linux fixture treats the Flatpak location as a separate sentinel.
+Cross-platform CLI and MCP fixtures now also separate `browser-cache`,
+explicit-only `browser-history` (with cloud/iCloud sync warnings), and
+explicit-only `browser-site-data` (with sign-out and unsynced-data risk
+labels), verifying SHA-256 byte-identical preservation of planted history,
+cookie, session, localStorage, IndexedDB, login, bookmark, extension, and
+download sentinels during cache-only cleanup and fail-closed `handoff_required`
+refusal on direct DB deletion.
 
 Plant a bookmark, a test login, a local cookie, a history entry, a download,
 a profile preference, an extension and offline site data. Check all from the

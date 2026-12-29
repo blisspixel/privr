@@ -955,3 +955,94 @@ fn cleanup_preview_counts_and_execution_receipts_describe_the_same_fixture() {
         assert!(!path.exists());
     }
 }
+
+#[test]
+fn linux_browser_cache_cleanup_separates_and_preserves_history_and_site_data() {
+    let fixture = Fixture::new();
+    let chromium_cache = fixture
+        .0
+        .join("override/cache/chromium/Default/Cache/f_0001");
+    let ff_cache = fixture
+        .0
+        .join("override/cache/mozilla/firefox/canary.default/cache2/entries/asset");
+    seed(&chromium_cache);
+    seed(&ff_cache);
+
+    let protected = [
+        fixture.0.join("override/config/chromium/Default/History"),
+        fixture.0.join("override/config/chromium/Default/Cookies"),
+        fixture
+            .0
+            .join("override/config/chromium/Default/Login Data"),
+        fixture.0.join("override/config/chromium/Default/Bookmarks"),
+        fixture
+            .0
+            .join("override/config/chromium/Default/Local Storage/leveldb/000003.ldb"),
+        fixture
+            .0
+            .join("override/config/chromium/Default/IndexedDB/site.ldb"),
+        fixture
+            .0
+            .join("override/config/chromium/Default/Sessions/Session_1"),
+        fixture
+            .0
+            .join("home/.mozilla/firefox/canary.default/places.sqlite"),
+        fixture
+            .0
+            .join("home/.mozilla/firefox/canary.default/cookies.sqlite"),
+        fixture
+            .0
+            .join("home/.mozilla/firefox/canary.default/logins.json"),
+        fixture
+            .0
+            .join("home/.mozilla/firefox/canary.default/key4.db"),
+        fixture
+            .0
+            .join("home/.mozilla/firefox/canary.default/storage/default/app.sqlite"),
+    ];
+    for path in &protected {
+        seed(path);
+    }
+
+    let clean = fixture
+        .command(Some("absolute"), true)
+        .args(["clean", "-c", "browser-cache", "--yes", "--format", "json"])
+        .assert()
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&clean.get_output().stdout).unwrap();
+    assert_eq!(report["status"], "completed");
+    assert_eq!(report["total_files_affected"], 2);
+    assert!(!chromium_cache.exists());
+    assert!(!ff_cache.exists());
+    assert_preserved(&protected);
+
+    fixture
+        .command(Some("absolute"), true)
+        .args(["clean", "-c", "browser-history", "--yes"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--accept-risk"));
+
+    let handoff = fixture
+        .command(Some("absolute"), true)
+        .args([
+            "clean",
+            "--target",
+            "browser.site-data.chromium",
+            "--yes",
+            "--accept-risk",
+            "browser.site-data.chromium",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .code(5);
+    let handoff_json: serde_json::Value =
+        serde_json::from_slice(&handoff.get_output().stdout).unwrap();
+    assert_eq!(handoff_json["status"], "handoff_required");
+    assert_eq!(
+        handoff_json["not_run_native_handoff"],
+        serde_json::json!(["browser.site-data.chromium"])
+    );
+    assert_preserved(&protected);
+}

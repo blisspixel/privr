@@ -579,14 +579,19 @@ pub enum ProfileAction {
 }
 
 fn clean_help() -> String {
+    use crate::model::residue::ResidueCategory;
     let mut help = String::from(
         "Preview first. Deletion is permanent. Close affected apps.\n\
          The thorough default includes supported command history and recent activity.\n\
-         Browser caches exclude cookies and browsing history. Without a terminal or\n\
-         with --no-input, use --preview or --yes. Otherwise clean exits 2.\n\n\
+         Browser caches exclude cookies, logins, site data, and browsing history.\n\
+         Browser history and site data are explicit-only native handoff categories.\n\
+         Without a terminal or with --no-input, use --preview or --yes. Otherwise clean exits 2.\n\n\
          Examples:\n  \
          privr clean --quick             Caches and eligible temp files where supported\n  \
          privr clean -c caches           Caches only, skip temporary files\n  \
+         privr clean -c browser          Browser caches only (keeps cookies and history)\n  \
+         privr clean -c browser-history --preview  Review history sync risk and UI handoff\n  \
+         privr clean -c browser-site-data --preview  Review cookies/site-data sign-out risk\n  \
          privr clean --category app      Application caches only\n  \
          privr clean --quick --preview   Estimate only, even with --yes\n  \
          privr explain residue           All target IDs and effects without scanning\n\n\
@@ -596,15 +601,32 @@ fn clean_help() -> String {
     for filter in crate::catalog::residue::available_category_filters(&targets) {
         let names = filter.names.join(", ");
         let scope = match filter.categories {
-            None => "every category in this build".to_owned(),
+            None => "every standard category in this build (excludes explicit-only browser history and site data)".to_owned(),
             // List each target once, under its specific category. Combined
             // filters above it describe the scope without duplicating names.
-            Some([category]) => targets
-                .iter()
-                .filter(|target| target.category == *category)
-                .map(|target| target.title.trim_end_matches(" web cache"))
-                .collect::<Vec<_>>()
-                .join(", "),
+            Some([category]) => {
+                let items = targets
+                    .iter()
+                    .filter(|target| target.category == *category)
+                    .map(|target| {
+                        target
+                            .title
+                            .trim_end_matches(" web cache")
+                            .trim_end_matches(" browsing and download history")
+                            .trim_end_matches(" cookies and site data")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                match category {
+                    ResidueCategory::BrowserHistory => {
+                        format!("{items} (explicit only, native handoff)")
+                    }
+                    ResidueCategory::BrowserSiteData => {
+                        format!("{items} (explicit only, native handoff)")
+                    }
+                    _ => items,
+                }
+            }
             Some(categories) => categories
                 .iter()
                 .filter(|category| targets.iter().any(|target| target.category == **category))

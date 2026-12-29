@@ -225,12 +225,21 @@ desired state, an observed semantic state or a typed inconclusive reason, an
 observation basis, a confidence flag, and indexes into the report's compiled
 source table. Raw observations are not included. `privr_explain` is a fresh read
 (`evidence` is `fresh`, `reconstructed_check` is false) for posture controls
-and returns compiled metadata (`kind: "residue_target"`) for cleanup targets.
+and returns compiled metadata (`kind: "residue_target"`, including `risk`,
+`risk_label`, `explicit_only`, and optional `sync_warning` and
+`native_handoff`) for cleanup targets.
 It does not rebuild an earlier check. Plan, apply, recommend, simulate, clean,
 and rollback tool payloads stay schema 1. In schema-1 clean JSON, thorough mode
 serializes as `"mode": "aggressive"` (and cleanup journals record
 `"profile": "clean:aggressive"`) as the stable wire name; `polite: true`
-serializes as `"mode": "polite"`.
+serializes as `"mode": "polite"`. Explicit browser history (`browser-history`)
+and site-data (`browser-site-data`, `cookies`, `site-data`) targets are
+excluded from default, quick, cache, and `all` selection, require `accept_risk`
+when `dry_run: false`, and never edit browser databases or encrypted stores
+directly: when only native-handoff targets are selected on a non-preview call,
+`privr_clean` returns `isError: true` with `"status": "handoff_required"` and
+`not_run_native_handoff` containing each target's native UI handoff instead of
+claiming deletion.
 
 The following token-budget mechanisms are design requirements, not a claim
 that verbosity tiers or pagination already exist.

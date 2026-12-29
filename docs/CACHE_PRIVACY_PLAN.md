@@ -12,8 +12,11 @@ with an explanation of what will recreate the data.
 
 Thorough privacy cleanup is the default: remove supported caches, temporary
 residue, ordinary histories, and recent activity with one preview and
-confirmation. Cookies, browsing history, and session residue are admitted scope
-for future validated adapters, not implemented coverage. `--polite` offers a
+confirmation. Browser history (`browser.history.*`, `-c browser-history`) and
+cookies/site storage (`browser.site-data.*`, `-c browser-site-data`) are
+separated as explicit-only, risk-labeled native-handoff targets that never edit
+browser databases or encrypted stores directly and never enter default, quick,
+or cache-only cleanup. `--polite` offers a
 reduced scope for people who deliberately want to retain convenience-sensitive
 traces. Actual content, recovery material, and security/audit logs remain outside
 routine cleanup. [Decision 13](DECISIONS.md#13-thorough-privacy-cleanup-with-whole-plan-confirmation)

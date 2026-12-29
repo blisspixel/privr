@@ -16,6 +16,10 @@ pub enum ResidueCategory {
     ShaderCache,
     /// Web browser HTTP caches and bytecode caches.
     BrowserCache,
+    /// Web browser browsing and download history (explicit-only native handoff).
+    BrowserHistory,
+    /// Web browser cookies, sessions, localStorage, and IndexedDB (explicit-only native handoff).
+    BrowserSiteData,
     /// Desktop application media, web, and session caches.
     AppCache,
     /// AI agent temporary files, scratchpads, and execution logs.
@@ -36,6 +40,8 @@ impl ResidueCategory {
             Self::ThumbnailCache => "thumbnail cache",
             Self::ShaderCache => "shader cache",
             Self::BrowserCache => "browser cache",
+            Self::BrowserHistory => "browser history",
+            Self::BrowserSiteData => "browser site data",
             Self::AppCache => "app cache",
             Self::AgentResidue => "agent residue",
             Self::RecentActivity => "recent activity",
@@ -50,6 +56,8 @@ impl ResidueCategory {
                 "System Residue"
             }
             Self::BrowserCache => "Browser Caches",
+            Self::BrowserHistory => "Browser History (native handoff)",
+            Self::BrowserSiteData => "Browser Site Data (native handoff)",
             Self::AgentResidue => "AI Agent Residue",
             Self::RecentActivity => "Recent Activity & Jump Lists",
             Self::PackageCache => "Developer Caches",
@@ -67,6 +75,59 @@ impl ResidueCategory {
             Self::PackageCache => 5,
             Self::AppCache => 6,
             Self::SystemMaintenance => 7,
+            Self::BrowserHistory => 8,
+            Self::BrowserSiteData => 9,
+        }
+    }
+}
+
+/// Risk classification separating safe rebuildable caches from state whose
+/// clearing removes history, signs the user out, erases unsynced web-app data,
+/// or may propagate via cloud sync.
+#[derive(
+    Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ResidueRisk {
+    /// Rebuildable cache or bounded disposable temporary/log data.
+    #[default]
+    SafeCache,
+    /// Local activity or command history; no cloud sync or website sign-out.
+    LocalHistory,
+    /// Browsing and download history; may sync across devices and share databases with bookmarks.
+    BrowserHistorySyncRisk,
+    /// Cookies, sessions, localStorage, IndexedDB, and site storage; causes sign-out and can erase unsynced offline data.
+    SiteDataSignOutRisk,
+    /// Machine-wide system maintenance requiring administrator elevation.
+    SystemMaintenance,
+}
+
+impl ResidueRisk {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SafeCache => "safe_cache",
+            Self::LocalHistory => "local_history",
+            Self::BrowserHistorySyncRisk => "browser_history_sync_risk",
+            Self::SiteDataSignOutRisk => "site_data_sign_out_risk",
+            Self::SystemMaintenance => "system_maintenance",
+        }
+    }
+
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::SafeCache => {
+                "safe cache (preserves logins, cookies, browsing history, and site data)"
+            }
+            Self::LocalHistory => {
+                "local history (removes local recall; preserves documents and logins)"
+            }
+            Self::BrowserHistorySyncRisk => {
+                "high risk: browsing and download history (may propagate via cloud sync; bookmarks may share database storage)"
+            }
+            Self::SiteDataSignOutRisk => {
+                "high risk: cookies and site data (signs you out of sites and can erase unsynced offline web-app data)"
+            }
+            Self::SystemMaintenance => "system maintenance (administrator scope)",
         }
     }
 }
@@ -118,6 +179,26 @@ pub struct ResidueSpec {
     /// Whether this target is machine scope and needs administrative rights.
     #[serde(default)]
     pub requires_elevation: bool,
+    /// Risk classification separating safe caches from history and site-data risk.
+    #[serde(default)]
+    pub risk: ResidueRisk,
+    /// Whether this target is excluded from default, quick, cache, and broad selectors
+    /// and must be explicitly requested by category or target ID.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicit_only: bool,
+    /// Cloud or account sync propagation warning when clearing may affect other devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_warning: Option<String>,
+    /// Documented native browser UI handoff when privr refuses direct DB or encrypted-store edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_handoff: Option<String>,
+}
+
+impl ResidueSpec {
+    /// Whether this target requires a native application UI handoff instead of direct file deletion.
+    pub fn is_native_handoff(&self) -> bool {
+        self.native_handoff.is_some()
+    }
 }
 
 /// An inspected item preview prior to any deletion.
@@ -138,6 +219,15 @@ pub struct ResiduePreviewItem {
     /// Machine-scope target that runs in an elevated session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub requires_elevation: bool,
+    /// Risk classification separating safe caches from history and site-data risk.
+    #[serde(default)]
+    pub risk: ResidueRisk,
+    /// Cloud or account sync propagation warning when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_warning: Option<String>,
+    /// Native browser UI handoff instructions when direct deletion is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_handoff: Option<String>,
 }
 
 /// The result of executing a purge operation on a single target.
@@ -156,9 +246,18 @@ pub struct ResiduePurgeItem {
     pub files_denied: usize,
     pub error: Option<String>,
     /// Why some or all of this target was skipped rather than cleaned, such
-    /// as [`LINKED_ROOT_SKIPPED`]. A skip is not a failure.
+    /// as [`LINKED_ROOT_SKIPPED`] or [`NATIVE_HANDOFF_SKIPPED`]. A skip is not a failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_reason: Option<String>,
+    /// Risk classification separating safe caches from history and site-data risk.
+    #[serde(default)]
+    pub risk: ResidueRisk,
+    /// Cloud or account sync propagation warning when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_warning: Option<String>,
+    /// Native browser UI handoff instructions when direct deletion is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_handoff: Option<String>,
 }
 
 /// Reason given, in previews and results, for a target location reached
@@ -167,6 +266,11 @@ pub struct ResiduePurgeItem {
 /// seeing zero files.
 pub const LINKED_ROOT_SKIPPED: &str =
     "skipped: reached through a symlink or junction; privr does not follow links";
+
+/// Reason given when a selected target requires the browser's own Clear Data or
+/// Manage Website Data UI because privr refuses direct browser database or
+/// encrypted-store edits and cannot guarantee local-only sync scope.
+pub const NATIVE_HANDOFF_SKIPPED: &str = "native browser UI handoff required; privr does not edit browser databases or encrypted stores directly and cannot guarantee local-only sync scope";
 
 /// The preview reason for a target whose locations were inspected: the
 /// caller's reason, else the link skip when a location was skipped.
@@ -209,6 +313,11 @@ pub struct PurgeReport {
     /// was not elevated. Never counted as cleaned.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_run_requires_elevation: Vec<String>,
+    /// Selected targets that did not run because privr refuses direct browser
+    /// database or encrypted-store mutation and requires a native UI handoff.
+    /// Never counted as cleaned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_run_native_handoff: Vec<String>,
 }
 
 /// Durable cleanup progress. Running is unfinished, never proof of completion.
@@ -220,6 +329,7 @@ pub enum CleanupStatus {
     Completed,
     Interrupted,
     Failed,
+    HandoffRequired,
 }
 
 impl CleanupStatus {
@@ -230,6 +340,7 @@ impl CleanupStatus {
             Self::Completed => "completed",
             Self::Interrupted => "interrupted",
             Self::Failed => "failed",
+            Self::HandoffRequired => "native handoff required (nothing deleted)",
         }
     }
 }
@@ -284,5 +395,66 @@ mod tests {
         assert_eq!(PurgeMode::Aggressive.as_str(), "aggressive");
         assert_eq!(PurgeMode::Polite.display_name(), "polite");
         assert_eq!(PurgeMode::Polite.as_str(), "polite");
+    }
+
+    #[test]
+    fn browser_categories_risk_and_handoff_status_serialize_and_remain_backwards_compatible() {
+        assert_eq!(
+            serde_json::to_string(&ResidueCategory::BrowserCache).unwrap(),
+            "\"browser_cache\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ResidueCategory::BrowserHistory).unwrap(),
+            "\"browser_history\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ResidueCategory::BrowserSiteData).unwrap(),
+            "\"browser_site_data\""
+        );
+        assert_eq!(ResidueCategory::BrowserHistory.as_str(), "browser history");
+        assert_eq!(
+            ResidueCategory::BrowserSiteData.as_str(),
+            "browser site data"
+        );
+        assert_eq!(
+            serde_json::to_string(&ResidueRisk::BrowserHistorySyncRisk).unwrap(),
+            "\"browser_history_sync_risk\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ResidueRisk::SiteDataSignOutRisk).unwrap(),
+            "\"site_data_sign_out_risk\""
+        );
+        assert_eq!(
+            serde_json::to_string(&CleanupStatus::HandoffRequired).unwrap(),
+            "\"handoff_required\""
+        );
+        assert!(
+            CleanupStatus::HandoffRequired
+                .as_str()
+                .contains("nothing deleted")
+        );
+
+        // Legacy schema-1 PurgeReport without new additive fields still deserializes cleanly.
+        let legacy = r#"{
+            "schema": 1,
+            "mode": "aggressive",
+            "dry_run": false,
+            "total_files_affected": 1,
+            "total_bytes_affected": 12,
+            "items": [{
+                "id": "browser.residue.firefox-cache",
+                "title": "Mozilla Firefox web cache",
+                "category": "browser_cache",
+                "files_removed": 1,
+                "bytes_reclaimed": 12,
+                "files_retained": 0,
+                "error": null
+            }]
+        }"#;
+        let parsed: PurgeReport = serde_json::from_str(legacy).expect("legacy report");
+        assert_eq!(parsed.items[0].risk, ResidueRisk::SafeCache);
+        assert!(parsed.items[0].sync_warning.is_none());
+        assert!(parsed.items[0].native_handoff.is_none());
+        assert!(parsed.not_run_native_handoff.is_empty());
     }
 }

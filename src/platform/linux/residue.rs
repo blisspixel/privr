@@ -214,7 +214,14 @@ fn chromium_profile_cache_paths(user_data_dir: &Path) -> Vec<PathBuf> {
                 if is_symlink_path(&entry_path) {
                     v.push(entry_path);
                 } else if is_real_dir_no_symlink(&entry_path) {
-                    for sub in ["Cache", "Code Cache", "GPUCache"] {
+                    for sub in [
+                        "Cache",
+                        "Code Cache",
+                        "GPUCache",
+                        "DawnCache",
+                        "DawnGraphiteCache",
+                        "DawnWebGPUCache",
+                    ] {
                         let candidate = entry_path.join(sub);
                         if is_real_dir_no_symlink(&candidate) || is_symlink_path(&candidate) {
                             v.push(candidate);
@@ -1074,6 +1081,9 @@ pub fn inspect_target(
             retained_reason: Some(INVALID_ROOT.to_owned()),
             requires_risk_ack: spec.requires_risk_ack,
             requires_elevation: spec.requires_elevation,
+            risk: spec.risk,
+            sync_warning: spec.sync_warning.clone(),
+            native_handoff: spec.native_handoff.clone(),
         };
     }
     let mut linked = false;
@@ -1103,6 +1113,9 @@ pub fn inspect_target(
         retained_reason: crate::model::residue::preview_reason(retained_reason, linked),
         requires_risk_ack: spec.requires_risk_ack,
         requires_elevation: spec.requires_elevation,
+        risk: spec.risk,
+        sync_warning: spec.sync_warning.clone(),
+        native_handoff: spec.native_handoff.clone(),
     }
 }
 
@@ -1124,6 +1137,9 @@ pub fn purge_target(
             files_denied: 0,
             error: Some(INVALID_ROOT.to_owned()),
             skipped_reason: None,
+            risk: spec.risk,
+            sync_warning: spec.sync_warning.clone(),
+            native_handoff: spec.native_handoff.clone(),
         },
         Some(r) => {
             let ((total_removed, total_bytes, total_retained, total_denied), linked) = purge_roots(
@@ -1146,6 +1162,9 @@ pub fn purge_target(
                 error: None,
                 skipped_reason: linked
                     .then(|| crate::model::residue::LINKED_ROOT_SKIPPED.to_owned()),
+                risk: spec.risk,
+                sync_warning: spec.sync_warning.clone(),
+                native_handoff: spec.native_handoff.clone(),
             }
         }
         None => ResiduePurgeItem {
@@ -1159,6 +1178,9 @@ pub fn purge_target(
             files_denied: 0,
             error: Some("No adapter rule configured for target".to_owned()),
             skipped_reason: None,
+            risk: spec.risk,
+            sync_warning: spec.sync_warning.clone(),
+            native_handoff: spec.native_handoff.clone(),
         },
     }
 }

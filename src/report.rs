@@ -3741,9 +3741,14 @@ mod tests {
     fn incomplete_outranks_drift_in_the_exit_code() {
         let host = platform::discover();
         let mut report = Report::build(&host, "baseline");
+        report.carried = report.carried.max(1);
+        report.summary = Summary {
+            pass: 1,
+            drift: 1,
+            ..Summary::default()
+        };
 
         report.complete = false;
-        report.summary.drift = 1;
         assert_eq!(report.exit_code(), 3);
 
         report.complete = true;
@@ -3751,6 +3756,9 @@ mod tests {
 
         report.summary.drift = 0;
         assert_eq!(report.exit_code(), 0);
+
+        report.summary.unknown = 1;
+        assert_eq!(report.exit_code(), 3);
     }
 
     #[test]

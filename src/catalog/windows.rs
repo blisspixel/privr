@@ -1000,7 +1000,7 @@ fn security_llmnr() -> Control {
         sources: &[Source {
             url: DNS_CLIENT_CSP,
             claim: "Documents multicast DNS resolution policy.",
-            reviewed: "2026-09-21",
+            reviewed: "2026-12-28",
         }],
         probe: probe_llmnr,
         apply: Some(|ctx, prepare| LLMNR.apply(ctx, prepare)),
@@ -1671,7 +1671,7 @@ fn applicability_for_control(id: &str) -> Applicability {
             "windows",
             vec![
                 windows,
-                Predicate::VersionAtLeast(version(&[10, 0, 26100], "10.0.26100")),
+                Predicate::VersionAtLeast(version(&[10, 0, 26100, 3915], "10.0.26100.3915")),
             ],
         )]),
         // TurnOffWindowsCopilot is deprecated, Pro and above only, and does not
@@ -1805,8 +1805,6 @@ fn toggle_control_with_desired(
     }
 }
 
-const COPILOT_CSP: &str =
-    "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowscopilot";
 const COPILOT_APP_DOCS: &str =
     "https://learn.microsoft.com/windows/client-management/manage-windows-copilot";
 const WINDOWS_11_RELEASES: &str =
@@ -1848,10 +1846,10 @@ const RECALL_SNAPSHOTS: Toggle = Toggle {
 
 fn probe_recall_snapshots(ctx: &Context) -> Resolution {
     if let Fact::Known(ref ver) = ctx.host.version
-        && !ver.at_least(&OsVersion::new(vec![10, 0, 26100], "10.0.26100"))
+        && !ver.at_least(&OsVersion::new(vec![10, 0, 26100, 3915], "10.0.26100.3915"))
     {
         return Resolution::inert(disabled(), ManagementSource::Default).with_note(format!(
-            "Windows Recall is not present on Windows build {} (requires build 26100 or newer).",
+            "Windows Recall is not present on Windows build {} (requires build 10.0.26100.3915 or newer).",
             ver.display
         ));
     }
@@ -2014,7 +2012,7 @@ fn probe_ncsi_value(ctx: &Context) -> Resolution {
 
 const CRASH_CONTROL_DOCS: &str = "https://learn.microsoft.com/windows-hardware/drivers/debugger/varieties-of-kernel-mode-dump-files";
 const APPCOMPAT_CSP: &str =
-    "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-applicationcompatibility";
+    "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-appcompat";
 const NCSI_DOCS: &str =
     "https://learn.microsoft.com/windows-server/networking/ncsi/ncsi-frequently-asked-questions";
 const PRIVACY_CSP: &str =
@@ -2030,7 +2028,7 @@ const EXPERIENCE_CSP: &str =
 const SYSTEM_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-system";
 const DNS_CLIENT_CSP: &str =
-    "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-dnsclient";
+    "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-dnsclient";
 const FILE_EXPLORER_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-fileexplorer";
 const EDGE_POLICY_DOCS: &str =
@@ -2295,11 +2293,6 @@ pub fn controls() -> Vec<Control> {
             Some("Copilot remains accessible through a web browser when deliberately visited."),
             &[
                 Source {
-                    url: COPILOT_CSP,
-                    claim: "Documents Windows Copilot policy configuration.",
-                    reviewed: "2026-09-22",
-                },
-                Source {
                     url: WINDOWS_AI_CSP,
                     claim: "States that TurnOffWindowsCopilot is deprecated, applies to Pro, \
                             Enterprise, Education, and IoT Enterprise, lists Windows 10 21H2 \
@@ -2510,7 +2503,7 @@ pub fn controls() -> Vec<Control> {
             &[Source {
                 url: APPCOMPAT_CSP,
                 claim: "Documents Inventory Collector policy configuration.",
-                reviewed: "2026-09-22",
+                reviewed: "2026-12-28",
             }],
             probe_inventory_collector,
             Some(|ctx, prepare| INVENTORY_COLLECTOR.apply(ctx, prepare)),
@@ -5234,11 +5227,24 @@ mod tests {
                 .note
                 .as_deref()
                 .unwrap_or_default()
-                .contains("requires build 26100")
+                .contains("requires build 10.0.26100.3915")
         );
 
-        // Windows 11 24H2 (build 26100) - Recall exists
-        let post_24h2_host = windows_host();
+        // Windows 11 24H2 before 26100.3915 - DisableAIDataAnalysis floor not reached
+        let mut pre_floor_host = windows_host();
+        pre_floor_host.version =
+            Fact::Known(OsVersion::new(vec![10, 0, 26100, 3914], "10.0.26100.3914"));
+        assert_eq!(
+            recall.spec.applicability.resolve(&pre_floor_host).applies,
+            Applies::No
+        );
+        let pre_floor_res = probe_recall_snapshots(&recorded(&pre_floor_host, &empty));
+        assert!(!pre_floor_res.honored);
+
+        // Windows 11 24H2 (build 10.0.26100.3915+) - Recall exists
+        let mut post_24h2_host = windows_host();
+        post_24h2_host.version =
+            Fact::Known(OsVersion::new(vec![10, 0, 26100, 3915], "10.0.26100.3915"));
         assert_eq!(
             recall.spec.applicability.resolve(&post_24h2_host).applies,
             Applies::Yes
@@ -5289,7 +5295,8 @@ mod tests {
         assert!(tradeoff.contains("deletes"));
         assert!(tradeoff.contains("cannot restore"));
 
-        let host = windows_host();
+        let mut host = windows_host();
+        host.version = Fact::Known(OsVersion::new(vec![10, 0, 26100, 3915], "10.0.26100.3915"));
         let registry = recording(vec![absent_at(RECALL_POLICY)]);
         let ctx = recorded(&host, &registry);
         let resolution = recall.observe(&ctx);

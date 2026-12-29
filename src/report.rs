@@ -2670,8 +2670,9 @@ mod tests {
             let summary = Summary::of([&review]);
             assert!(summary.is_complete());
             assert_eq!(summary.evaluated(), 1);
-            assert!(completed_scope_status(&summary).contains("operator judgment"));
-            assert!(!completed_scope_status(&summary).contains("match policy"));
+            let verdict = Verdict::for_check(&summary, true, report.carried);
+            assert!(verdict.statement.contains("operator judgment"));
+            assert!(!verdict.statement.contains("match policy"));
             assert!(
                 !report
                     .to_text(&Ui::plain(), true)

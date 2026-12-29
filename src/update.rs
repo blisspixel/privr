@@ -12,6 +12,7 @@
 //! argument list; the only variable arguments are the checkout directory and
 //! the installed commit, both compiled into the binary.
 
+pub mod manifest;
 mod release;
 
 use std::io::{self, IsTerminal, Write};

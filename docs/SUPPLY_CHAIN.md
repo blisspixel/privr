@@ -166,6 +166,40 @@ not code-signed, and [INSTALL.md](INSTALL.md) says so.
 download that reports nothing useful is worse than no download, and it converts
 an honest status statement into a broken promise at the moment someone runs it.
 
+### Post-quantum release verification profile (#187)
+
+Transfer security, GitHub build provenance, and independent owner-root release
+signatures answer three separate questions and are tracked separately:
+
+- **Transport posture (`curl --tlsv1.3`):** Release fetches in `privr update`
+  pass `--disable --proto =https --proto-redir =https --tlsv1.3` to the
+  operating system's `curl`. Enforcing TLS 1.3 minimum prevents TLS 1.2
+  downgrade on modern system `curl` builds (for example, Windows 11 ships
+  `curl 8.23.0` backed by Schannel; Linux and macOS use their system OpenSSL or
+  LibreSSL builds). HTTPS with `--tlsv1.3` does **not** prove negotiated hybrid
+  post-quantum key exchange (`X25519MLKEM768` or `SecP384r1MLKEM1024`) on its
+  own.
+- **Legacy mode (`LegacyChecksumOnly`):** Today's `privr update` validates the
+  downloaded archive against `SHA256SUMS` and checks the extracted binary's
+  reported version before replacing the executable. Receipts explicitly record
+  `independent_root_authenticated: false` so a SHA-256 match is never confused
+  with an independently anchored publisher signature.
+- **Algorithm-agile offline verifier (`src/update/manifest.rs`):** Implements
+  the versioned `privr.release-manifest.v1` and `privr.trust-roots.v1` schemas
+  with zero new mandatory dependencies (`sha2::Sha256`, `Sha384`, and `Sha512`
+  are already in `Cargo.toml`). Supports `DualAnchorHybrid` (requiring both
+  `ed25519` 64-byte and FIPS 204 `ml-dsa-87` 4,627-byte signatures plus
+  `SHA-256`, `SHA-384`, and `SHA-512`) and `PostQuantumStrict` (`ml-dsa-87` plus
+  `SHA-384` and `SHA-512`), enforcing exact repository, version, tag,
+  `source_commit`, target, archive size, expiration, key revocation, and
+  monotonic version/epoch anti-rollback floors while keeping GitHub build
+  provenance distinct. When no local FIPS 204 verifier is configured, the
+  default backend fails closed instead of falling back to checksum-only mode.
+- **Explicit non-claims:** No production ML-DSA signing keys have been issued,
+  no FIPS 140 validation is claimed, no mandatory third-party crypto or TLS
+  crate was added (`deny.toml` remains unchanged), and offline privacy
+  operations remain completely untouched.
+
 ## Installation
 
 Installation is a single command per platform, matching the norm for developer

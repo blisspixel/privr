@@ -24,7 +24,7 @@ pub mod policy;
 mod report;
 mod tidy;
 pub mod ui;
-mod update;
+pub mod update;
 
 #[cfg(all(test, target_os = "linux"))]
 mod test_context;

@@ -4,18 +4,29 @@ All notable changes to privr. Versions follow [Semantic Versioning](https://semv
 while the major version is 0, a minor bump may change defaults or contracts.
 What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shipped.
 
-## Unreleased
+## 0.16.0 - 2026-12-29
+
+### Security and update verification
+
+- **Native post-quantum release verifier (`src/update/manifest.rs`, `src/update/mod.rs`):** Add native FIPS 204 `ML-DSA-87` and `Ed25519` manifest signature verification with RFC 10073 key separation, domain-separated canonical payloads, and fail-closed strict PQ policy enforcement (#187, #196).
+- **TLS 1.3 minimum and offline PQ qualification (`src/update/mod.rs`, `docs/UPDATE_SECURITY.md`):** Enforce `--tlsv1.3` minimum on update downloads and qualify the offline post-quantum release verification profile (#195).
+
+### Reports, CLI, and MCP
+
+- **Explicit verdict fields across JSON and MCP (Schema 3, #179, #197):** Add single-source-of-truth `status` (`ok`/`drift`/`incomplete`, defaulting fail-closed to `incomplete`), `statement`, and `next` verdict fields across `Report` (schema 3, with schema 2 baseline compatibility in CLI `--compare` and MCP `compare`), `ReportComparison`, `PlanReport`/`privr_plan`, `DoctorReport`/`privr_doctor`, and text rendering.
+- **Schema parity, narration fixtures, and narrow consoles:** Enforce report schema parity in MCP `compare` and document the post-update workflow (#193); exercise incomplete checks with paired offline narration fixtures (#190); keep interactive warnings aligned under numbered choices on narrow consoles (#191).
 
 ### Linux
 
-- **Btrfs / dm-crypt root SSD TRIM detection (`src/platform/linux/residue.rs`):** Resolve anonymous (`major == 0`) Btrfs root mounts via `/proc/self/mountinfo` and verify every backing device under `/sys/fs/btrfs/*/devices/` before reporting TRIM eligibility.
-- **Probe and cleanup hardening (`src/platform/linux/exposure.rs`, `src/platform/linux/residue.rs`):** Prevent `systemd-resolved` mid-probe `NotPresent` races from producing a false pass; attribute Avahi drift to `ManagementSource::User` only when an active publish flag is explicitly enabled; report symlinked browser/AI/app cleanup roots consistently instead of hiding them; deduplicate hardlinked inode bytes in Linux cleanup previews to match purge reclamation; harden KDE `PlasmaUserFeedback` reads and atomic writes (`O_NOFOLLOW`, sequence-numbered staging files, preserved Unix mode).
-- **Codex desktop caches and Linux UX (`src/platform/linux/residue.rs`, `src/explain.rs`, `src/doctor.rs`, `src/app.rs`, `src/mcp.rs`):** Include `$XDG_CACHE_HOME/Codex` web caches in `ai.residue.codex` while keeping config/sessions untouched; add compositor/system-service guidance to `privr explain privacy`; align long Linux adapter names in `privr doctor`; use `sudo` wording for Unix elevation prompts; pass `no_input` in non-interactive unit tests so `cargo test` never blocks on a TTY.
+- **Btrfs / dm-crypt root SSD TRIM detection (`src/platform/linux/residue.rs`):** Resolve anonymous (`major == 0`) Btrfs root mounts via `/proc/self/mountinfo` and verify every backing device under `/sys/fs/btrfs/*/devices/` before reporting TRIM eligibility (#184).
+- **Probe and cleanup hardening (`src/platform/linux/exposure.rs`, `src/platform/linux/residue.rs`):** Prevent `systemd-resolved` mid-probe `NotPresent` races from producing a false pass; attribute Avahi drift to `ManagementSource::User` only when an active publish flag is explicitly enabled; report symlinked browser/AI/app cleanup roots consistently instead of hiding them; deduplicate hardlinked inode bytes in Linux cleanup previews to match purge reclamation; harden KDE `PlasmaUserFeedback` reads and atomic writes (`O_NOFOLLOW`, sequence-numbered staging files, preserved Unix mode) (#184, #185, #186).
+- **Codex desktop caches and Linux UX (`src/platform/linux/residue.rs`, `src/explain.rs`, `src/doctor.rs`, `src/app.rs`, `src/mcp.rs`):** Include `$XDG_CACHE_HOME/Codex` web caches in `ai.residue.codex` while keeping config/sessions untouched; add compositor/system-service guidance to `privr explain privacy`; align long Linux adapter names in `privr doctor`; use `sudo` wording for Unix elevation prompts; pass `no_input` in non-interactive unit tests so `cargo test` never blocks on a TTY (#184, #185, #186).
 
-### Windows
+### Windows and CI
 
 - Mark `windows.ai.recall-snapshot` as irreversible audit-only (#183).
-- Replace three HTTP 404 Microsoft Learn policy citations (`policy-csp-windowscopilot`, `policy-csp-applicationcompatibility`, `policy-csp-dnsclient`) with their live replacements and raise the `windows.ai.recall-snapshot` build floor to `10.0.26100.3915` (Refs #178).
+- Replace three HTTP 404 Microsoft Learn policy citations (`policy-csp-windowscopilot`, `policy-csp-applicationcompatibility`, `policy-csp-dnsclient`) with their live replacements and raise the `windows.ai.recall-snapshot` build floor to `10.0.26100.3915` (Refs #178, #192).
+- Add manual `windows-11-arm` native evidence workflow, 6/6 release smoke checks (#194), and daily Windows preview NuGet update checks (#188).
 
 ## 0.15.0 - 2026-12-21
 

@@ -640,27 +640,33 @@ fn archive_matches(path: &Path, expected: &str) -> bool {
     sha256_hex(&bytes) == expected
 }
 
-/// The operating system's `curl` with fixed, HTTPS-only arguments.
+/// Fixed HTTPS-only, TLS 1.3 minimum `curl` arguments for release fetches.
+///
+/// `--disable` must come first: it stops curl reading a user config file that
+/// could weaken transport security or add arguments. `--tlsv1.3` prevents
+/// downgrade to TLS 1.2; HTTPS alone still does not prove negotiated hybrid
+/// post-quantum key exchange.
+pub(crate) const CURL_BASE_ARGS: &[&str] = &[
+    "--disable",
+    "--proto",
+    "=https",
+    "--proto-redir",
+    "=https",
+    "--tlsv1.3",
+    "--fail",
+    "--silent",
+    "--location",
+    "--retry",
+    "2",
+    "--connect-timeout",
+    "30",
+];
+
+/// The operating system's `curl` with fixed, HTTPS-only, TLS 1.3 minimum arguments.
 fn curl() -> io::Result<Command> {
     let mut command = Command::new(self_update::system_tool("curl")?);
-    // `--disable` must come first: it stops curl reading a user config file
-    // that could add arguments.
     command
-        .args([
-            "--disable",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--tlsv1.2",
-            "--fail",
-            "--silent",
-            "--location",
-            "--retry",
-            "2",
-            "--connect-timeout",
-            "30",
-        ])
+        .args(CURL_BASE_ARGS)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     Ok(command)
@@ -1667,5 +1673,22 @@ mod tests {
             stderr: Vec::new(),
         };
         assert!(parse_version_output(fail_output).is_err());
+    }
+
+    #[test]
+    fn curl_enforces_https_only_and_tls13_minimum() {
+        assert_eq!(CURL_BASE_ARGS.first(), Some(&"--disable"));
+        assert!(CURL_BASE_ARGS.contains(&"--tlsv1.3"));
+        assert!(!CURL_BASE_ARGS.contains(&"--tlsv1.2"));
+        assert!(
+            CURL_BASE_ARGS
+                .windows(2)
+                .any(|w| w == ["--proto", "=https"])
+        );
+        assert!(
+            CURL_BASE_ARGS
+                .windows(2)
+                .any(|w| w == ["--proto-redir", "=https"])
+        );
     }
 }

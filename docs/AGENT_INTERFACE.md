@@ -47,9 +47,12 @@ Three constraints follow from how small models actually behave:
 
 - Routing must be retrieval-assisted. A bounded catalogue query returns
   candidates rather than expecting a caller to hold every identifier.
-- A model cannot be relied on to abstain. The agent guide supplies a sentence
-  for incomplete checks. Schema 2 JSON reports carry a completeness flag
-  and counts. A proposed machine-readable sentence is under evaluation.
+- A model cannot be relied on to abstain. Schema 3 JSON reports, comparison
+  reports, plan JSON, doctor JSON, and MCP tool payloads supply explicit
+  `status` (`ok`, `drift`, or `incomplete`), `statement`, and `next` fields
+  derived from the same full-scope summary as `exit_code()` and the text
+  renderer. The agent guide instructs callers to begin with that status and
+  statement.
 - Structured decoding and tool calling should not be enabled together on a local
   model, because tool suppression is a reproduced failure. Below roughly four
   billion parameters, give the model no tools at all and let it narrate piped
@@ -214,10 +217,13 @@ tool response with `isError: false`, not a protocol error. Review results count
 as evaluated but do not establish a policy match. CLI JSON and `privr_check`
 are the same report. See [RESULTS.md](RESULTS.md).
 
-Check reports are schema 2. Each result carries policy mode, desired state,
-an observed semantic state or a typed inconclusive reason, an observation
-basis, a confidence flag, and indexes into the report's compiled source table.
-Raw observations are not included. `privr_explain` is a fresh read
+Check reports are schema 3 (`--compare` and MCP `compare` continue to accept
+schema 2 saved reports). Top-level `status`, `statement`, and `next` appear
+first alongside `schema` and `complete`, derived from the full selected scope
+even when `all: false` hides passing rows. Each result carries policy mode,
+desired state, an observed semantic state or a typed inconclusive reason, an
+observation basis, a confidence flag, and indexes into the report's compiled
+source table. Raw observations are not included. `privr_explain` is a fresh read
 (`evidence` is `fresh`, `reconstructed_check` is false) for posture controls
 and returns compiled metadata (`kind: "residue_target"`) for cleanup targets.
 It does not rebuild an earlier check. Plan, apply, recommend, simulate, clean,

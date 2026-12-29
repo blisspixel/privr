@@ -11,16 +11,19 @@ Keep reports local and avoid including personal paths or identifiers.
 
 ## How to answer a check
 
-Lead with completeness and scope. MCP `isError: false` means the tool
-returned a result. Inspect `complete` before drawing conclusions.
+Begin with the `status` and `statement` privr returns. MCP `isError: false`
+means the tool returned a result, not that every setting passed. Inspect
+`status`, `statement`, and `complete` before drawing conclusions.
 
-- If `complete` is false or the CLI exits 3, say "The check is incomplete."
-  Name the unknown, unchecked or failed controls where available. Mention
-  any drift too. When zero controls were evaluated, say the check established
+- If `status` is `"incomplete"`, `complete` is false, or the CLI exits 3,
+  state the supplied `statement` first ("The check is incomplete..."). Name
+  the unknown, unchecked or failed controls where available. Mention any drift
+  too. When zero controls were evaluated, state that the check established
   nothing about the machine. A comparison can lose visibility of a prior pass.
-- On a complete check, report drift (exit 1) and any Review items separately.
-  Even exit 0 can require review. Limit matching claims to evaluated controls
-  in the selected scope. Read the summary because MCP can hide passing rows.
+- On a complete check, report `"drift"` (exit 1) and any Review items separately.
+  Even `"ok"` (exit 0) can require review. Limit matching claims to evaluated
+  controls in the selected scope. Read the summary because MCP can hide passing
+  rows.
 - If a call fails or a result is missing, state what could not be verified.
   Never treat absent evidence as a pass.
 

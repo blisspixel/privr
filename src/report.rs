@@ -1,6 +1,9 @@
 //! Building and rendering a check report.
 
 mod compact;
+mod verdict;
+
+pub use verdict::{ReportStatus, Verdict};
 
 use std::collections::BTreeMap;
 
@@ -55,21 +58,23 @@ fn source_refs(sources: &mut Vec<SourceEntry>, compiled: &[catalog::Source]) -> 
         .collect()
 }
 
-fn completed_scope_status(summary: &Summary) -> &'static str {
-    if summary.review > 0 {
-        "\nStatus: Selected controls were evaluated; review items require operator judgment.\n"
-    } else {
-        "\nStatus: All evaluated controls in the selected scope match policy.\n"
-    }
-}
+/// Minimum report schema version accepted by `--compare` and MCP `compare`.
+pub const MIN_COMPARE_SCHEMA: u8 = 2;
 
 /// The report schema version. Any change to the shape of this output is a
 /// change to a published contract and must bump this.
 ///
 /// Schema 2 adds the source table and, on each result, the policy mode,
 /// desired state, observed state, observation reason, observation basis, and
-/// confidence flag. Schema 1 readers must not parse schema 2 as schema 1.
-pub const SCHEMA: u8 = 2;
+/// confidence flag. Schema 3 adds explicit top-level `status`, `statement`,
+/// and `next` fields derived from the same summary as `exit_code()` and text
+/// rendering. `--compare` accepts both schema 2 and schema 3 saved reports.
+pub const SCHEMA: u8 = 3;
+
+/// Whether `schema` is accepted as a prior baseline for report comparisons.
+pub const fn is_supported_compare_schema(schema: u8) -> bool {
+    schema >= MIN_COMPARE_SCHEMA && schema <= SCHEMA
+}
 
 /// Civil date and time in UTC: year, month, day, hour, minute, second.
 pub fn civil_from_seconds(total_secs: u64) -> (i64, u8, u8, u8, u8, u8) {
@@ -403,6 +408,15 @@ pub fn management_notice(ui: &Ui, management: &ManagementSummary, withheld: usiz
 pub struct Report {
     pub schema: u8,
     pub complete: bool,
+    /// Machine-readable report status (`ok`, `drift`, or `incomplete`).
+    #[serde(default)]
+    pub status: ReportStatus,
+    /// Grounded summary sentence derived from the full-scope summary.
+    #[serde(default)]
+    pub statement: String,
+    /// Concise next-step guidance derived from the full-scope summary.
+    #[serde(default)]
+    pub next: String,
     pub truncated: bool,
     pub profile: String,
     pub platform: String,
@@ -594,10 +608,16 @@ impl Report {
         };
 
         let timestamp = format_rfc3339_utc(std::time::SystemTime::now());
+        let complete = summary.is_complete();
+        let carried = all_controls.len();
+        let verdict = Verdict::for_check(&summary, complete, carried);
 
         Self {
             schema: SCHEMA,
-            complete: summary.is_complete(),
+            complete,
+            status: verdict.status,
+            statement: verdict.statement.to_owned(),
+            next: verdict.next.to_owned(),
             truncated: false,
             profile: profile_str,
             platform: host.platform.as_str().to_owned(),
@@ -606,7 +626,7 @@ impl Report {
             os_version: host.version.known().map(|v| v.display.clone()),
             edition: host.edition.known().cloned(),
             management: ManagementSummary::from_host(host),
-            carried: all_controls.len(),
+            carried,
             summary,
             posture,
             sources,
@@ -698,10 +718,16 @@ impl Report {
         let profile_str = format!("custom (extends {})", selected_profile.as_str());
 
         let timestamp = format_rfc3339_utc(std::time::SystemTime::now());
+        let complete = summary.is_complete();
+        let carried = catalog::all().len();
+        let verdict = Verdict::for_check(&summary, complete, carried);
 
         Self {
             schema: SCHEMA,
-            complete: summary.is_complete(),
+            complete,
+            status: verdict.status,
+            statement: verdict.statement.to_owned(),
+            next: verdict.next.to_owned(),
             truncated: false,
             profile: profile_str,
             platform: host.platform.as_str().to_owned(),
@@ -712,23 +738,28 @@ impl Report {
             management: ManagementSummary::from_host(host),
             summary,
             posture,
-            carried: catalog::all().len(),
+            carried,
             sources,
             results,
         }
     }
 
+    /// Derive the canonical status, sentence, and next step from this report's summary.
+    pub fn verdict(&self) -> Verdict {
+        Verdict::for_check(&self.summary, self.complete, self.carried)
+    }
+
+    /// Synchronize stored `status`, `statement`, and `next` with `self.verdict()`.
+    pub fn refresh_verdict(&mut self) {
+        let verdict = self.verdict();
+        self.status = verdict.status;
+        self.statement = verdict.statement.to_owned();
+        self.next = verdict.next.to_owned();
+    }
+
     /// The process exit code this report implies.
     pub fn exit_code(&self) -> i32 {
-        // Incomplete wins over drift: something is hidden, and reporting a
-        // clean drift count would overstate what was actually established.
-        if !self.complete {
-            return 3;
-        }
-        if self.summary.drift > 0 {
-            return 1;
-        }
-        0
+        self.verdict().status.exit_code()
     }
 
     pub fn to_text(&self, ui: &Ui, show_all: bool) -> String {
@@ -1039,7 +1070,7 @@ impl Report {
             out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(next, 0)));
             out.push('\n');
         } else if self.complete {
-            out.push_str(completed_scope_status(&self.summary));
+            out.push_str(&format!("\nStatus: {}\n", self.verdict().statement));
         }
         out.push('\n');
 
@@ -1939,6 +1970,15 @@ pub struct ControlDelta {
 pub struct ReportComparison {
     pub schema: u8,
     pub complete: bool,
+    /// Machine-readable comparison status (`ok`, `drift`, or `incomplete`).
+    #[serde(default)]
+    pub status: ReportStatus,
+    /// Grounded summary sentence derived from comparison completeness and deltas.
+    #[serde(default)]
+    pub statement: String,
+    /// Concise next-step guidance derived from the comparison verdict.
+    #[serde(default)]
+    pub next: String,
     pub prior: ComparisonMeta,
     pub current: ComparisonMeta,
     pub platform_upgraded: bool,
@@ -2097,9 +2137,21 @@ pub fn compare_reports(prior: &Report, current: &Report) -> ReportComparison {
         }
     }
 
+    let complete = current.complete && lost_visibility.is_empty() && removed.is_empty();
+    let verdict = Verdict::for_comparison(
+        complete,
+        lost_visibility.len(),
+        removed.len(),
+        regressions.len(),
+        unchanged_drift,
+    );
+
     ReportComparison {
         schema: SCHEMA,
-        complete: current.complete,
+        complete,
+        status: verdict.status,
+        statement: verdict.statement.to_owned(),
+        next: verdict.next.to_owned(),
         prior: ComparisonMeta {
             timestamp: prior.timestamp.clone(),
             tool_version: prior.tool_version.clone(),
@@ -2387,6 +2439,14 @@ pub fn render_comparison(ui: &Ui, comparison: &ReportComparison) -> String {
         comparison.unchanged_pass,
         comparison.unchanged_drift
     ));
+    let verdict = Verdict::for_comparison(
+        comparison.complete,
+        comparison.lost_visibility.len(),
+        comparison.removed.len(),
+        comparison.regressions.len(),
+        comparison.unchanged_drift,
+    );
+    out.push_str(&format!("Status: {}\n", verdict.statement));
 
     out
 }
@@ -2485,8 +2545,9 @@ mod tests {
         assert!(!report.complete);
         assert_eq!(report.exit_code(), 3);
         let json = serde_json::to_value(&report).unwrap();
-        assert_eq!(json["schema"], 2);
+        assert_eq!(json["schema"], SCHEMA);
         assert_eq!(json["complete"], false);
+        assert_eq!(json["status"], "incomplete");
         let text = report.to_text(&Ui::plain(), false);
         assert!(!text.contains("Machine is compliant"));
         assert!(text.contains("No controls were evaluated"));
@@ -3541,9 +3602,12 @@ mod tests {
     }
 
     fn empty_report() -> Report {
-        Report {
+        let mut report = Report {
             schema: SCHEMA,
             complete: true,
+            status: ReportStatus::Incomplete,
+            statement: String::new(),
+            next: String::new(),
             truncated: false,
             profile: "baseline".to_owned(),
             platform: "linux".to_owned(),
@@ -3557,7 +3621,9 @@ mod tests {
             posture: PostureVector::new(),
             sources: Vec::new(),
             results: Vec::new(),
-        }
+        };
+        report.refresh_verdict();
+        report
     }
 
     #[test]
@@ -4568,9 +4634,12 @@ mod tests {
             for r in &results {
                 posture.record(r.dimension, r.outcome);
             }
-            super::Report {
+            let mut report = super::Report {
                 schema: super::SCHEMA,
                 complete: summary.is_complete(),
+                status: super::ReportStatus::Incomplete,
+                statement: String::new(),
+                next: String::new(),
                 truncated: false,
                 profile: "strict".to_owned(),
                 platform: "linux".to_owned(),
@@ -4584,7 +4653,9 @@ mod tests {
                 posture,
                 sources: Vec::new(),
                 results,
-            }
+            };
+            report.refresh_verdict();
+            report
         };
 
         let prior = build(prior_results);
@@ -4663,9 +4734,12 @@ mod tests {
         assert_eq!(metrics.evaluated(), 0);
         assert_eq!(metrics.concealed, 2);
 
-        let report = super::Report {
+        let mut report = super::Report {
             schema: super::SCHEMA,
             complete: false,
+            status: super::ReportStatus::Incomplete,
+            statement: String::new(),
+            next: String::new(),
             truncated: false,
             profile: "strict".to_owned(),
             platform: "linux".to_owned(),
@@ -4680,6 +4754,7 @@ mod tests {
             sources: Vec::new(),
             results,
         };
+        report.refresh_verdict();
 
         let rendered = report.to_text(&Ui::plain(), false);
         assert!(rendered.contains("unverified"), "{rendered}");

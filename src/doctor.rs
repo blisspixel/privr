@@ -79,6 +79,15 @@ pub struct DoctorReport {
     pub schema: u8,
     pub platform: String,
     pub healthy: bool,
+    /// Machine-readable diagnostic status (`ok` or `incomplete`).
+    #[serde(default)]
+    pub status: crate::report::ReportStatus,
+    /// Grounded summary sentence for the diagnostic check.
+    #[serde(default)]
+    pub statement: String,
+    /// Concise next-step guidance.
+    #[serde(default)]
+    pub next: String,
     pub os: DoctorOsFacts,
     pub privilege: DoctorPrivilegeFacts,
     pub management: DoctorManagementFacts,
@@ -642,11 +651,20 @@ fn diagnose_with_storage_facts(
     };
 
     let healthy = storage_facts.writable && !storage_facts.reparse_point;
+    let verdict = crate::report::Verdict::for_doctor(
+        healthy,
+        storage_facts.writable,
+        storage_facts.reparse_point,
+        catalog_facts.stale_sources,
+    );
 
     DoctorReport {
         schema: 1,
         platform: host.platform.as_str().to_string(),
         healthy,
+        status: verdict.status,
+        statement: verdict.statement.to_owned(),
+        next: verdict.next.to_owned(),
         os: os_facts,
         privilege: privilege_facts,
         management: management_facts,

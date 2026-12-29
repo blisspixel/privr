@@ -189,19 +189,27 @@ signatures answer three separate questions and are tracked separately:
   with an independently anchored publisher signature.
 - **Algorithm-agile offline verifier (`src/update/manifest.rs`):** Implements
   the versioned `privr.release-manifest.v1` and `privr.trust-roots.v1` schemas
-  with zero new mandatory dependencies (`sha2::Sha256`, `Sha384`, and `Sha512`
-  are already in `Cargo.toml`). Supports `DualAnchorHybrid` (requiring both
-  `ed25519` 64-byte and FIPS 204 `ml-dsa-87` 4,627-byte signatures plus
-  `SHA-256`, `SHA-384`, and `SHA-512`) and `PostQuantumStrict` (`ml-dsa-87` plus
-  `SHA-384` and `SHA-512`), enforcing exact repository, version, tag,
-  `source_commit`, target, archive size, expiration, key revocation, and
-  monotonic version/epoch anti-rollback floors while keeping GitHub build
-  provenance distinct. When no local FIPS 204 verifier is configured, the
-  default backend fails closed instead of falling back to checksum-only mode.
+  with pure-Rust offline cryptographic verification via `NativeCryptoVerifier`
+  (`fips204 = "=0.5.2"` with `ml-dsa-87` and `ed25519-compact = "=2.8.0"`,
+  `default-features = false`, zero networking, zero sockets, zero FFI, and
+  `#![forbid(unsafe_code)]`; `sha2::Sha256`, `Sha384`, and `Sha512` were already
+  in `Cargo.toml`). Supports `DualAnchorHybrid` (requiring both RFC 8032
+  `ed25519` 64-byte and FIPS 204 `ml-dsa-87` 4,627-byte signatures with fixed
+  context `privr.release-manifest.v1` plus `SHA-256`, `SHA-384`, and `SHA-512`)
+  and `PostQuantumStrict` (`ml-dsa-87` plus `SHA-384` and `SHA-512`), enforcing
+  exact repository, version, tag, `source_commit`, target, archive size,
+  expiration, key revocation, monotonic version/epoch anti-rollback floors, and
+  **RFC 10073 section 9.3 key separation** (rejecting duplicate raw public key
+  bytes across key IDs, shared 32-byte Ed25519 / ML-DSA-87 `rho` prefixes,
+  duplicate raw signature bytes, revoked public key reuse, all-zero leading key
+  material, and non-disjoint classical/PQ verified key sets) while keeping
+  GitHub build provenance distinct. An explicit `UnavailableCryptoBackend` stub
+  remains available for fail-closed negative testing.
 - **Explicit non-claims:** No production ML-DSA signing keys have been issued,
-  no FIPS 140 validation is claimed, no mandatory third-party crypto or TLS
-  crate was added (`deny.toml` remains unchanged), and offline privacy
-  operations remain completely untouched.
+  no FIPS 140 or FIPS 204 module validation is claimed
+  (`fips_validation_claimed: false`), no networking or TLS crate was added
+  (`deny.toml` remains unchanged and `cargo deny check` stays green), and
+  offline privacy operations remain completely untouched.
 
 ## Installation
 

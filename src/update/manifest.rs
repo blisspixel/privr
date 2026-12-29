@@ -1,20 +1,24 @@
 //! Offline algorithm-agile release verification profile for explicit updates (#187).
 //!
 //! Keeps transfer security (`curl --tlsv1.3`), GitHub build provenance, and
-//! independently anchored owner-root signatures distinct. Adds zero mandatory
-//! external dependencies (`sha2::Sha256`, `Sha384`, and `Sha512` are already
-//! present in `Cargo.toml`).
+//! independently anchored owner-root signatures distinct. Performs real native
+//! pure-Rust FIPS 204 `ML-DSA-87` (`fips204`) and RFC 8032 `Ed25519`
+//! (`ed25519-compact`) cryptographic verification offline with zero networking,
+//! zero sockets, zero FFI, and `#![forbid(unsafe_code)]`.
 //!
 //! Production signing keys are not embedded here; an operator or future release
-//! channel supplies an independently distributed [`TrustRootBundle`] and a
-//! verified cryptographic [`SignatureBackend`]. When no FIPS 204 backend is
-//! available on the host, [`UnavailableSignatureBackend`] fails closed instead
-//! of silently downgrading to checksum-only verification.
+//! channel supplies an independently distributed [`TrustRootBundle`].
+//! [`verify_release_manifest`] uses [`NativeCryptoVerifier`] by default and
+//! enforces RFC 10073 section 9.3 key separation unconditionally. An explicit
+//! fail-closed [`UnavailableCryptoBackend`] stub remains available for negative
+//! testing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::process::{Command, Stdio};
 
+use fips204::ml_dsa_87;
+use fips204::traits::{SerDes, Verifier as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
@@ -38,6 +42,8 @@ pub const ED25519_SIGNATURE_BYTES: usize = 64;
 pub const ML_DSA_87_PUBLIC_KEY_BYTES: usize = 2_592;
 /// Canonical FIPS 204 ML-DSA-87 (CNSA 2.0 Category 5) signature length in bytes.
 pub const ML_DSA_87_SIGNATURE_BYTES: usize = 4_627;
+/// Fixed FIPS 204 ML-DSA-87 domain-separation context bound into every release signature.
+pub const ML_DSA_87_SIGNING_CONTEXT: &[u8] = b"privr.release-manifest.v1";
 
 /// Minimum TLS version enforced on system `curl` invocations for release updates.
 pub const UPDATE_TLS_MINIMUM: &str = "TLSv1.3";
@@ -186,6 +192,7 @@ pub struct VerificationReceipt {
     pub verified_digests: Vec<String>,
     pub verified_algorithms: Vec<SignatureAlgorithm>,
     pub verified_key_ids: Vec<String>,
+    pub verifier_backend: &'static str,
     pub independent_root_authenticated: bool,
     pub provenance: ProvenanceEvidence,
     pub transport_tls_minimum: &'static str,
@@ -213,6 +220,10 @@ impl fmt::Display for BackendVerifyError {
 
 /// Cryptographic signature verification backend.
 pub trait SignatureBackend {
+    fn backend_name(&self) -> &'static str {
+        "custom"
+    }
+
     fn verify(
         &self,
         algorithm: SignatureAlgorithm,
@@ -222,12 +233,74 @@ pub trait SignatureBackend {
     ) -> Result<(), BackendVerifyError>;
 }
 
-/// Default fail-closed backend when the host provides no verified FIPS 204
-/// cryptographic implementation. Never accepts a signature or falls back.
+/// Native pure-Rust offline cryptographic verifier supporting RFC 8032 `Ed25519`
+/// (`ed25519-compact`) and FIPS 204 `ML-DSA-87` (`fips204`).
+///
+/// Performs zero networking, zero FFI, and claims no FIPS 140 module validation.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct UnavailableSignatureBackend;
+pub struct NativeCryptoVerifier;
 
-impl SignatureBackend for UnavailableSignatureBackend {
+impl SignatureBackend for NativeCryptoVerifier {
+    fn backend_name(&self) -> &'static str {
+        "native-fips204-mldsa87-ed25519"
+    }
+
+    fn verify(
+        &self,
+        algorithm: SignatureAlgorithm,
+        public_key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), BackendVerifyError> {
+        match algorithm {
+            SignatureAlgorithm::Ed25519 => {
+                if public_key.len() != ED25519_PUBLIC_KEY_BYTES
+                    || public_key.iter().all(|&b| b == 0)
+                {
+                    return Err(BackendVerifyError::InvalidSignature);
+                }
+                let pk = ed25519_compact::PublicKey::from_slice(public_key)
+                    .map_err(|_| BackendVerifyError::InvalidSignature)?;
+                let sig = ed25519_compact::Signature::from_slice(signature)
+                    .map_err(|_| BackendVerifyError::InvalidSignature)?;
+                pk.verify(message, &sig)
+                    .map_err(|_| BackendVerifyError::InvalidSignature)
+            }
+            SignatureAlgorithm::MlDsa87 => {
+                let pk_arr: [u8; ML_DSA_87_PUBLIC_KEY_BYTES] = public_key
+                    .try_into()
+                    .map_err(|_| BackendVerifyError::InvalidSignature)?;
+                if pk_arr[..32].iter().all(|&b| b == 0) {
+                    return Err(BackendVerifyError::InvalidSignature);
+                }
+                let sig_arr: [u8; ML_DSA_87_SIGNATURE_BYTES] = signature
+                    .try_into()
+                    .map_err(|_| BackendVerifyError::InvalidSignature)?;
+                let pk = ml_dsa_87::PublicKey::try_from_bytes(pk_arr)
+                    .map_err(|_| BackendVerifyError::InvalidSignature)?;
+                if pk.verify(message, &sig_arr, ML_DSA_87_SIGNING_CONTEXT) {
+                    Ok(())
+                } else {
+                    Err(BackendVerifyError::InvalidSignature)
+                }
+            }
+        }
+    }
+}
+
+/// Explicit fail-closed stub backend used when no cryptographic verifier is
+/// available. Never accepts a signature or falls back to checksum-only mode.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnavailableCryptoBackend;
+
+/// Backward-compatible type alias for [`UnavailableCryptoBackend`].
+pub type UnavailableSignatureBackend = UnavailableCryptoBackend;
+
+impl SignatureBackend for UnavailableCryptoBackend {
+    fn backend_name(&self) -> &'static str {
+        "unavailable"
+    }
+
     fn verify(
         &self,
         algorithm: SignatureAlgorithm,
@@ -366,6 +439,7 @@ pub enum ManifestError {
         actual: usize,
     },
     MissingRequiredAlgorithm(SignatureAlgorithm),
+    KeySeparationViolation(String),
     SignatureRejected {
         key_id: String,
         reason: String,
@@ -466,6 +540,12 @@ impl fmt::Display for ManifestError {
                     alg.as_str()
                 )
             }
+            Self::KeySeparationViolation(detail) => {
+                write!(
+                    f,
+                    "RFC 10073 section 9.3 key separation violation: {detail}"
+                )
+            }
             Self::SignatureRejected { key_id, reason } => {
                 write!(f, "signature from key '{key_id}' rejected: {reason}")
             }
@@ -553,8 +633,17 @@ pub fn canonical_signing_payload(manifest: &ReleaseManifest) -> Vec<u8> {
 }
 
 /// Verify an archive and release manifest completely offline under the chosen
-/// [`VerificationProfile`].
+/// [`VerificationProfile`] using [`NativeCryptoVerifier`] (pure-Rust FIPS 204
+/// `ML-DSA-87` and RFC 8032 `Ed25519`).
 pub fn verify_release_manifest(
+    req: &VerificationRequest<'_>,
+) -> Result<VerificationReceipt, ManifestError> {
+    verify_release_manifest_with_backend(req, &NativeCryptoVerifier)
+}
+
+/// Verify an archive and release manifest completely offline under the chosen
+/// [`VerificationProfile`] with an explicit [`SignatureBackend`].
+pub fn verify_release_manifest_with_backend(
     req: &VerificationRequest<'_>,
     backend: &dyn SignatureBackend,
 ) -> Result<VerificationReceipt, ManifestError> {
@@ -646,6 +735,7 @@ pub fn verify_release_manifest(
             verified_digests,
             verified_algorithms: Vec::new(),
             verified_key_ids: Vec::new(),
+            verifier_backend: "legacy-checksum-only",
             independent_root_authenticated: false,
             provenance: req.provenance.clone(),
             transport_tls_minimum: UPDATE_TLS_MINIMUM,
@@ -677,6 +767,7 @@ pub fn verify_release_manifest(
         verified_digests,
         verified_algorithms,
         verified_key_ids,
+        verifier_backend: backend.backend_name(),
         independent_root_authenticated: true,
         provenance: req.provenance.clone(),
         transport_tls_minimum: UPDATE_TLS_MINIMUM,
@@ -717,6 +808,9 @@ fn verify_trust_bundle_bounds(
         });
     }
     let mut seen_ids = BTreeSet::new();
+    let mut seen_pubkeys: BTreeMap<Vec<u8>, &str> = BTreeMap::new();
+    let mut ed25519_prefixes: BTreeMap<[u8; 32], &str> = BTreeMap::new();
+    let mut mldsa_prefixes: BTreeMap<[u8; 32], &str> = BTreeMap::new();
     for key in &bundle.roots {
         if key.key_id.trim().is_empty() {
             return Err(ManifestError::InvalidTrustRoots(
@@ -735,6 +829,41 @@ fn verify_trust_bundle_bounds(
                 algorithm: key.algorithm,
                 actual: pk_bytes.len(),
             });
+        }
+        let prefix32: [u8; 32] = pk_bytes[..32]
+            .try_into()
+            .expect("all supported public keys are at least 32 bytes");
+        if prefix32.iter().all(|&b| b == 0) {
+            return Err(ManifestError::InvalidTrustRoots(format!(
+                "root key '{}' has all-zero leading key/rho material",
+                key.key_id
+            )));
+        }
+        if let Some(existing_id) = seen_pubkeys.insert(pk_bytes, key.key_id.as_str()) {
+            return Err(ManifestError::KeySeparationViolation(format!(
+                "duplicate raw public key material shared between root keys '{existing_id}' and '{}'",
+                key.key_id
+            )));
+        }
+        match key.algorithm {
+            SignatureAlgorithm::Ed25519 => {
+                if let Some(pq_id) = mldsa_prefixes.get(&prefix32) {
+                    return Err(ManifestError::KeySeparationViolation(format!(
+                        "Ed25519 root '{}' and ML-DSA-87 root '{pq_id}' share identical 32-byte key/rho material",
+                        key.key_id
+                    )));
+                }
+                ed25519_prefixes.insert(prefix32, key.key_id.as_str());
+            }
+            SignatureAlgorithm::MlDsa87 => {
+                if let Some(ed_id) = ed25519_prefixes.get(&prefix32) {
+                    return Err(ManifestError::KeySeparationViolation(format!(
+                        "ML-DSA-87 root '{}' and Ed25519 root '{ed_id}' share identical 32-byte key/rho material",
+                        key.key_id
+                    )));
+                }
+                mldsa_prefixes.insert(prefix32, key.key_id.as_str());
+            }
         }
     }
     Ok(())
@@ -756,8 +885,19 @@ fn verify_signatures(
         .iter()
         .map(String::as_str)
         .collect();
+    let mut revoked_pubkeys: BTreeSet<Vec<u8>> = BTreeSet::new();
+    for root in &trust_roots.roots {
+        if revoked.contains(root.key_id.as_str())
+            && let Ok(pk) = decode_lower_hex(&root.public_key_hex, "public_key_hex")
+        {
+            revoked_pubkeys.insert(pk);
+        }
+    }
     let mut seen_keys = BTreeSet::new();
+    let mut seen_sig_bytes: BTreeMap<Vec<u8>, &str> = BTreeMap::new();
     let mut verified_algs = BTreeSet::new();
+    let mut verified_ed25519_ids = BTreeSet::new();
+    let mut verified_mldsa87_ids = BTreeSet::new();
     let mut verified_keys = Vec::new();
 
     for sig in &manifest.signatures {
@@ -785,12 +925,25 @@ fn verify_signatures(
             });
         }
         let pk_bytes = decode_lower_hex(&root.public_key_hex, "public_key_hex")?;
+        if revoked_pubkeys.contains(&pk_bytes) {
+            return Err(ManifestError::KeySeparationViolation(format!(
+                "key '{}' reuses revoked public key material",
+                sig.key_id
+            )));
+        }
         let sig_bytes = decode_lower_hex(&sig.signature_hex, "signature_hex")?;
         if sig_bytes.len() != sig.algorithm.signature_len() {
             return Err(ManifestError::InvalidSignatureLength {
                 algorithm: sig.algorithm,
                 actual: sig_bytes.len(),
             });
+        }
+        if let Some(existing_key_id) = seen_sig_bytes.insert(sig_bytes.clone(), sig.key_id.as_str())
+        {
+            return Err(ManifestError::KeySeparationViolation(format!(
+                "duplicate raw signature bytes shared between '{existing_key_id}' and '{}'",
+                sig.key_id
+            )));
         }
         backend
             .verify(sig.algorithm, &pk_bytes, &payload, &sig_bytes)
@@ -799,6 +952,14 @@ fn verify_signatures(
                 reason: err.to_string(),
             })?;
         verified_algs.insert(sig.algorithm);
+        match sig.algorithm {
+            SignatureAlgorithm::Ed25519 => {
+                verified_ed25519_ids.insert(sig.key_id.as_str());
+            }
+            SignatureAlgorithm::MlDsa87 => {
+                verified_mldsa87_ids.insert(sig.key_id.as_str());
+            }
+        }
         verified_keys.push(sig.key_id.clone());
     }
 
@@ -812,6 +973,11 @@ fn verify_signatures(
             if !verified_algs.contains(&SignatureAlgorithm::MlDsa87) {
                 return Err(ManifestError::MissingRequiredAlgorithm(
                     SignatureAlgorithm::MlDsa87,
+                ));
+            }
+            if !verified_ed25519_ids.is_disjoint(&verified_mldsa87_ids) {
+                return Err(ManifestError::KeySeparationViolation(
+                    "Ed25519 and ML-DSA-87 verified key sets must be disjoint".to_owned(),
                 ));
             }
         }
@@ -954,70 +1120,91 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fips204::traits::{KeyGen as _, Signer as _};
 
     const TARGET: &str = "x86_64-unknown-linux-musl";
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
     const NOW: &str = "2026-12-28T12:00:00Z";
     const ARCHIVE_BYTES: &[u8] = b"synthetic privr release archive bytes for #187";
 
-    /// Test-only deterministic synthetic signer producing exact canonical wire
-    /// lengths (64 bytes for Ed25519, 4,627 bytes for FIPS 204 ML-DSA-87).
-    /// Strictly confined to `#[cfg(test)]` and never compiled into release code.
-    struct SyntheticTestBackend;
-
-    impl SyntheticTestBackend {
-        fn synth_pubkey(algorithm: SignatureAlgorithm, seed: u8) -> Vec<u8> {
-            let len = algorithm.public_key_len();
-            let mut out = Vec::with_capacity(len);
-            let mut counter = 0u32;
-            while out.len() < len {
-                let mut h = Sha512::new();
-                h.update(b"privr.synthetic-test-pk.v1:");
-                h.update(algorithm.as_str().as_bytes());
-                h.update([seed]);
-                h.update(counter.to_le_bytes());
-                let block = h.finalize();
-                let take = (len - out.len()).min(block.len());
-                out.extend_from_slice(&block[..take]);
-                counter += 1;
-            }
-            out
-        }
-
-        fn synth_sign(algorithm: SignatureAlgorithm, public_key: &[u8], message: &[u8]) -> Vec<u8> {
-            let len = algorithm.signature_len();
-            let mut out = Vec::with_capacity(len);
-            let mut counter = 0u32;
-            while out.len() < len {
-                let mut h = Sha512::new();
-                h.update(b"privr.synthetic-test-sig.v1:");
-                h.update(algorithm.as_str().as_bytes());
-                h.update(public_key);
-                h.update(message);
-                h.update(counter.to_le_bytes());
-                let block = h.finalize();
-                let take = (len - out.len()).min(block.len());
-                out.extend_from_slice(&block[..take]);
-                counter += 1;
-            }
-            out
-        }
+    /// Test-only real cryptographic keypair bundle using genuine RFC 8032
+    /// Ed25519 and FIPS 204 ML-DSA-87 keygen and signing over deterministic
+    /// test seeds (never production keys).
+    struct TestKeyMaterial {
+        ed_kp: ed25519_compact::KeyPair,
+        pq_pk: [u8; ML_DSA_87_PUBLIC_KEY_BYTES],
+        pq_sk: ml_dsa_87::PrivateKey,
+        pq_rotated_pk: [u8; ML_DSA_87_PUBLIC_KEY_BYTES],
+        pq_rotated_sk: ml_dsa_87::PrivateKey,
+        pq_wrong_pk: [u8; ML_DSA_87_PUBLIC_KEY_BYTES],
     }
 
-    impl SignatureBackend for SyntheticTestBackend {
-        fn verify(
-            &self,
-            algorithm: SignatureAlgorithm,
-            public_key: &[u8],
-            message: &[u8],
-            signature: &[u8],
-        ) -> Result<(), BackendVerifyError> {
-            let expected = Self::synth_sign(algorithm, public_key, message);
-            if ct_eq(&expected, signature) {
-                Ok(())
-            } else {
-                Err(BackendVerifyError::InvalidSignature)
+    impl TestKeyMaterial {
+        fn deterministic() -> Self {
+            let ed_seed = [0x11u8; 32];
+            let ed_kp = ed25519_compact::KeyPair::from_seed(ed25519_compact::Seed::new(ed_seed));
+            let (pq_pk_obj, pq_sk) = ml_dsa_87::KG::keygen_from_seed(&[0x22u8; 32]);
+            let (pq_rot_pk_obj, pq_rotated_sk) = ml_dsa_87::KG::keygen_from_seed(&[0x33u8; 32]);
+            let (pq_wrong_pk_obj, _) = ml_dsa_87::KG::keygen_from_seed(&[0x44u8; 32]);
+            Self {
+                ed_kp,
+                pq_pk: pq_pk_obj.into_bytes(),
+                pq_sk,
+                pq_rotated_pk: pq_rot_pk_obj.into_bytes(),
+                pq_rotated_sk,
+                pq_wrong_pk: pq_wrong_pk_obj.into_bytes(),
             }
+        }
+
+        fn roots(&self) -> TrustRootBundle {
+            TrustRootBundle {
+                schema: TRUST_ROOTS_SCHEMA.to_owned(),
+                bundle_epoch: 1,
+                min_version: "0.16.0".to_owned(),
+                min_manifest_epoch: 10,
+                roots: vec![
+                    TrustRootKey {
+                        key_id: "root-ed25519-2026".to_owned(),
+                        algorithm: SignatureAlgorithm::Ed25519,
+                        public_key_hex: lower_hex(self.ed_kp.pk.as_ref()),
+                        not_before: "2026-01-01T00:00:00Z".to_owned(),
+                        not_after: "2028-01-01T00:00:00Z".to_owned(),
+                    },
+                    TrustRootKey {
+                        key_id: "root-mldsa87-2026".to_owned(),
+                        algorithm: SignatureAlgorithm::MlDsa87,
+                        public_key_hex: lower_hex(&self.pq_pk),
+                        not_before: "2026-01-01T00:00:00Z".to_owned(),
+                        not_after: "2028-01-01T00:00:00Z".to_owned(),
+                    },
+                    TrustRootKey {
+                        key_id: "root-mldsa87-2027".to_owned(),
+                        algorithm: SignatureAlgorithm::MlDsa87,
+                        public_key_hex: lower_hex(&self.pq_rotated_pk),
+                        not_before: "2026-06-01T00:00:00Z".to_owned(),
+                        not_after: "2029-01-01T00:00:00Z".to_owned(),
+                    },
+                ],
+                revoked_key_ids: Vec::new(),
+            }
+        }
+
+        fn sign_ed25519(&self, payload: &[u8]) -> Vec<u8> {
+            self.ed_kp.sk.sign(payload, None).as_ref().to_vec()
+        }
+
+        fn sign_mldsa87(&self, payload: &[u8]) -> Vec<u8> {
+            self.pq_sk
+                .try_sign_with_seed(&[0x55u8; 32], payload, ML_DSA_87_SIGNING_CONTEXT)
+                .expect("FIPS 204 ML-DSA-87 sign")
+                .to_vec()
+        }
+
+        fn sign_mldsa87_rotated(&self, payload: &[u8]) -> Vec<u8> {
+            self.pq_rotated_sk
+                .try_sign_with_seed(&[0x66u8; 32], payload, ML_DSA_87_SIGNING_CONTEXT)
+                .expect("FIPS 204 ML-DSA-87 rotated sign")
+                .to_vec()
         }
     }
 
@@ -1025,43 +1212,7 @@ mod tests {
         Version::parse(text).expect("valid version")
     }
 
-    fn sample_roots() -> TrustRootBundle {
-        let ed_pk = SyntheticTestBackend::synth_pubkey(SignatureAlgorithm::Ed25519, 1);
-        let pq_pk = SyntheticTestBackend::synth_pubkey(SignatureAlgorithm::MlDsa87, 2);
-        let rotated_pq_pk = SyntheticTestBackend::synth_pubkey(SignatureAlgorithm::MlDsa87, 3);
-        TrustRootBundle {
-            schema: TRUST_ROOTS_SCHEMA.to_owned(),
-            bundle_epoch: 1,
-            min_version: "0.16.0".to_owned(),
-            min_manifest_epoch: 10,
-            roots: vec![
-                TrustRootKey {
-                    key_id: "root-ed25519-2026".to_owned(),
-                    algorithm: SignatureAlgorithm::Ed25519,
-                    public_key_hex: lower_hex(&ed_pk),
-                    not_before: "2026-01-01T00:00:00Z".to_owned(),
-                    not_after: "2028-01-01T00:00:00Z".to_owned(),
-                },
-                TrustRootKey {
-                    key_id: "root-mldsa87-2026".to_owned(),
-                    algorithm: SignatureAlgorithm::MlDsa87,
-                    public_key_hex: lower_hex(&pq_pk),
-                    not_before: "2026-01-01T00:00:00Z".to_owned(),
-                    not_after: "2028-01-01T00:00:00Z".to_owned(),
-                },
-                TrustRootKey {
-                    key_id: "root-mldsa87-2027".to_owned(),
-                    algorithm: SignatureAlgorithm::MlDsa87,
-                    public_key_hex: lower_hex(&rotated_pq_pk),
-                    not_before: "2026-06-01T00:00:00Z".to_owned(),
-                    not_after: "2029-01-01T00:00:00Z".to_owned(),
-                },
-            ],
-            revoked_key_ids: Vec::new(),
-        }
-    }
-
-    fn sample_manifest(roots: &TrustRootBundle, archive: &[u8]) -> ReleaseManifest {
+    fn sample_manifest(keys: &TestKeyMaterial, archive: &[u8]) -> ReleaseManifest {
         let mut manifest = ReleaseManifest {
             schema: RELEASE_MANIFEST_SCHEMA.to_owned(),
             repository: REPOSITORY.to_owned(),
@@ -1082,15 +1233,20 @@ mod tests {
             signatures: Vec::new(),
         };
         let payload = canonical_signing_payload(&manifest);
-        for key in &roots.roots[..2] {
-            let pk = decode_lower_hex(&key.public_key_hex, "pk").expect("pk");
-            let sig = SyntheticTestBackend::synth_sign(key.algorithm, &pk, &payload);
-            manifest.signatures.push(ManifestSignature {
-                key_id: key.key_id.clone(),
-                algorithm: key.algorithm,
-                signature_hex: lower_hex(&sig),
-            });
-        }
+        let ed_sig = keys.sign_ed25519(&payload);
+        let pq_sig = keys.sign_mldsa87(&payload);
+        assert_eq!(ed_sig.len(), ED25519_SIGNATURE_BYTES);
+        assert_eq!(pq_sig.len(), ML_DSA_87_SIGNATURE_BYTES);
+        manifest.signatures.push(ManifestSignature {
+            key_id: "root-ed25519-2026".to_owned(),
+            algorithm: SignatureAlgorithm::Ed25519,
+            signature_hex: lower_hex(&ed_sig),
+        });
+        manifest.signatures.push(ManifestSignature {
+            key_id: "root-mldsa87-2026".to_owned(),
+            algorithm: SignatureAlgorithm::MlDsa87,
+            signature_hex: lower_hex(&pq_sig),
+        });
         manifest
     }
 
@@ -1117,40 +1273,40 @@ mod tests {
 
     #[test]
     fn valid_legacy_dual_anchor_and_pq_strict_profiles_emit_honest_receipts() {
-        let roots = sample_roots();
-        let manifest = sample_manifest(&roots, ARCHIVE_BYTES);
+        let keys = TestKeyMaterial::deterministic();
+        let roots = keys.roots();
+        let manifest = sample_manifest(&keys, ARCHIVE_BYTES);
 
         // Legacy mode does not require signatures and explicitly marks independent_root_authenticated = false.
         let mut legacy_manifest = manifest.clone();
         legacy_manifest.signatures.clear();
         legacy_manifest.digests.sha384 = None;
         legacy_manifest.digests.sha512 = None;
-        let legacy_receipt = verify_release_manifest(
-            &sample_request(
-                VerificationProfile::LegacyChecksumOnly,
-                &legacy_manifest,
-                None,
-            ),
-            &UnavailableSignatureBackend,
-        )
+        let legacy_receipt = verify_release_manifest(&sample_request(
+            VerificationProfile::LegacyChecksumOnly,
+            &legacy_manifest,
+            None,
+        ))
         .expect("legacy checksum mode passes");
         assert!(!legacy_receipt.independent_root_authenticated);
+        assert_eq!(legacy_receipt.verifier_backend, "legacy-checksum-only");
         assert_eq!(legacy_receipt.verified_digests, vec!["sha256"]);
         assert_eq!(legacy_receipt.transport_tls_minimum, "TLSv1.3");
         assert!(!legacy_receipt.transport_pq_kex_verified);
         assert!(!legacy_receipt.fips_validation_claimed);
 
-        // Dual-anchor hybrid verifies BOTH Ed25519 and FIPS 204 ML-DSA-87 + SHA-256/384/512.
-        let hybrid_receipt = verify_release_manifest(
-            &sample_request(
-                VerificationProfile::DualAnchorHybrid,
-                &manifest,
-                Some(&roots),
-            ),
-            &SyntheticTestBackend,
-        )
-        .expect("dual-anchor hybrid passes");
+        // Dual-anchor hybrid verifies real RFC 8032 Ed25519 + real FIPS 204 ML-DSA-87 + SHA-256/384/512.
+        let hybrid_receipt = verify_release_manifest(&sample_request(
+            VerificationProfile::DualAnchorHybrid,
+            &manifest,
+            Some(&roots),
+        ))
+        .expect("dual-anchor hybrid passes with native FIPS 204 ML-DSA-87 + Ed25519");
         assert!(hybrid_receipt.independent_root_authenticated);
+        assert_eq!(
+            hybrid_receipt.verifier_backend,
+            "native-fips204-mldsa87-ed25519"
+        );
         assert_eq!(
             hybrid_receipt.verified_digests,
             vec!["sha256", "sha384", "sha512"]
@@ -1161,82 +1317,134 @@ mod tests {
         );
         assert!(!hybrid_receipt.fips_validation_claimed);
 
-        // Post-quantum strict passes with ML-DSA-87 only.
+        // Post-quantum strict passes with real FIPS 204 ML-DSA-87 signature only.
         let mut pq_only = manifest.clone();
         pq_only
             .signatures
             .retain(|s| s.algorithm == SignatureAlgorithm::MlDsa87);
-        let pq_receipt = verify_release_manifest(
-            &sample_request(
-                VerificationProfile::PostQuantumStrict,
-                &pq_only,
-                Some(&roots),
-            ),
-            &SyntheticTestBackend,
-        )
-        .expect("pq strict passes with ml-dsa-87");
+        let pq_receipt = verify_release_manifest(&sample_request(
+            VerificationProfile::PostQuantumStrict,
+            &pq_only,
+            Some(&roots),
+        ))
+        .expect("pq strict passes with native FIPS 204 ml-dsa-87");
         assert_eq!(
             pq_receipt.verified_algorithms,
             vec![SignatureAlgorithm::MlDsa87]
         );
+        assert_eq!(
+            pq_receipt.verifier_backend,
+            "native-fips204-mldsa87-ed25519"
+        );
+        assert!(!pq_receipt.fips_validation_claimed);
     }
 
     #[test]
     fn stripped_pq_signature_and_missing_cnsa_digests_are_rejected() {
-        let roots = sample_roots();
-        let mut stripped = sample_manifest(&roots, ARCHIVE_BYTES);
+        let keys = TestKeyMaterial::deterministic();
+        let roots = keys.roots();
+        let mut stripped = sample_manifest(&keys, ARCHIVE_BYTES);
         stripped
             .signatures
             .retain(|s| s.algorithm == SignatureAlgorithm::Ed25519);
 
-        let err = verify_release_manifest(
-            &sample_request(
-                VerificationProfile::DualAnchorHybrid,
-                &stripped,
-                Some(&roots),
-            ),
-            &SyntheticTestBackend,
-        )
+        let err = verify_release_manifest(&sample_request(
+            VerificationProfile::DualAnchorHybrid,
+            &stripped,
+            Some(&roots),
+        ))
         .expect_err("stripped ML-DSA-87 signature must fail in dual-anchor mode");
         assert_eq!(
             err,
             ManifestError::MissingRequiredAlgorithm(SignatureAlgorithm::MlDsa87)
         );
 
-        let err_strict = verify_release_manifest(
-            &sample_request(
-                VerificationProfile::PostQuantumStrict,
-                &stripped,
-                Some(&roots),
-            ),
-            &SyntheticTestBackend,
-        )
+        let err_strict = verify_release_manifest(&sample_request(
+            VerificationProfile::PostQuantumStrict,
+            &stripped,
+            Some(&roots),
+        ))
         .expect_err("Ed25519-only must fail in pq strict mode");
         assert_eq!(
             err_strict,
             ManifestError::MissingRequiredAlgorithm(SignatureAlgorithm::MlDsa87)
         );
 
-        let mut no_sha512 = sample_manifest(&roots, ARCHIVE_BYTES);
+        let mut no_sha512 = sample_manifest(&keys, ARCHIVE_BYTES);
         no_sha512.digests.sha512 = None;
-        let err_hash = verify_release_manifest(
-            &sample_request(
-                VerificationProfile::DualAnchorHybrid,
-                &no_sha512,
-                Some(&roots),
-            ),
-            &SyntheticTestBackend,
-        )
+        let err_hash = verify_release_manifest(&sample_request(
+            VerificationProfile::DualAnchorHybrid,
+            &no_sha512,
+            Some(&roots),
+        ))
         .expect_err("SHA-256-only downgrade must fail");
         assert_eq!(err_hash, ManifestError::MissingRequiredDigest("sha512"));
     }
 
     #[test]
-    fn tampered_bytes_tampered_metadata_and_bad_signature_lengths_fail_closed() {
-        let roots = sample_roots();
-        let manifest = sample_manifest(&roots, ARCHIVE_BYTES);
+    fn single_bit_signature_tamper_wrong_key_tampered_metadata_and_bad_lengths_fail_closed() {
+        let keys = TestKeyMaterial::deterministic();
+        let roots = keys.roots();
+        let manifest = sample_manifest(&keys, ARCHIVE_BYTES);
 
-        // Tampered archive bytes (same length, 1 byte flipped).
+        // Single-bit flip in 4,627-byte FIPS 204 ML-DSA-87 signature -> rejected.
+        let mut flipped_pq = manifest.clone();
+        let pq_sig_entry = flipped_pq
+            .signatures
+            .iter_mut()
+            .find(|s| s.algorithm == SignatureAlgorithm::MlDsa87)
+            .expect("pq sig");
+        let mut pq_sig_bytes = decode_lower_hex(&pq_sig_entry.signature_hex, "sig").expect("hex");
+        let mid = pq_sig_bytes.len() / 2;
+        pq_sig_bytes[mid] ^= 0x01;
+        pq_sig_entry.signature_hex = lower_hex(&pq_sig_bytes);
+        let pq_flip_err = verify_release_manifest(&sample_request(
+            VerificationProfile::DualAnchorHybrid,
+            &flipped_pq,
+            Some(&roots),
+        ))
+        .expect_err("single-bit ML-DSA-87 flip must fail");
+        assert!(matches!(
+            pq_flip_err,
+            ManifestError::SignatureRejected { ref key_id, .. } if key_id == "root-mldsa87-2026"
+        ));
+
+        // Single-bit flip in 64-byte Ed25519 signature -> rejected.
+        let mut flipped_ed = manifest.clone();
+        let ed_sig_entry = flipped_ed
+            .signatures
+            .iter_mut()
+            .find(|s| s.algorithm == SignatureAlgorithm::Ed25519)
+            .expect("ed sig");
+        let mut ed_sig_bytes = decode_lower_hex(&ed_sig_entry.signature_hex, "sig").expect("hex");
+        ed_sig_bytes[0] ^= 0x80;
+        ed_sig_entry.signature_hex = lower_hex(&ed_sig_bytes);
+        let ed_flip_err = verify_release_manifest(&sample_request(
+            VerificationProfile::DualAnchorHybrid,
+            &flipped_ed,
+            Some(&roots),
+        ))
+        .expect_err("single-bit Ed25519 flip must fail");
+        assert!(matches!(
+            ed_flip_err,
+            ManifestError::SignatureRejected { ref key_id, .. } if key_id == "root-ed25519-2026"
+        ));
+
+        // Wrong FIPS 204 ML-DSA-87 public key in trust roots -> rejected.
+        let mut wrong_roots = roots.clone();
+        wrong_roots.roots[1].public_key_hex = lower_hex(&keys.pq_wrong_pk);
+        let wrong_key_err = verify_release_manifest(&sample_request(
+            VerificationProfile::DualAnchorHybrid,
+            &manifest,
+            Some(&wrong_roots),
+        ))
+        .expect_err("wrong ML-DSA-87 public key must fail");
+        assert!(matches!(
+            wrong_key_err,
+            ManifestError::SignatureRejected { ref key_id, .. } if key_id == "root-mldsa87-2026"
+        ));
+
+        // Tampered archive bytes (same length, 1 bit flipped).
         let mut mutated = ARCHIVE_BYTES.to_vec();
         mutated[0] ^= 0x01;
         let mut req = sample_request(
@@ -1246,21 +1454,18 @@ mod tests {
         );
         req.archive_bytes = &mutated;
         assert_eq!(
-            verify_release_manifest(&req, &SyntheticTestBackend).expect_err("tampered bytes"),
+            verify_release_manifest(&req).expect_err("tampered bytes"),
             ManifestError::DigestMismatch("sha256")
         );
 
-        // Tampered manifest metadata invalidates signatures.
+        // Tampered manifest metadata invalidates real signatures.
         let mut tampered_commit = manifest.clone();
         tampered_commit.source_commit = "f".repeat(40);
-        let err = verify_release_manifest(
-            &sample_request(
-                VerificationProfile::DualAnchorHybrid,
-                &tampered_commit,
-                Some(&roots),
-            ),
-            &SyntheticTestBackend,
-        )
+        let err = verify_release_manifest(&sample_request(
+            VerificationProfile::DualAnchorHybrid,
+            &tampered_commit,
+            Some(&roots),
+        ))
         .expect_err("tampered commit must invalidate signatures");
         assert!(matches!(err, ManifestError::SignatureRejected { .. }));
 
@@ -1274,14 +1479,11 @@ mod tests {
         pq.signature_hex
             .truncate((ML_DSA_87_SIGNATURE_BYTES - 1) * 2);
         assert_eq!(
-            verify_release_manifest(
-                &sample_request(
-                    VerificationProfile::DualAnchorHybrid,
-                    &short_sig,
-                    Some(&roots)
-                ),
-                &SyntheticTestBackend,
-            )
+            verify_release_manifest(&sample_request(
+                VerificationProfile::DualAnchorHybrid,
+                &short_sig,
+                Some(&roots)
+            ))
             .expect_err("wrong ML-DSA-87 length"),
             ManifestError::InvalidSignatureLength {
                 algorithm: SignatureAlgorithm::MlDsa87,
@@ -1316,9 +1518,96 @@ mod tests {
     }
 
     #[test]
+    fn rfc10073_key_separation_rejects_duplicate_keys_shared_rho_and_duplicate_signatures() {
+        let keys = TestKeyMaterial::deterministic();
+        let manifest = sample_manifest(&keys, ARCHIVE_BYTES);
+
+        // 1. Duplicate raw public key bytes under two distinct key IDs -> rejected.
+        let mut dup_pk_roots = keys.roots();
+        dup_pk_roots.roots.push(TrustRootKey {
+            key_id: "root-mldsa87-alias".to_owned(),
+            algorithm: SignatureAlgorithm::MlDsa87,
+            public_key_hex: dup_pk_roots.roots[1].public_key_hex.clone(),
+            not_before: "2026-01-01T00:00:00Z".to_owned(),
+            not_after: "2028-01-01T00:00:00Z".to_owned(),
+        });
+        let dup_pk_err = verify_release_manifest(&sample_request(
+            VerificationProfile::DualAnchorHybrid,
+            &manifest,
+            Some(&dup_pk_roots),
+        ))
+        .expect_err("duplicate raw public key must fail RFC 10073 key separation");
+        assert!(matches!(
+            dup_pk_err,
+            ManifestError::KeySeparationViolation(_)
+        ));
+
+        // 2. Shared 32-byte leading Ed25519 key / ML-DSA-87 rho material -> rejected in both orders.
+        let mut shared_rho_roots = keys.roots();
+        let mut shared_pq = keys.pq_pk;
+        shared_pq[..32].copy_from_slice(keys.ed_kp.pk.as_ref());
+        shared_rho_roots.roots[1].public_key_hex = lower_hex(&shared_pq);
+        let shared_err_1 = verify_release_manifest(&sample_request(
+            VerificationProfile::DualAnchorHybrid,
+            &manifest,
+            Some(&shared_rho_roots),
+        ))
+        .expect_err("shared 32-byte Ed25519/rho prefix must fail");
+        assert!(matches!(
+            shared_err_1,
+            ManifestError::KeySeparationViolation(_)
+        ));
+        shared_rho_roots.roots.reverse();
+        let shared_err_2 = verify_release_manifest(&sample_request(
+            VerificationProfile::DualAnchorHybrid,
+            &manifest,
+            Some(&shared_rho_roots),
+        ))
+        .expect_err("shared 32-byte Ed25519/rho prefix must fail regardless of root order");
+        assert!(matches!(
+            shared_err_2,
+            ManifestError::KeySeparationViolation(_)
+        ));
+
+        // 3. Duplicate raw signature bytes across two distinct key IDs -> rejected.
+        let roots = keys.roots();
+        let mut dup_sig_manifest = manifest.clone();
+        let cloned_pq_hex = dup_sig_manifest.signatures[1].signature_hex.clone();
+        dup_sig_manifest.signatures.push(ManifestSignature {
+            key_id: "root-mldsa87-2027".to_owned(),
+            algorithm: SignatureAlgorithm::MlDsa87,
+            signature_hex: cloned_pq_hex,
+        });
+        let dup_sig_err = verify_release_manifest(&sample_request(
+            VerificationProfile::DualAnchorHybrid,
+            &dup_sig_manifest,
+            Some(&roots),
+        ))
+        .expect_err("duplicate raw signature bytes must fail");
+        assert!(matches!(
+            dup_sig_err,
+            ManifestError::KeySeparationViolation(_)
+        ));
+
+        // 4. All-zero leading key/rho material -> rejected.
+        let mut zero_rho_roots = keys.roots();
+        let mut zero_pq = keys.pq_pk;
+        zero_pq[..32].fill(0);
+        zero_rho_roots.roots[1].public_key_hex = lower_hex(&zero_pq);
+        let zero_err = verify_release_manifest(&sample_request(
+            VerificationProfile::DualAnchorHybrid,
+            &manifest,
+            Some(&zero_rho_roots),
+        ))
+        .expect_err("all-zero rho prefix must fail");
+        assert!(matches!(zero_err, ManifestError::InvalidTrustRoots(_)));
+    }
+
+    #[test]
     fn rollback_revocation_rotation_expiry_provenance_and_unavailable_backend() {
-        let mut roots = sample_roots();
-        let manifest = sample_manifest(&roots, ARCHIVE_BYTES);
+        let keys = TestKeyMaterial::deterministic();
+        let mut roots = keys.roots();
+        let manifest = sample_manifest(&keys, ARCHIVE_BYTES);
 
         // Version downgrade / replay rejected.
         let mut replay_req = sample_request(
@@ -1328,7 +1617,7 @@ mod tests {
         );
         replay_req.current_version = "0.16.0";
         assert!(matches!(
-            verify_release_manifest(&replay_req, &SyntheticTestBackend),
+            verify_release_manifest(&replay_req),
             Err(ManifestError::VersionRollback { .. })
         ));
 
@@ -1340,7 +1629,7 @@ mod tests {
         );
         epoch_req.last_accepted_epoch = 13;
         assert!(matches!(
-            verify_release_manifest(&epoch_req, &SyntheticTestBackend),
+            verify_release_manifest(&epoch_req),
             Err(ManifestError::EpochRollback { .. })
         ));
 
@@ -1352,7 +1641,7 @@ mod tests {
         );
         expired_req.now_rfc3339 = "2027-02-01T00:00:00Z";
         assert_eq!(
-            verify_release_manifest(&expired_req, &SyntheticTestBackend),
+            verify_release_manifest(&expired_req),
             Err(ManifestError::ExpiredManifest)
         );
 
@@ -1366,33 +1655,30 @@ mod tests {
             reason: "attestation signer workflow mismatch".to_owned(),
         };
         assert!(matches!(
-            verify_release_manifest(&bad_prov, &SyntheticTestBackend),
+            verify_release_manifest(&bad_prov),
             Err(ManifestError::ProvenanceFailed(_))
         ));
 
-        // Unavailable backend fails closed (never silently falls back to checksum-only).
-        let unavail = verify_release_manifest(
+        // Explicit UnavailableCryptoBackend stub fails closed (never falls back to checksum-only).
+        let unavail = verify_release_manifest_with_backend(
             &sample_request(
                 VerificationProfile::DualAnchorHybrid,
                 &manifest,
                 Some(&roots),
             ),
-            &UnavailableSignatureBackend,
+            &UnavailableCryptoBackend,
         )
         .expect_err("unavailable backend must fail closed");
         assert!(matches!(unavail, ManifestError::SignatureRejected { .. }));
 
-        // Revoking old PQ root rejects old manifest, while rotating to the new active PQ root succeeds.
+        // Revoking old PQ root rejects old manifest, while rotating to the new active FIPS 204 PQ root succeeds.
         roots.revoked_key_ids.push("root-mldsa87-2026".to_owned());
         assert_eq!(
-            verify_release_manifest(
-                &sample_request(
-                    VerificationProfile::DualAnchorHybrid,
-                    &manifest,
-                    Some(&roots)
-                ),
-                &SyntheticTestBackend,
-            ),
+            verify_release_manifest(&sample_request(
+                VerificationProfile::DualAnchorHybrid,
+                &manifest,
+                Some(&roots)
+            )),
             Err(ManifestError::RevokedKeyId("root-mldsa87-2026".to_owned()))
         );
 
@@ -1401,23 +1687,18 @@ mod tests {
             .signatures
             .retain(|s| s.key_id != "root-mldsa87-2026");
         let payload = canonical_signing_payload(&rotated);
-        let new_root = &roots.roots[2];
-        let pk = decode_lower_hex(&new_root.public_key_hex, "pk").expect("pk");
-        let sig = SyntheticTestBackend::synth_sign(new_root.algorithm, &pk, &payload);
+        let new_sig = keys.sign_mldsa87_rotated(&payload);
         rotated.signatures.push(ManifestSignature {
-            key_id: new_root.key_id.clone(),
-            algorithm: new_root.algorithm,
-            signature_hex: lower_hex(&sig),
+            key_id: "root-mldsa87-2027".to_owned(),
+            algorithm: SignatureAlgorithm::MlDsa87,
+            signature_hex: lower_hex(&new_sig),
         });
-        let rotated_receipt = verify_release_manifest(
-            &sample_request(
-                VerificationProfile::DualAnchorHybrid,
-                &rotated,
-                Some(&roots),
-            ),
-            &SyntheticTestBackend,
-        )
-        .expect("rotated root succeeds");
+        let rotated_receipt = verify_release_manifest(&sample_request(
+            VerificationProfile::DualAnchorHybrid,
+            &rotated,
+            Some(&roots),
+        ))
+        .expect("rotated FIPS 204 ML-DSA-87 root succeeds");
         assert!(
             rotated_receipt
                 .verified_key_ids

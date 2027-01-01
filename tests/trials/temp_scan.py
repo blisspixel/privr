@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Time a read-only Temp preview over synthetic folders of known size.
+"""Time a Temp preview, then a cleanup, over synthetic folders of known size.
 
   temp_scan.py <privr binary> [file counts...]
 
@@ -20,8 +20,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 def main():
     binary = pathlib.Path(sys.argv[1]).resolve()
-    counts = [int(n) for n in sys.argv[2:]] or [1_000, 10_000, 50_000]
-    print("| Files | First preview | Median of 5 repeats |\n|---|---|---|")
+    counts = [int(n) for n in sys.argv[2:]] or [1_000, 10_000, 100_000]
+    print("| Files | First preview | Median of 5 repeats | Delete half |\n|---|---|---|---|")
     with tempfile.TemporaryDirectory(prefix="privr-temp-") as root:
         for count in counts:
             local = pathlib.Path(root) / str(count) / "AppData/Local"
@@ -50,7 +50,19 @@ def main():
                 found = json.loads(done.stdout)["total_files_affected"]
                 if found != count // 2:
                     raise SystemExit(f"FAILED: expected {count // 2} eligible files, found {found}")
-            print(f"| {count:,} | {times[0]:.2f} s | {statistics.median(times[1:]):.2f} s |", flush=True)
+            start = time.perf_counter()
+            subprocess.run(
+                [str(binary), "clean", "--target", "windows.residue.temp", "--yes", "--format", "json"],
+                env=env, capture_output=True, text=True, timeout=300, check=True,
+            )
+            deleted = time.perf_counter() - start
+            left = sum(len(files) for *_, files in os.walk(local / "Temp"))
+            if left != count - count // 2:
+                raise SystemExit(f"FAILED: expected {count - count // 2} files left, found {left}")
+            print(
+                f"| {count:,} | {times[0]:.2f} s | {statistics.median(times[1:]):.2f} s | {deleted:.2f} s |",
+                flush=True,
+            )
 
 
 if __name__ == "__main__":

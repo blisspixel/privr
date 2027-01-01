@@ -13,7 +13,7 @@ observation distinct from an empty result.
 
 | Wave | Open issues | Next evidence required |
 |---|---|---|
-| 1. Windows release | [#146](https://github.com/blisspixel/privr/issues/146), [#142](https://github.com/blisspixel/privr/issues/142), [#143](https://github.com/blisspixel/privr/issues/143) | Run under a true standard account with continuous process observation. Repeat the settings matrix on Home and Pro. |
+| 1. Windows release | [#142](https://github.com/blisspixel/privr/issues/142), [#143](https://github.com/blisspixel/privr/issues/143) | Repeat the settings matrix on Home and Pro. |
 | 2. Profile isolation | [#149](https://github.com/blisspixel/privr/issues/149), [#148](https://github.com/blisspixel/privr/issues/148), [#150](https://github.com/blisspixel/privr/issues/150) | Establish one local Firefox profile, replay on GNOME native and Flatpak, then on a stock Mac. Verify through the reopened applications. |
 | 3. Build and job lifetimes | [#151](https://github.com/blisspixel/privr/issues/151) | Compare shared, split and redirected output across two projects. Demonstrate closure with a disposable harness before considering scratch removal. |
 | 4. Consent and desktop | [#88](https://github.com/blisspixel/privr/issues/88), [#154](https://github.com/blisspixel/privr/issues/154), [#152](https://github.com/blisspixel/privr/issues/152), [#153](https://github.com/blisspixel/privr/issues/153) | Check a real client form independently. Test the Windows workflow, accessibility tree and resource use before deciding on packaging or another toolkit. |
@@ -27,8 +27,9 @@ observation distinct from an empty result.
   exactly 5 files and 16 MiB, refusal changed nothing, and confirmation removed
   them and kept every sentinel. A file open in another process was skipped,
   reported, and removed once closed. A trace of every process start saw 5 privr
-  runs, no approval prompt and no Disk Cleanup. This was a source build, not the
-  installed release.
+  runs, no approval prompt and no Disk Cleanup. Repeated with the published
+  v0.18.0 archive after its checksum and attestation verified, with the same
+  result.
 - macOS 26 ([#150](https://github.com/blisspixel/privr/issues/150)): the same
   sequence with 3 files and 14 MiB. The runner account is an administrator, and
   no real application was reopened.
@@ -43,17 +44,17 @@ observation distinct from an empty result.
   preview changed nothing. Over MCP, `privr_apply` with `yes: true` from a client
   without forms was refused. `privr inspect scratch` counted a finished synthetic
   job and kept an active one.
-- Windows x64 Temp preview, release build, half the files eligible, files just
+- Windows x64 Temp, published v0.18.0, half the files eligible, files just
   created ([#164](https://github.com/blisspixel/privr/issues/164)):
 
-  | Files | First preview | Median of 5 repeats |
-  |---|---|---|
-  | 1,000 | 0.02 s | 0.01 s |
-  | 10,000 | 0.02 s | 0.02 s |
-  | 50,000 | 0.06 s | 0.06 s |
+  | Files | First preview | Median of 5 repeats | Delete half |
+  |---|---|---|---|
+  | 1,000 | 0.02 s | 0.01 s | 0.15 s |
+  | 10,000 | 0.03 s | 0.03 s | 1.12 s |
+  | 100,000 | 0.18 s | 0.15 s | 10.50 s |
 
-  These read a warm file cache. A long-lived Temp folder on a cold disk is not
-  measured.
+  These read a warm file cache on a hosted machine with small files. A long-lived
+  Temp folder on a cold disk is not measured.
 - Windows 11 Enterprise 25H2 (26200) check: 33 native captures, two identical
   runs ([#180](https://github.com/blisspixel/privr/issues/180)).
 
@@ -165,8 +166,8 @@ all 16 hashes. Confirmation removed the five eligible files (16 MiB). The
 journal agreed. Eleven protected hashes and the empty folder survived and
 the repeat preview found zero. One locked file stayed with zero bytes removed.
 No approval prompt appeared. Process sampling saw neither Consent nor Disk
-Cleanup. Sampling cannot rule out a short process. A true standard account
-and continuous process-start observation remain open.
+Cleanup. The 2027-01-01 trial above closed the remaining gaps: a true standard
+account and a trace of every process start.
 
 ### Settings on Windows Home and Pro
 

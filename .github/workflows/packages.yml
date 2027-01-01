@@ -1,9 +1,9 @@
 name: Packages
 
-# Runs the one-line installers from README.md, then installs the published release through Homebrew, Scoop and WinGet with the
-# manifests in this commit: an older release first, then the update to the
-# current one. Runs it, checks that `privr update` leaves a managed copy alone,
-# and uninstalls it.
+# Runs the one-line installers that README.md documents, in new shells.
+# Then installs privr through Homebrew, Scoop and WinGet with the manifests in
+# this commit: an older release first, then the update to the current one. Runs
+# it, checks that `privr update` leaves a managed copy alone, and uninstalls it.
 
 on:
   push:

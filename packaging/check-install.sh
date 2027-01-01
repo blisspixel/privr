@@ -57,7 +57,8 @@ for shell in "$@"; do
     # A dry run writes nothing.
     new_home
     install PRIVR_DRY_RUN=1
-    [ -z "$(ls -A "$home")" ] || fail "$shell: the dry run wrote to the home directory"
+    # fish creates its own directories there, so look for what we would write.
+    [ ! -e "$home/.local/bin" ] && [ ! -e "$startup" ] || fail "$shell: the dry run wrote something"
 
     # First run, into a startup file whose last line is incomplete.
     if [ "$shell" != fish ]; then printf 'true # mine' > "$startup"; fi

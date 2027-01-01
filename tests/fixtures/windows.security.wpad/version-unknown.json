@@ -74,7 +74,7 @@
     "uncertainty": "undetermined",
     "ineffective": null,
     "outcome": "unknown",
-    "support": "verified",
+    "support": "unverified",
     "remediation": "audit_only",
     "remediation_reason": null,
     "note_contains": "could not be read"

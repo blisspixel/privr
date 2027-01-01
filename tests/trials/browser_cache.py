@@ -111,10 +111,10 @@ def main():
         check(not fetched(control, "/asset.js"), "the browser reuses its cached file")
 
         if sandboxed:
-            measured = json.dumps(run("inspect", "flatpak"))
-            print(f"inspect: {measured}")
-            check('"total_bytes": 0' not in measured, "privr measures the sandboxed cache")
-            check(str(home) not in measured, "the measurement names no path")
+            measured = run("inspect", "flatpak")
+            size = sum(place["bytes"] or 0 for place in measured["locations"])
+            check(size > 200_000, f"privr measures the sandboxed cache ({size:,} bytes)")
+            check(str(home) not in json.dumps(measured), "the measurement names no path")
             check(privr("--preview")["total_files_affected"] == 0, "it is outside ordinary cleanup")
             privr("--yes")
             after = visit()

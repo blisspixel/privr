@@ -2006,8 +2006,10 @@ const CRASH_DUMP_POLICY: Target = Target::new(
     View::Native,
 );
 
+const CRASH_DUMP_RESTART: &str = "Windows applies a changed crash dump setting after a restart. This check cannot tell whether one has happened since the value was set.";
+
 fn probe_crash_dump_scope(ctx: &Context) -> Resolution {
-    match ctx
+    let mut resolution = match ctx
         .registry
         .read(&CRASH_DUMP_POLICY, ManagementSource::LocalPolicy)
     {
@@ -2024,7 +2026,17 @@ fn probe_crash_dump_scope(ctx: &Context) -> Resolution {
             Resolution::uncertain(Uncertainty::Malformed, ManagementSource::LocalPolicy)
         }
         _ => Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::LocalPolicy),
+    };
+    // Windows reads this value at startup, and nothing here shows whether it
+    // changed since.
+    if let Evidence::Present { .. } = ctx
+        .registry
+        .read(&CRASH_DUMP_POLICY, ManagementSource::LocalPolicy)
+    {
+        resolution.effect = crate::model::outcome::Effect::PendingReboot;
+        return resolution.with_note(CRASH_DUMP_RESTART);
     }
+    resolution
 }
 
 const INVENTORY_COLLECTOR_POLICY: Target = Target::new(
@@ -2139,6 +2151,8 @@ fn probe_ncsi_service(ctx: &Context) -> Resolution {
     }
 }
 
+const CRASH_RESTART_DOCS: &str =
+    "https://learn.microsoft.com/troubleshoot/windows-server/performance/memory-dump-file-options";
 const CRASH_CONTROL_DOCS: &str = "https://learn.microsoft.com/windows-hardware/drivers/debugger/varieties-of-kernel-mode-dump-files";
 const APPCOMPAT_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-appcompat";
@@ -2664,11 +2678,18 @@ pub fn controls() -> Vec<Control> {
             Some(
                 "Kernel minidumps containing stop codes, call stacks, and loaded drivers are still captured for crash analysis.",
             ),
-            &[Source {
-                url: CRASH_CONTROL_DOCS,
-                claim: "Documents kernel-mode crash dump file options and scope.",
-                reviewed: "2026-09-22",
-            }],
+            &[
+                Source {
+                    url: CRASH_CONTROL_DOCS,
+                    claim: "Documents kernel-mode crash dump file options and scope.",
+                    reviewed: "2026-09-22",
+                },
+                Source {
+                    url: CRASH_RESTART_DOCS,
+                    claim: "States that Windows must restart before a changed dump setting takes effect.",
+                    reviewed: "2027-01-01",
+                },
+            ],
             probe_crash_dump_scope,
             None,
             None,
@@ -4636,6 +4657,20 @@ mod tests {
                 .as_deref()
                 .is_some_and(|note| note.contains("obsolete"))
         );
+    }
+
+    #[test]
+    fn a_stored_crash_dump_setting_says_it_needs_a_restart() {
+        let host = windows_host();
+        let check = |row| run("windows.diagnostics.crash-dump-scope", &host, vec![row]);
+        for (value, outcome) in [(0, Outcome::Pass), (3, Outcome::Pass), (7, Outcome::Drift)] {
+            let result = check(u32_at(CRASH_DUMP_POLICY, value));
+            assert_eq!(result.outcome, outcome);
+            assert_eq!(result.effect, crate::model::outcome::Effect::PendingReboot);
+            assert!(result.note.unwrap().contains("after a restart"));
+        }
+        let unset = check(absent_at(CRASH_DUMP_POLICY));
+        assert_eq!(unset.effect, crate::model::outcome::Effect::Active);
     }
 
     #[test]

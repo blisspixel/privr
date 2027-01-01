@@ -55,6 +55,11 @@ to be leaked by a future code path.
 Reports are written only when the user directs output to a file or invokes an
 explicit export option. Complete audit reports are not retained automatically.
 
+`check --capture` is such an option, meant for contributing test evidence. It
+holds OS version, edition, architecture, management state and the values of
+privacy settings. Free text is replaced before writing. It is more detailed than
+a report, so read it before sharing it.
+
 ## Reports are safe to forward
 
 Because a report carries no stable machine identifier, it is safe by construction

@@ -839,6 +839,14 @@ A result carrying one of these is reported at the state the platform actually
 acts on, not the state that is stored. The stored value is evidence, not the
 finding.
 
+### Undocumented is not the same as inert
+
+For a policy Microsoft does not list for the running edition, privr cannot say
+the value works, and usually cannot prove it does not. It therefore gives no
+credit and offers no write, and falls back to a documented non-policy setting
+where one exists. An edition that cannot be read is treated the same way. When
+the policy and the underlying setting disagree, the result is Unknown.
+
 ### Notes are printed even on a pass
 
 The case this mechanism exists for is precisely a result that looks fine. On the

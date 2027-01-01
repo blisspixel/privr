@@ -64,8 +64,15 @@ Implemented, and not merely designed:
 - lints and the minimum-supported-Rust check on all three platforms, which has
   already caught failures in both directions.
 
+- native captures from a hosted Windows 11 Enterprise machine, replayed by the
+  Windows test job (see [Native captures](#native-captures));
+- an offline contract test that holds every Windows policy control to an extract
+  of Microsoft's published editions and builds (`tests/vendor/`), refreshed by a
+  weekly report-only job;
+- trials of the real binary on disposable hosted machines (`tests/trials/`).
+
 Not yet implemented, and described below as the target: complete per-control
-fixtures and native capture/redaction tooling, snapshot testing,
+fixtures, snapshot testing,
 property and fuzz testing, virtual machine integration, adversarial and fault
 injection, and the enforced network isolation layers beyond the dependency
 policy.
@@ -197,6 +204,35 @@ and SELinux context where relevant.
 Fixtures are checked for shape drift against real machines, and every control
 carries a fixture for a platform beyond its verified range, so staleness handling
 is exercised rather than assumed.
+
+### Native captures
+
+`privr check --capture <dir>` records the exact registry bytes and clipboard
+status each Windows probe read. The `Native evidence` workflow runs it on a
+hosted machine and uploads the directory. To accept one:
+
+1. Read every file. Nothing in it may identify a machine, account or
+   organization.
+2. Work out the outcome for each control from the raw values and the cited
+   documentation, and write it as `expected`. Do not copy `recorded`: that is
+   what privr said, which is the thing under test.
+3. Put the files in `tests/fixtures/native/<image>-<build>-<arch>/`.
+
+The Windows tests replay every file against `expected`. One image is evidence
+for that edition and build only. Hosted images are Enterprise, so Home and Pro
+captures have to come from a contributor.
+
+### Platform trials
+
+The `Platform trials` workflow runs `tests/trials/` on hosted machines. The
+scripts judge privr by files on disk, by process starts, and by what a browser
+sends to a local server, not by its own report. They use a disposable home and
+synthetic data, so they also run locally:
+
+```bash
+python3 tests/trials/everyday_cleanup.py target/debug/privr
+python3 tests/trials/browser_cache.py target/debug/privr chromium chromium
+```
 
 ## Native VM sequence
 

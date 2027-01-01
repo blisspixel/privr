@@ -26,7 +26,7 @@ privr tidy [--preview] [--yes] [--details] --only <id> [--only <id>]...
 privr inspect <firefox|browsers|workspace|homebrew|packages|flatpak>
 privr check [<section>] [--details] [--profile <name> | --policy <path>] [--control <id-or-prefix>]
             [--section <name>] [--all]
-            [--save-baseline <file> | --since-baseline <file> | --compare <file>]
+            [--save-baseline <file> | --since-baseline <file> | --compare <file> | --capture <dir>]
 privr explain [<control-id-or-topic>]
 privr list [--platform <name>] [--profile <name>] [--section <name>]
 privr plan [--profile <name> | --policy <path>] [--control <id-or-prefix>]
@@ -113,6 +113,11 @@ It never reads clipboard contents or assumes which mode was saved.
   `2` on invalid/incompatible/cross-platform baseline, `3` when incomplete or
   visibility was lost), while always reporting current status, standing drift
   count, and baseline age.
+- `--capture <dir>` (Windows only) also writes what each compiled probe read,
+  one JSON file per control, into a new directory. Nothing else is collected.
+  Free text becomes `PRIVR-REDACTED`, and a file is written only if replaying
+  it gives the same result. Read the files before sharing them. The check keeps
+  its usual exit code; a failed capture exits `2`.
 
 ## `explain`
 

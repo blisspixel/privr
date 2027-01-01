@@ -37,7 +37,7 @@ results should not be trusted yet.
 
 | Area | State |
 |---|---|
-| Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 34 controls across 5 posture dimensions. Account information and motion capability toggles honor the AppPrivacy machine policy (force allow never passes); the policy reading is tested with recorded evidence, not yet on a policy-configured host. Clipboard history and cross-device sync use separate status APIs. When sync is off, `check` and `explain` show upload mode as inactive. Explorer visibility remains guided. Default profile `strict`. Detects MDM enrollment and directory Group Policy, warns on a managed device, and never writes a policy store there. |
+| Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 34 controls across 5 posture dimensions. Policies Microsoft lists only for Pro and higher neither pass nor get written on Home or an unknown edition; that path is tested with recorded evidence, not yet on a real Home machine. Crash dump scope says when a restart is needed. Account information and motion capability toggles honor the AppPrivacy machine policy (force allow never passes); the policy reading is tested with recorded evidence, not yet on a policy-configured host. Clipboard history and cross-device sync use separate status APIs. When sync is off, `check` and `explain` show upload mode as inactive. Explorer visibility remains guided. Default profile `strict`. Detects MDM enrollment and directory Group Policy, warns on a managed device, and never writes a policy store there. |
 | Windows `plan`, `apply`, `rollback` | Tested. 23 controls carry apply and rollback with pre/postimage checks, UAC elevation, section approval, and section rollback. Writes require exact readback and the governing control probe. Restart Edge for policy changes. A policy reading cannot establish browser runtime behavior. |
 | `inspect` | Experimental read-only estimates for Firefox (`firefox`), all supported browser caches (`browsers`), the current tagged Cargo target without inherited configuration (`workspace`), standard Linux package caches (`packages`), Linux Flatpak app and user caches (`flatpak`), and Mac Homebrew downloads (`homebrew`). No cleanup authority or ownership inference. |
 | `tidy` | Combined review with one terminal confirmation, or `--yes` for the same selection without a prompt. Exact `--only` IDs or quick targets, exclusions before inspection, parallel target scans, no elevation, optional advertising ID and Edge fixes on eligible Windows hosts, and verified Tier-0 GNOME/KDE fixes on eligible Linux hosts. No second inventory after approval: roots and settings are rechecked and the delete walk rechecks each entry. Stops before any change say "Nothing changed" (exit 5, or 130 for Ctrl-C); later stops exit 4. Interactive undo lives in memory for at most five minutes; unattended `--yes` keeps the settings journal for `privr undo`. Tested with injected steps and a Linux `--yes` fixture. Windows approval timings on real Temp folders are not yet recorded. |
@@ -48,7 +48,7 @@ results should not be trusted yet.
 | Desktop | [Design and Windows experiment](docs/DESKTOP.md). The source-only Windows window adapts to width and starts parallel previews on open. Choose individual caches and fixes without waiting for Temp. Consent and changes still run in the terminal. Settings offers a manual GitHub CLI update. No packaged desktop app. |
 | Agent server (`mcp`) | Tested. Read-only tools by default (including `privr_inspect` and `privr_profiles`); mutation needs `--allow-apply` and an explicit `yes`. A non-preview `privr_clean` with or without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
 | Policy files | Tested. TOML and JSON, profile inheritance, per-control overrides, dated exceptions, and `privr profiles` (`list`, `show`, `validate`). |
-| Fixtures | Synthetic observation fixtures for 10 Windows controls (96 states), all 17 Linux controls (36 states), and all 6 macOS controls (6 states). Native captures and remaining Windows control coverage are still owed. |
+| Fixtures | Synthetic observation fixtures for 10 Windows controls (96 states), all 17 Linux controls (36 states), and all 6 macOS controls (6 states). 33 reviewed native captures from one Windows 11 Enterprise 25H2 machine. Home and Pro captures and remaining Windows control coverage are still owed. |
 | Distribution | Tagged releases build unsigned binaries for 6 targets with `SHA256SUMS`, build attestations and a generated Unix manual for macOS and Linux. See `install.sh` and `install.ps1`. No code signing or notarization yet. |
 
 ### Known issues
@@ -56,7 +56,7 @@ results should not be trusted yet.
 Open defects in code already on `main`. Each blocks the milestone named.
 
 - Per-control fixtures required by [CONTROL_STANDARD.md](docs/CONTROL_STANDARD.md)
-  are incomplete: native captures and mutation fixtures (blocks 1.0).
+  are incomplete: Home and Pro captures and mutation fixtures (blocks 1.0).
 - macOS analytics sharing stays Unknown until it is read through the supported
   preference APIs on a real Mac (blocks macOS release).
 - Linux recognizes colon-separated desktop names and modern Wayland/X11
@@ -74,9 +74,6 @@ Open defects in code already on `main`. Each blocks the milestone named.
 - Linux NetworkManager live connectivity is read over D-Bus and Avahi checks
   configuration freshness against daemon start time, but both still need
   end-to-end reload trials on disposable Linux hosts (blocks Linux release).
-- Windows settings read at boot, such as pagefile clearing and crash dump
-  mode, report their stored value without a pending restart marker
-  (blocks 1.0).
 - The bare menu passed an [installed 40-column PowerShell check](docs/WINDOWS_MENU.md)
   with writable and read-only files. The separate progress line still needs
   Windows Terminal and classic console captures for

@@ -20,6 +20,38 @@ observation distinct from an empty result.
 
 ## Current evidence
 
+**Hosted disposable machines, 2027-01-01.** Scripts and method:
+[platform trials](TESTING.md#platform-trials).
+- Windows 11 ARM64, a new account outside the Administrators group
+  ([#146](https://github.com/blisspixel/privr/issues/146)): quick preview found
+  exactly 5 files and 16 MiB, refusal changed nothing, and confirmation removed
+  them and kept every sentinel. A file open in another process was skipped,
+  reported, and removed once closed. A trace of every process start saw 5 privr
+  runs, no approval prompt and no Disk Cleanup. This was a source build, not the
+  installed release.
+- macOS 26 ([#150](https://github.com/blisspixel/privr/issues/150)): the same
+  sequence with 3 files and 14 MiB. The runner account is an administrator, and
+  no real application was reopened.
+- Ubuntu 26.04, Firefox 162.0.1 in headless mode
+  ([#148](https://github.com/blisspixel/privr/issues/148)): after cleanup the
+  browser still sent its cookie and downloaded the cached file again. Firefox
+  from Flatpak was measured (3.5 MB) and left alone by ordinary cleanup, and
+  kept both cookie and cache. No signed-in GNOME desktop was involved.
+- Chromium on Linux (Omarchy, disposable profile): same result as Firefox.
+- Windows x64 Temp preview, release build, half the files eligible, files just
+  created ([#164](https://github.com/blisspixel/privr/issues/164)):
+
+  | Files | First preview | Median of 5 repeats |
+  |---|---|---|
+  | 1,000 | 0.02 s | 0.01 s |
+  | 10,000 | 0.02 s | 0.02 s |
+  | 50,000 | 0.06 s | 0.06 s |
+
+  These read a warm file cache. A long-lived Temp folder on a cold disk is not
+  measured.
+- Windows 11 Enterprise 25H2 (26200) check: 33 native captures, two identical
+  runs ([#180](https://github.com/blisspixel/privr/issues/180)).
+
 **Offline cache persistence and regrowth harness (#189).**
 - Implemented `privr::regrowth` and disposable paired-arm fixtures in
   `tests/cache_regrowth.rs` (see [CACHE_REGROWTH.md](CACHE_REGROWTH.md)): five

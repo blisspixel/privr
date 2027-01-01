@@ -1,0 +1,21 @@
+# Written by packaging/generate.sh. Do not edit by hand.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+
+PackageIdentifier: blisspixel.privr
+PackageVersion: 0.18.0
+PackageLocale: en-US
+Publisher: blisspixel
+PublisherUrl: https://github.com/blisspixel
+PublisherSupportUrl: https://github.com/blisspixel/privr/issues
+PackageName: privr
+PackageUrl: https://github.com/blisspixel/privr
+License: Apache-2.0
+LicenseUrl: https://github.com/blisspixel/privr/blob/v0.18.0/LICENSE
+ShortDescription: Privacy-first settings audit, drift detection, remediation and rollback
+Tags:
+- cli
+- privacy
+- telemetry
+ReleaseNotesUrl: https://github.com/blisspixel/privr/releases/tag/v0.18.0
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0

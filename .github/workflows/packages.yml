@@ -1,0 +1,155 @@
+name: Packages
+
+# Installs the published release through Homebrew, Scoop and WinGet with the
+# manifests in this commit, runs it, checks that `privr update` leaves a managed
+# copy alone, and uninstalls it.
+
+on:
+  push:
+    paths: &paths
+      - .github/workflows/packages.yml
+      - Formula/**
+      - bucket/**
+      - packaging/**
+      - src/update.rs
+      - src/update/**
+      - src/platform/self_update.rs
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  manifests:
+    name: Manifests match the release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Regenerate and compare
+        run: |
+          packaging/generate.sh "$(jq -r .version bucket/privr.json)"
+          git add --all Formula bucket packaging
+          git diff --cached --exit-code
+
+  homebrew:
+    name: Homebrew (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel, ubuntu-26.04, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+      - uses: Homebrew/actions/setup-homebrew@8cb84bb24421587dec8b6428eaff69339e71b29c # 2026.12.28.1
+      - name: Tap
+        run: |
+          brew tap blisspixel/privr https://github.com/blisspixel/privr
+          # Users get main. This run tests the formula in this commit.
+          tap="$(brew --repository blisspixel/privr)"
+          git -C "$tap" fetch origin "$COMMIT"
+          git -C "$tap" checkout --detach "$COMMIT"
+      - name: Install
+        run: brew install blisspixel/privr/privr
+      - name: Check
+        run: |
+          version="$(jq -r .version bucket/privr.json)"
+          test "$(privr --version)" = "privr $version"
+          code=0; privr check || code=$?
+          echo "privr check exited $code"
+          case "$code" in 0|1|3) ;; *) exit 1 ;; esac
+          files="$(brew list --formula privr)"
+          echo "$files"
+          for part in share/man/man1/privr.1 etc/bash_completion.d/privr zsh/site-functions/_privr privr.fish; do
+            grep -q "$part" <<< "$files"
+          done
+          brew test blisspixel/privr/privr
+          brew style blisspixel/privr/privr
+      - name: privr update leaves the copy alone
+        run: |
+          cargo build --locked --bin privr
+          installed="$(brew --prefix)/Cellar/privr/$(jq -r .version bucket/privr.json)/bin/privr"
+          cp "$installed" "$RUNNER_TEMP/published"
+          chmod u+w "$installed"
+          cp target/debug/privr "$installed"
+          code=0; privr update --yes 2> "$RUNNER_TEMP/message" || code=$?
+          cat "$RUNNER_TEMP/message"
+          test "$code" = 5
+          grep -q "brew upgrade privr" "$RUNNER_TEMP/message"
+          cmp target/debug/privr "$installed"
+          cp "$RUNNER_TEMP/published" "$installed"
+      - name: Uninstall
+        run: |
+          brew uninstall privr
+          brew untap blisspixel/privr
+          hash -r
+          if command -v privr; then exit 1; fi
+
+  windows:
+    name: Scoop and WinGet (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+      - name: Build this commit
+        run: cargo build --locked --bin privr
+      - name: Install Scoop
+        run: |
+          $commit = 'e983215f03f87e63e341337fe106fb5fc9c35bd1'
+          Invoke-WebRequest "https://raw.githubusercontent.com/ScoopInstaller/Install/$commit/install.ps1" -OutFile "$env:RUNNER_TEMP/scoop.ps1"
+          & "$env:RUNNER_TEMP/scoop.ps1" -RunAsAdmin
+          "$env:USERPROFILE\scoop\shims" >> $env:GITHUB_PATH
+      - name: Scoop install, check, uninstall
+        run: |
+          # Users name main. This run tests the manifest in this commit.
+          scoop install "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:COMMIT/bucket/privr.json"
+          ./packaging/check-windows.ps1 -Manager Scoop -Installed (Get-Item "$env:USERPROFILE\scoop\apps\privr\current\privr.exe")
+          scoop uninstall privr
+          if (Get-Command privr -ErrorAction SilentlyContinue) { throw 'privr is still installed' }
+          exit 0
+      - name: WinGet validate and install
+        run: |
+          winget --version
+          winget validate --manifest packaging/winget
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          winget settings --enable LocalManifestFiles
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          winget install --manifest packaging/winget --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # A new step would not see the PATH entry WinGet added for the user.
+      - name: WinGet check, uninstall
+        run: |
+          $env:PATH = @([Environment]::GetEnvironmentVariable('Path', 'User'), [Environment]::GetEnvironmentVariable('Path', 'Machine'), $env:PATH) -join ';'
+          $roots = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages", "$env:ProgramFiles\WinGet\Packages" | Where-Object { Test-Path $_ }
+          $installed = @(Get-ChildItem $roots -Recurse -Filter privr.exe)
+          if ($installed.Count -ne 1) { throw "Expected one installed privr.exe, found $($installed.Count)" }
+          ./packaging/check-windows.ps1 -Manager WinGet -Installed $installed[0]
+          winget uninstall --id blisspixel.privr --exact --disable-interactivity
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Test-Path $installed[0].FullName) { throw 'privr is still installed' }
+          if (Get-Command privr -ErrorAction SilentlyContinue) { throw 'privr is still on PATH' }
+          exit 0

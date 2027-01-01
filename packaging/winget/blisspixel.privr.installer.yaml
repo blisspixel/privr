@@ -1,0 +1,24 @@
+# Written by packaging/generate.sh. Do not edit by hand.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: blisspixel.privr
+PackageVersion: 0.18.0
+InstallerType: zip
+NestedInstallerType: portable
+Commands:
+- privr
+Installers:
+- Architecture: x64
+  NestedInstallerFiles:
+  - RelativeFilePath: privr-0.18.0-x86_64-pc-windows-msvc\privr.exe
+    PortableCommandAlias: privr
+  InstallerUrl: https://github.com/blisspixel/privr/releases/download/v0.18.0/privr-0.18.0-x86_64-pc-windows-msvc.zip
+  InstallerSha256: 489EA862229CB813503F80CE42A978567F798C5683C9F30D108213D924D55BE0
+- Architecture: arm64
+  NestedInstallerFiles:
+  - RelativeFilePath: privr-0.18.0-aarch64-pc-windows-msvc\privr.exe
+    PortableCommandAlias: privr
+  InstallerUrl: https://github.com/blisspixel/privr/releases/download/v0.18.0/privr-0.18.0-aarch64-pc-windows-msvc.zip
+  InstallerSha256: F2206564B9C6FDC6905ACF8016DFA1EDB74074FE492EC8CAD30F4AB73EF0B102
+ManifestType: installer
+ManifestVersion: 1.28.0

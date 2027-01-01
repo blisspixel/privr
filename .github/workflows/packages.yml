@@ -1,8 +1,9 @@
 name: Packages
 
 # Installs the published release through Homebrew, Scoop and WinGet with the
-# manifests in this commit, runs it, checks that `privr update` leaves a managed
-# copy alone, and uninstalls it.
+# manifests in this commit: an older release first, then the update to the
+# current one. Runs it, checks that `privr update` leaves a managed copy alone,
+# and uninstalls it.
 
 on:
   push:
@@ -22,6 +23,8 @@ permissions:
   contents: read
 
 env:
+  # Any published release older than the current one.
+  OLDER: 0.18.0
   COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
@@ -69,8 +72,14 @@ jobs:
           tap="$(brew --repository blisspixel/privr)"
           git -C "$tap" fetch origin "$COMMIT"
           git -C "$tap" checkout --detach "$COMMIT"
-      - name: Install
-        run: brew install blisspixel/privr/privr
+      - name: Install the older release, then upgrade
+        run: |
+          tap="$(brew --repository blisspixel/privr)"
+          "$tap/packaging/generate.sh" "$OLDER"
+          brew install blisspixel/privr/privr
+          test "$(privr --version)" = "privr $OLDER"
+          git -C "$tap" checkout --force "$COMMIT"
+          brew upgrade privr
       - name: Check
         run: |
           version="$(jq -r .version bucket/privr.json)"
@@ -131,10 +140,28 @@ jobs:
           Invoke-WebRequest "https://raw.githubusercontent.com/ScoopInstaller/Install/$commit/install.ps1" -OutFile "$env:RUNNER_TEMP/scoop.ps1"
           & "$env:RUNNER_TEMP/scoop.ps1" -RunAsAdmin
           "$env:USERPROFILE\scoop\shims" >> $env:GITHUB_PATH
-      - name: Scoop install, check, uninstall
+      - name: Write manifests for the older release
+        shell: bash
+        run: |
+          packaging/generate.sh "$OLDER"
+          mkdir older
+          cp -r bucket packaging/winget older/
+          git checkout -- Formula bucket packaging
+      - name: Scoop install and uninstall by URL
         run: |
           # Users name main. This run tests the manifest in this commit.
           scoop install "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:COMMIT/bucket/privr.json"
+          privr --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          scoop uninstall privr
+          if (Get-Command privr -ErrorAction SilentlyContinue) { throw 'privr is still installed' }
+          exit 0
+      - name: Scoop install the older release, update, check, uninstall
+        run: |
+          scoop install "$PWD\older\bucket\privr.json"
+          if ((privr --version) -ne "privr $env:OLDER") { throw 'The older release was not installed' }
+          Copy-Item bucket/privr.json older/bucket/privr.json -Force
+          scoop update privr
           ./packaging/check-windows.ps1 -Manager Scoop -Installed (Get-Item "$env:USERPROFILE\scoop\apps\privr\current\privr.exe")
           scoop uninstall privr
           if (Get-Command privr -ErrorAction SilentlyContinue) { throw 'privr is still installed' }
@@ -147,12 +174,14 @@ jobs:
           Install-PSResource Microsoft.WinGet.Client -TrustRepository
           Repair-WinGetPackageManager -Latest -Force -Verbose
           "$env:LOCALAPPDATA\Microsoft\WindowsApps" >> $env:GITHUB_PATH
-      - name: WinGet validate and install
+      - name: WinGet validate, install the older release, update
         run: |
           winget --version
           winget validate --manifest packaging/winget
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           winget settings --enable LocalManifestFiles
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          winget install --manifest older/winget --accept-package-agreements --accept-source-agreements --disable-interactivity
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           winget install --manifest packaging/winget --accept-package-agreements --accept-source-agreements --disable-interactivity
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

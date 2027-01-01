@@ -283,7 +283,8 @@ def main():
 
         for control, (path, name) in RETIRED.items():
             _, result = privr.outcome(control)
-            code, report, error = privr("apply", "--control", control, "--profile", "restrictive", "--yes", "--force")
+            code, report, error = privr("apply", "--control", control, "--profile", "restrictive",
+                                        "--yes", "--force", "--accept-risk", control)
             if result["outcome"] != "not_applicable" or (report and report["applied_changes"]):
                 failures.append(f"{control}: not applicable here, got {result} {code} {report} {error}")
             if Value(path, name).read() is not ABSENT:
@@ -296,7 +297,8 @@ def main():
         seeded = {control: target.read() for control, target in targets.items()}
         before = export(folder, "before")
         selected = [a for control in targets for a in ("--control", control)]
-        code, report, error = privr("apply", "--profile", "restrictive", *selected, "--yes", "--force")
+        accepted = [a for control in targets for a in ("--accept-risk", control)]
+        code, report, error = privr("apply", "--profile", "restrictive", *selected, *accepted, "--yes", "--force")
         writes += 2 * len(targets)
         check(code == 0 and report["applied_changes"] == len(targets),
               f"one apply changes all {len(targets)} settings, got {code} {report} {error}")

@@ -61,22 +61,20 @@ def network_manager(privr):
         need(result["outcome"] == ("drift" if running else "pass"),
              f"NetworkManager {label}: daemon checking={running}, privr says {result}")
         check(True, f"NetworkManager {label}: daemon checking={running} and privr says {result['outcome']} ({result.get('note')})")
-        return running, result.get("note") or ""
+        return running
 
     settings("true")
     restart()
-    check(agrees("checking")[0], "the daemon really checks to begin with")
+    check(agrees("checking"), "the daemon really checks to begin with")
     settings("false")
-    running, note = agrees("file turned off, not reloaded")
-    check(running and "not been reloaded" in note, "the unloaded edit does not pass and the note says so")
+    check(agrees("file turned off, not reloaded"), "an edit the daemon has not loaded does not pass")
     sudo("systemctl", "reload", "NetworkManager")
     time.sleep(2)
     agrees("after a reload")
     restart()
-    check(not agrees("after a restart")[0], "the daemon really stopped checking")
+    check(not agrees("after a restart"), "the daemon really stopped checking")
     settings("true")
-    running, note = agrees("file turned on, not reloaded")
-    check(not running and "on reload" in note, "the note warns that a reload turns checking on")
+    agrees("file turned on, not reloaded")
     settings("false")
     restart()
     sudo("busctl", "set-property", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",

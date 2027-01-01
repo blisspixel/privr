@@ -148,6 +148,8 @@ pub struct ExposureRecords {
     pub thumbnails: Option<ThumbnailRecord>,
     pub popcon: Option<PopconFiles>,
     pub gsettings: BTreeMap<GSettingsKey, GSettingsRecord>,
+    /// Keys with no stored user value, where the schema default is in effect.
+    pub gsettings_unset: BTreeSet<GSettingsKey>,
     pub kde_feedback: Option<KdeFeedbackFiles>,
 }
 
@@ -311,10 +313,10 @@ pub fn apply_gsettings(
     }
     prepare(crate::catalog::AppliedOp {
         target_key: format!("gsettings:{schema}:{name}"),
-        preimage: Some(RawValue::new(ValueKind::Bool, vec![1])),
+        preimage: (!reader.gsettings_unset(key)).then(|| RawValue::new(ValueKind::Bool, vec![1])),
         postimage: RawValue::new(ValueKind::Bool, vec![0]),
     })?;
-    write_live_gsettings_bool(schema, name, false)
+    write_live_gsettings_bool(schema, name, Some(false), false)
 }
 
 /// Restore a user-scope GNOME privacy GSettings toggle only when current state
@@ -341,11 +343,17 @@ pub fn rollback_gsettings(
     }
     let expected_post = decode_bool_value(&op.postimage)
         .ok_or_else(|| "Refused: journal postimage is not a boolean.".to_owned())?;
-    let restore_to = op
+    // No preimage means no value was stored, so the default was in effect.
+    // Undo removes the stored value instead of pinning that default.
+    let stored = op
         .preimage
         .as_ref()
-        .and_then(decode_bool_value)
-        .ok_or_else(|| "Refused: journal preimage is missing or not a boolean.".to_owned())?;
+        .map(|value| {
+            decode_bool_value(value)
+                .ok_or_else(|| "Refused: journal preimage is not a boolean.".to_owned())
+        })
+        .transpose()?;
+    let restore_to = stored.unwrap_or(!expected_post);
     match reader.gsettings(key, host) {
         Some(GSettingsRecord::Value { enabled, .. }) if !op.verified && enabled == restore_to => {
             // An unverified operation that never took effect needs no write
@@ -356,7 +364,7 @@ pub fn rollback_gsettings(
         Some(GSettingsRecord::Value {
             enabled,
             writable: true,
-        }) if enabled == expected_post => {}
+        }) if enabled == expected_post && !reader.gsettings_unset(key) => {}
         Some(GSettingsRecord::Value {
             writable: false, ..
         }) => {
@@ -376,7 +384,7 @@ pub fn rollback_gsettings(
     if !matches!(reader, Reader::Live) {
         return Err("Refused: cannot write to a recorded GSettings fixture.".to_owned());
     }
-    write_live_gsettings_bool(schema, name, restore_to)?;
+    write_live_gsettings_bool(schema, name, stored, restore_to)?;
     Ok(true)
 }
 
@@ -391,22 +399,33 @@ fn decode_bool_value(value: &RawValue) -> Option<bool> {
     }
 }
 
-fn write_live_gsettings_bool(schema: &str, key: &str, value: bool) -> Result<(), String> {
+/// Store `value`, or remove the stored value when it is `None`, and confirm
+/// that `effective` is then in force.
+fn write_live_gsettings_bool(
+    schema: &str,
+    key: &str,
+    value: Option<bool>,
+    effective: bool,
+) -> Result<(), String> {
     let Some(binary) = ["/usr/bin/gsettings", "/bin/gsettings"]
         .into_iter()
         .find(|path| Path::new(path).is_file())
     else {
         return Err("Cannot locate gsettings binary.".to_owned());
     };
-    let literal = if value { "true" } else { "false" };
+    let arguments: &[&str] = match value {
+        Some(true) => &["set", schema, key, "true"],
+        Some(false) => &["set", schema, key, "false"],
+        None => &["reset", schema, key],
+    };
     // Capture stdout/stderr so GLib/dconf diagnostics never leak into JSON or
     // MCP stdio streams.
     let output = Command::new(binary)
-        .args(["set", schema, key, literal])
+        .args(arguments)
         .output()
-        .map_err(|_| "Failed to invoke gsettings set.".to_owned())?;
+        .map_err(|_| "Failed to invoke gsettings.".to_owned())?;
     if !output.status.success() {
-        return Err("gsettings set returned a non-zero exit status.".to_owned());
+        return Err("gsettings returned a non-zero exit status.".to_owned());
     }
     let readback = Command::new(binary)
         .args(["get", schema, key])
@@ -416,7 +435,7 @@ fn write_live_gsettings_bool(schema: &str, key: &str, value: bool) -> Result<(),
         return Err("Could not read back GSettings value after writing.".to_owned());
     }
     let observed = parse_gsettings_bool(&String::from_utf8_lossy(&readback.stdout));
-    if observed != Some(value) {
+    if observed != Some(effective) {
         return Err("GSettings readback did not match the written value.".to_owned());
     }
     Ok(())
@@ -545,6 +564,11 @@ fn kde_current_level(files: &KdeFeedbackFiles) -> Result<(u32, bool), String> {
     Ok((level, false))
 }
 
+/// Whether the user's own file, rather than a system-wide one, sets the level.
+fn kde_user_level_stored(files: &KdeFeedbackFiles) -> bool {
+    matches!(parse_kde_layer(&files.user), Ok(Some(_)))
+}
+
 /// Update `[Global]\nFeedbackLevel=<level>` while preserving unrelated
 /// sections, keys, and comments.
 fn set_kde_feedback_level(existing: &str, level: u32) -> String {
@@ -596,6 +620,36 @@ fn set_kde_feedback_level(existing: &str, level: u32) -> String {
     rendered
 }
 
+/// Remove `FeedbackLevel` from `[Global]`, and the group too when that leaves
+/// it empty at the end of the file, which is where privr adds one.
+fn remove_kde_feedback_level(existing: &str) -> String {
+    let mut in_global = false;
+    let mut out: Vec<&str> = Vec::new();
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if let Some(header) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            in_global = header.trim() == "Global";
+        } else if in_global
+            && let Some((key, _)) = trimmed.split_once('=')
+            && key.trim() == "FeedbackLevel"
+        {
+            continue;
+        }
+        out.push(line);
+    }
+    if out.last().is_some_and(|line| line.trim() == "[Global]") {
+        out.pop();
+        if out.last().is_some_and(|line| line.is_empty()) {
+            out.pop();
+        }
+    }
+    let mut rendered = out.join("\n");
+    if !rendered.is_empty() {
+        rendered.push('\n');
+    }
+    rendered
+}
+
 fn live_kde_user_config_path() -> Result<PathBuf, String> {
     let config_root = crate::platform::xdg::user_root("XDG_CONFIG_HOME", ".config")
         .ok_or_else(|| "Refused: cannot resolve XDG_CONFIG_HOME or HOME.".to_owned())?;
@@ -616,12 +670,39 @@ fn live_kde_user_config_path() -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn write_live_kde_feedback_level(level: u32) -> Result<(), String> {
+fn write_live_kde_feedback_level(level: Option<u32>) -> Result<(), String> {
     let path = live_kde_user_config_path()?;
-    write_kde_feedback_level_at(&path, level)
+    match level {
+        Some(level) => write_kde_feedback_level_at(&path, level),
+        None => remove_kde_feedback_level_at(&path),
+    }
+}
+
+/// Undo a level privr added where the user had none.
+fn remove_kde_feedback_level_at(path: &Path) -> Result<(), String> {
+    let existing = std::fs::read_to_string(path)
+        .map_err(|_| "Failed to read existing PlasmaUserFeedback.".to_owned())?;
+    let updated = remove_kde_feedback_level(&existing);
+    if updated.is_empty() {
+        return std::fs::remove_file(path)
+            .map_err(|_| "Failed to remove PlasmaUserFeedback.".to_owned());
+    }
+    replace_kde_feedback_at(path, |_| updated, None)
 }
 
 fn write_kde_feedback_level_at(path: &Path, level: u32) -> Result<(), String> {
+    replace_kde_feedback_at(
+        path,
+        |existing| set_kde_feedback_level(existing, level),
+        Some(level),
+    )
+}
+
+fn replace_kde_feedback_at(
+    path: &Path,
+    update: impl FnOnce(&str) -> String,
+    expected: Option<u32>,
+) -> Result<(), String> {
     use std::io::Write as _;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -648,7 +729,7 @@ fn write_kde_feedback_level_at(path: &Path, level: u32) -> Result<(), String> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(_) => return Err("Failed to read existing PlasmaUserFeedback.".to_owned()),
     };
-    let updated = set_kde_feedback_level(&existing, level);
+    let updated = update(&existing);
     let seq = KDE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(
         ".PlasmaUserFeedback.privr.{}.{seq}.tmp",
@@ -686,7 +767,7 @@ fn write_kde_feedback_level_at(path: &Path, level: u32) -> Result<(), String> {
         .map_err(|_| "Failed to read back PlasmaUserFeedback after writing.".to_owned())?;
     let parsed = parse_kde_feedback_level(&readback)
         .map_err(|_| "PlasmaUserFeedback readback was malformed after writing.".to_owned())?;
-    if parsed.map(|(l, _)| l) != Some(level) {
+    if parsed.map(|(l, _)| l) != expected {
         return Err("PlasmaUserFeedback readback did not match written FeedbackLevel.".to_owned());
     }
     Ok(())
@@ -721,10 +802,10 @@ pub fn apply_kde_feedback(
     }
     prepare(crate::catalog::AppliedOp {
         target_key: KDE_TARGET_KEY.to_owned(),
-        preimage: Some(RawValue::u32(level)),
+        preimage: kde_user_level_stored(&files).then(|| RawValue::u32(level)),
         postimage: RawValue::u32(0),
     })?;
-    write_live_kde_feedback_level(0)
+    write_live_kde_feedback_level(Some(0))
 }
 
 /// Restore user-scope `FeedbackLevel` only when current state still matches
@@ -754,13 +835,18 @@ pub fn rollback_kde_feedback(
     let restore_to = op
         .preimage
         .as_ref()
-        .and_then(RawValue::as_u32)
-        .ok_or_else(|| "Refused: journal preimage is missing or not a u32 level.".to_owned())?;
+        .map(|value| {
+            value
+                .as_u32()
+                .ok_or_else(|| "Refused: journal preimage is not a u32 level.".to_owned())
+        })
+        .transpose()?;
     let files = reader
         .kde_feedback()
         .ok_or_else(|| "Refused: could not read KDE feedback configuration.".to_owned())?;
     let (level, locked) = kde_current_level(&files)?;
-    if !op.verified && level == restore_to {
+    let stored = kde_user_level_stored(&files);
+    if !op.verified && restore_to.map_or(!stored, |earlier| level == earlier) {
         return Ok(false);
     }
     if locked {
@@ -768,7 +854,7 @@ pub fn rollback_kde_feedback(
             "Conflict: KDE feedback is now locked by administrator Kiosk policy.".to_owned(),
         );
     }
-    if level != expected_post {
+    if level != expected_post || !stored {
         return Err(
             "Conflict: PlasmaUserFeedback was modified externally since privr changed it."
                 .to_owned(),
@@ -1089,6 +1175,11 @@ fn publishing(files: &AvahiFiles, config_newer: Option<bool>) -> Result<Resoluti
         yes_no(workstation)
     );
     if disable_publishing {
+        if files.active == Activity::Active && config_newer.is_none() {
+            return Ok(undetermined_with(format!(
+                "{note}. Whether the running avahi-daemon has loaded this file could not be established."
+            )));
+        }
         if files.active == Activity::Active && config_newer == Some(true) {
             return Ok(undetermined_with(format!(
                 "{note}. avahi-daemon.conf was modified after avahi-daemon started; restart avahi-daemon for publish changes to take effect."
@@ -1947,14 +2038,28 @@ pub fn read_live_avahi_config_newer() -> Option<bool> {
     if start_usec == 0 {
         return None;
     }
-    let mtime = std::fs::symlink_metadata("/etc/avahi/avahi-daemon.conf")
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
-    let mtime_usec = u64::try_from(mtime.as_micros()).ok()?;
-    Some(mtime_usec > start_usec)
+    Some(last_change_usec(Path::new("/etc/avahi/avahi-daemon.conf"))? > start_usec)
+}
+
+/// When the file at `path` last changed, or was put there.
+///
+/// The modification time alone misses an older file moved or copied into place
+/// with its time preserved. The change time cannot be set back that way.
+fn last_change_usec(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    [std::fs::symlink_metadata(path), std::fs::metadata(path)]
+        .into_iter()
+        .map(|metadata| {
+            let metadata = metadata.ok()?;
+            let usec = |seconds: i64, nanos: i64| {
+                u64::try_from(seconds.checked_mul(1_000_000)?.checked_add(nanos / 1000)?).ok()
+            };
+            Some(
+                usec(metadata.mtime(), metadata.mtime_nsec())?
+                    .max(usec(metadata.ctime(), metadata.ctime_nsec())?),
+            )
+        })
+        .try_fold(0, |latest, changed| Some(latest.max(changed?)))
 }
 
 pub fn read_live_gsettings(
@@ -2003,6 +2108,27 @@ pub fn read_live_gsettings(
         return Some(GSettingsRecord::Unreadable(Uncertainty::Malformed));
     };
     Some(GSettingsRecord::Value { enabled, writable })
+}
+
+/// Whether the user has no stored value for `key`.
+///
+/// gsettings cannot tell a stored value from a default, so this asks dconf.
+/// Without a clear answer the value counts as stored, and undo writes it back.
+pub fn read_live_gsettings_unset(key: GSettingsKey) -> bool {
+    if std::env::var_os("GSETTINGS_BACKEND").is_some_and(|backend| backend != "dconf") {
+        return false;
+    }
+    let Some(binary) = ["/usr/bin/dconf", "/bin/dconf"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+    else {
+        return false;
+    };
+    let (schema, name) = key.schema_and_key();
+    Command::new(binary)
+        .args(["read", &format!("/{}/{name}", schema.replace('.', "/"))])
+        .output()
+        .is_ok_and(|out| out.status.success() && out.stdout.is_empty() && out.stderr.is_empty())
 }
 
 pub fn read_live_kde_feedback() -> Option<KdeFeedbackFiles> {
@@ -3366,12 +3492,26 @@ mod tests {
             BTreeMap::new(),
             BTreeMap::new(),
             ExposureRecords {
-                avahi: Some(files),
+                avahi: Some(files.clone()),
                 avahi_config_newer: Some(false),
                 ..ExposureRecords::default()
             },
         );
         assert_eq!(avahi(&reader).state, Some(disabled()));
+
+        // Not knowing whether the running daemon loaded the file is not a pass.
+        let reader = Reader::recorded_with_exposure(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ExposureRecords {
+                avahi: Some(files),
+                avahi_config_newer: None,
+                ..ExposureRecords::default()
+            },
+        );
+        let res = avahi(&reader);
+        assert_eq!(res.state, None);
+        assert_eq!(res.uncertainty, Some(Uncertainty::Undetermined));
     }
 
     #[test]
@@ -3485,6 +3625,107 @@ mod tests {
         assert_eq!(mode, 0o600);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn kde_feedback_undo_leaves_no_trace_where_the_user_had_no_level() {
+        for original in [
+            "",
+            "[Other]\nKeep=1\n",
+            "[Global]\nSurveyInterval=7\n\n[Other]\nKeep=1\n",
+        ] {
+            let applied = set_kde_feedback_level(original, 0);
+            assert!(applied.contains("FeedbackLevel=0"));
+            assert_eq!(remove_kde_feedback_level(&applied), original);
+        }
+
+        let base =
+            std::env::temp_dir().join(format!("privr-kde-remove-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("PlasmaUserFeedback");
+        write_kde_feedback_level_at(&file, 0).unwrap();
+        remove_kde_feedback_level_at(&file).unwrap();
+        assert!(!file.exists());
+        std::fs::write(&file, "[Other]\nKeep=1\n").unwrap();
+        write_kde_feedback_level_at(&file, 0).unwrap();
+        remove_kde_feedback_level_at(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[Other]\nKeep=1\n");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn undo_refuses_when_the_value_privr_stored_was_removed() {
+        let mut host = crate::test_context::host("ubuntu", "gnome");
+        host.elevated = crate::model::host::Fact::Known(false);
+        let key = GSettingsKey::SendSoftwareUsageStats;
+        let reader = Reader::recorded_with_exposure(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ExposureRecords {
+                // Off by default, so the effective value still matches.
+                gsettings: BTreeMap::from([(
+                    key,
+                    GSettingsRecord::Value {
+                        enabled: false,
+                        writable: true,
+                    },
+                )]),
+                gsettings_unset: BTreeSet::from([key]),
+                kde_feedback: Some(KdeFeedbackFiles {
+                    user: LayerBody::Absent,
+                    system_kiosk: LayerBody::Absent,
+                    admin_force_off: LayerBody::Absent,
+                }),
+                ..ExposureRecords::default()
+            },
+        );
+        let op = |target: &str, preimage, postimage| crate::journal::OperationJournal {
+            control_id: "test".to_owned(),
+            target_key: target.to_owned(),
+            preimage,
+            postimage,
+            verified: true,
+        };
+        let bool_value = |value| RawValue::new(ValueKind::Bool, vec![value]);
+        for preimage in [Some(bool_value(1)), None] {
+            let op = op(
+                "gsettings:org.gnome.desktop.privacy:send-software-usage-stats",
+                preimage,
+                bool_value(0),
+            );
+            assert!(
+                rollback_gsettings(&reader, &host, key, &op)
+                    .unwrap_err()
+                    .contains("Conflict")
+            );
+        }
+        for preimage in [Some(RawValue::u32(16)), None] {
+            let op = op(KDE_TARGET_KEY, preimage, RawValue::u32(0));
+            assert!(
+                rollback_kde_feedback(&reader, &host, &op)
+                    .unwrap_err()
+                    .contains("Conflict")
+            );
+        }
+    }
+
+    #[test]
+    fn an_older_file_moved_into_place_counts_as_a_recent_change() {
+        let file =
+            std::env::temp_dir().join(format!("privr-change-time-test-{}", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        let changed = last_change_usec(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(changed > 1_700_000_000_000_000, "{changed}");
+        assert_eq!(last_change_usec(&file), None);
     }
 
     #[test]

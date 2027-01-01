@@ -101,9 +101,6 @@ def gnome(privr, home):
         target.write(None)
         default = run("gsettings", "get", SCHEMA, name)
         tampers = [("the setting was turned back on", "true"), ("the stored value was removed", None)]
-        if default == "false":
-            # Removing the stored value leaves it off, so nothing conflicts.
-            tampers.pop()
         cycle(privr, control, "a stored true", target, "true", "false", tampers, snapshot)
         if default == "true":
             cycle(privr, control, "no stored value", target, None, "false", tampers, snapshot)
@@ -119,7 +116,7 @@ def kde(privr, home):
     for name, value in (("SurveyInterval", "7"), ("FeedbackLevel", "16")):
         run("kwriteconfig6", "--file", "PlasmaUserFeedback", "--group", "Global", "--key", name, value)
     run("kwriteconfig6", "--file", "PlasmaUserFeedback", "--group", "Other", "--key", "Keep", "1")
-    tampers = [("another level", "48")]
+    tampers = [("another level", "48"), ("the stored level was removed", None)]
     for level in ("16", "64"):
         cycle(privr, KDE, f"level {level}", target, level, "0", tampers, lambda: files(home))
     target.path.unlink()
@@ -135,7 +132,10 @@ def sudo_write(path, text):
 def kde_machine(privr, home):
     target, system = Kde(home), "/etc/xdg/PlasmaUserFeedback"
     sudo_write(system, "[Global]\nFeedbackLevel=32\n")
-    cycle(privr, KDE, "a system-wide level", target, None, "0", [("another level", "48")], lambda: files(home))
+    tampers = [("another level", "48")]
+    cycle(privr, KDE, "only a system-wide level", target, None, "0", tampers, lambda: files(home))
+    run("kwriteconfig6", "--file", "PlasmaUserFeedback", "--group", "Other", "--key", "Keep", "1")
+    cycle(privr, KDE, "a system-wide level beside other settings", target, None, "0", tampers, lambda: files(home))
     sudo_write(system, "[Global][$i]\nFeedbackLevel=32\n")
     refused(privr, KDE, lambda: files(home), "a locked system-wide level")
     subprocess.run(["sudo", "rm", system], check=True)
@@ -145,7 +145,7 @@ def refused(privr, control, snapshot, label):
     before = snapshot()
     _, result = privr.outcome(control)
     need(result["outcome"] == "drift", f"{control}: {label} still sharing is drift, got {result}")
-    _, report, _ = privr("apply", "--control", control, "--profile", "restrictive", "--yes", "--force")
+    _, report, _ = privr("apply", "--control", control, "--profile", "restrictive", "--yes", "--force", "--accept-risk", control)
     need(not report or report["applied_changes"] == 0, f"{control}: {label} is not changed, got {report}")
     check(not difference(before, snapshot()), f"{control}: {label} is reported as sharing and left alone")
 

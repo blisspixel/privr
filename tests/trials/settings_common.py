@@ -68,7 +68,7 @@ def cycle(privr, control, label, target, seed, desired, tampers, snapshot):
     changed = difference(before, snapshot())
     need(not changed, f"{who}: check, plan and a refused apply change nothing, got {changed}")
 
-    code, report, error = privr("apply", *select, "--yes", "--force")
+    code, report, error = privr("apply", *select, "--yes", "--force", "--accept-risk", control)
     need(code == 0 and report["applied_changes"] == 1, f"{who}: apply succeeds, got {code} {report} {error}")
     need(target.read() == desired, f"{who}: the system holds {desired}, got {target.read()}")
     applied = snapshot()
@@ -78,7 +78,7 @@ def cycle(privr, control, label, target, seed, desired, tampers, snapshot):
     code, result = privr.outcome(control)
     need(code == 0 and result["outcome"] == "pass" and result["confident"],
          f"{who}: check passes, got {code} {result}")
-    code, report, error = privr("apply", *select, "--yes", "--force")
+    code, report, error = privr("apply", *select, "--yes", "--force", "--accept-risk", control)
     need(code == 0 and report["applied_changes"] == 0, f"{who}: a second apply is a no-op, got {code} {report} {error}")
     need(not difference(applied, snapshot()), f"{who}: a second apply writes nothing")
 

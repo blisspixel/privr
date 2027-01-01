@@ -233,6 +233,13 @@ impl Reader {
         }
     }
 
+    pub fn gsettings_unset(&self, key: GSettingsKey) -> bool {
+        match self {
+            Self::Live => exposure::read_live_gsettings_unset(key),
+            Self::Recorded(recording) => recording.exposure.gsettings_unset.contains(&key),
+        }
+    }
+
     pub fn kde_feedback(&self) -> Option<KdeFeedbackFiles> {
         match self {
             Self::Live => exposure::read_live_kde_feedback(),

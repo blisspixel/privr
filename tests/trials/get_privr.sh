@@ -21,7 +21,8 @@ grep -F "$archive" SHA256SUMS > wanted
 if command -v sha256sum > /dev/null; then sha256sum -c wanted; else shasum -a 256 -c wanted; fi
 gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY"
 case $archive in
-  *.zip) unzip -q "$archive" ;;
+  # Hosted Windows has no unzip.
+  *.zip) python -m zipfile -e "$archive" . ;;
   *) tar -xzf "$archive" ;;
 esac
 find . -type f \( -name privr -o -name privr.exe \) -exec cp {} .. \;

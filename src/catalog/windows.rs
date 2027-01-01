@@ -4492,7 +4492,7 @@ mod tests {
             value: RawValue::u32(0),
         });
         assert_eq!(off.outcome, Outcome::Review);
-        assert_eq!(off.observed, Some(disabled()));
+        assert_eq!(off.observed.as_deref(), Some("disabled"));
         assert!(off.note.unwrap().contains("Nothing to change here"));
         for evidence in [
             Evidence::Absent { source },

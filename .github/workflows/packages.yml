@@ -1,6 +1,6 @@
 name: Packages
 
-# Installs the published release through Homebrew, Scoop and WinGet with the
+# Runs the one-line installers from README.md, then installs the published release through Homebrew, Scoop and WinGet with the
 # manifests in this commit: an older release first, then the update to the
 # current one. Runs it, checks that `privr update` leaves a managed copy alone,
 # and uninstalls it.
@@ -12,6 +12,9 @@ on:
       - Formula/**
       - bucket/**
       - packaging/**
+      - install.sh
+      - install.ps1
+      - README.md
       - src/update.rs
       - src/update/**
       - src/platform/self_update.rs
@@ -41,6 +44,42 @@ jobs:
           packaging/generate.sh "$(jq -r .version bucket/privr.json)"
           git add --all Formula bucket packaging
           git diff --cached --exit-code
+
+  one-line:
+    name: One line (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel, ubuntu-26.04, ubuntu-26.04-arm, windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+      - name: Install the shells to test
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq zsh fish
+      - name: Install the shells to test
+        if: runner.os == 'macOS'
+        run: brew install --quiet fish
+      - name: Install, repeat, update, uninstall
+        if: runner.os != 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LATEST="$(gh release view --json tagName --jq '.tagName | ltrimstr("v")')"
+          export LATEST
+          packaging/check-install.sh bash zsh fish
+      - name: Install, repeat, update, uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./packaging/check-install.ps1 -Latest (gh release view --json tagName --jq '.tagName | ltrimstr("v")')
 
   homebrew:
     name: Homebrew (${{ matrix.runner }})

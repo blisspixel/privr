@@ -1,8 +1,8 @@
 # Install, update, and uninstall
 
 `privr` ships as a single executable. Installing it needs no administrator
-rights and no Rust toolchain. The installer places the binary and changes no
-system setting; `privr` asks for elevation only when you approve an apply.
+rights and no Rust toolchain. The installer places the binary, adds it to your
+own `PATH`, and changes no system setting; `privr` asks for elevation only when you approve an apply.
 
 ## Install
 
@@ -18,7 +18,9 @@ Windows (PowerShell 5.1 or later):
 irm https://raw.githubusercontent.com/blisspixel/privr/main/install.ps1 | iex
 ```
 
-Then run `privr` or `privr check`.
+Then run `privr` or `privr check`. On macOS and Linux, the terminal you
+installed from cannot see the new `PATH`; the installer ends with a line that
+works there. A coding agent can follow [AGENT_INSTALL.md](AGENT_INSTALL.md).
 
 For an offline command reference, extract the matching macOS or Linux release
 archive and run `man ./privr.1` from inside its directory. The installer only
@@ -38,9 +40,20 @@ Both scripts are short and readable; review them first if you prefer
 5. when the GitHub CLI (`gh`) is installed and signed in, also runs
    `gh attestation verify` and refuses if it fails;
 6. copies the binary to `~/.local/bin/privr` (macOS, Linux) or
-   `%LOCALAPPDATA%\Programs\privr\privr.exe` (Windows). The Windows script
-   adds that directory to the user `PATH` once; the shell script prints the
-   line to add when the directory is not already on `PATH`.
+   `%LOCALAPPDATA%\Programs\privr\privr.exe` (Windows);
+7. adds that directory to your `PATH` once, if it is not there. Windows uses the
+   user `PATH`. Elsewhere the script appends one marked line to a startup file
+   and names the file:
+
+   | Shell | Startup file |
+   |---|---|
+   | zsh | `~/.zshrc` (in `$ZDOTDIR` when set) |
+   | bash on Linux | `~/.bashrc` |
+   | bash on macOS | the first of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists, or a new `~/.bash_profile` |
+   | fish | `~/.config/fish/conf.d/privr.fish` |
+
+   For another shell, or a startup file that is a link or is read-only, it
+   changes nothing and prints the line to add.
 
 The scripts contact only `api.github.com` and `github.com`, plus whatever
 `gh attestation verify` contacts when you have `gh` signed in. They send no
@@ -51,7 +64,7 @@ telemetry.
 | `PRIVR_VERSION` | Install this version (for example `0.2.0`) instead of the latest |
 | `PRIVR_INSTALL_DIR` | Install into this directory |
 | `PRIVR_NO_ATTESTATION=1` | Skip the optional `gh attestation verify` step |
-| `PRIVR_NO_MODIFY_PATH=1` | Windows only: leave the user `PATH` unchanged |
+| `PRIVR_NO_MODIFY_PATH=1` | Leave the startup file or user `PATH` unchanged |
 | `PRIVR_DRY_RUN=1` | Print the platform, URLs, and destination, then stop |
 
 Set them for the one command, for example
@@ -163,6 +176,17 @@ If a package manager installed it, use the command in the table under
 ```sh
 rm ~/.local/bin/privr
 ```
+
+Then delete the line ending in `# added by the privr installer` from the
+startup file the installer named. For example, for zsh:
+
+```sh
+sed -i.bak '/# added by the privr installer$/d' ~/.zshrc
+```
+
+Use `~/.bashrc` for bash on Linux, or `~/.bash_profile` on macOS. For fish, delete
+`~/.config/fish/conf.d/privr.fish`. Keep the line if other programs in
+`~/.local/bin` need it.
 
 Windows (PowerShell):
 

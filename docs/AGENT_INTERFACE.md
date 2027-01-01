@@ -10,6 +10,12 @@ verbosity tiers and pagination are not implemented. See
 This document describes how `privr` is consumed by an agent harness. For
 repository contribution rules, see [AGENTS.md](../AGENTS.md).
 
+## Install
+
+[AGENT_INSTALL.md](AGENT_INSTALL.md) is the page to give an agent that should
+install `privr`: run the official installer, confirm, run a read-only check, and
+optionally register `privr mcp`. It asks the person before any change.
+
 ## Position
 
 `privr` is designed to be driven by an agent from the first release. The

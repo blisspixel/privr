@@ -6,14 +6,17 @@
 # What it does: detects the platform, downloads the release archive and
 # SHA256SUMS over HTTPS from github.com, refuses on a checksum mismatch,
 # verifies the GitHub artifact attestation when an authenticated `gh` is
-# available, and copies the binary to ~/.local/bin. It never asks for
-# administrator rights and changes no system setting. It contacts only
-# api.github.com and github.com (and, through `gh`, the attestation service).
+# available, and copies the binary to ~/.local/bin. When that directory is not
+# on your PATH, it adds one marked line to your shell's startup file and says
+# which file. It never asks for administrator rights and changes nothing else.
+# It contacts only api.github.com and github.com (and, through `gh`, the
+# attestation service).
 #
 # Environment:
 #   PRIVR_VERSION         install this version (for example 0.2.0), not the latest
 #   PRIVR_INSTALL_DIR     install directory (default: ~/.local/bin)
 #   PRIVR_NO_ATTESTATION  set to 1 to skip the optional `gh` attestation check
+#   PRIVR_NO_MODIFY_PATH  set to 1 to leave your shell's startup file unchanged
 #   PRIVR_DRY_RUN         set to 1 to print the plan and download nothing
 
 set -eu
@@ -89,9 +92,81 @@ latest_version() {
     printf '%s\n' "${tag#v}"
 }
 
+# Choose the startup file that a new terminal reads, and the line that puts
+# $install_dir on PATH there. Sets path_line, and startup_file unless the shell
+# is not one of bash, zsh or fish.
+plan_path() {
+    marker="# added by the privr installer"
+    dir="$install_dir"
+    # shellcheck disable=SC2016 # $HOME is expanded by the startup file.
+    case "$dir" in
+        "$HOME"/*) dir='$HOME'"${dir#"$HOME"}" ;;
+    esac
+    path_line="export PATH=\"$dir:\$PATH\" $marker"
+    startup_file=""
+    login_shell="${SHELL:-}"
+    if [ -z "$login_shell" ] && has getent; then
+        login_shell="$(getent passwd "$(id -u)" | cut -d : -f 7)"
+    fi
+    case "${login_shell##*/}" in
+        zsh) startup_file="${ZDOTDIR:-$HOME}/.zshrc" ;;
+        bash)
+            startup_file="$HOME/.bashrc"
+            # macOS terminals open login shells, which skip .bashrc and read
+            # only the first of these that exists.
+            if [ "$(uname -s)" = "Darwin" ]; then
+                startup_file="$HOME/.bash_profile"
+                for name in .bash_profile .bash_login .profile; do
+                    if [ -e "$HOME/$name" ] || [ -L "$HOME/$name" ]; then
+                        startup_file="$HOME/$name"
+                        break
+                    fi
+                done
+            fi
+            ;;
+        fish)
+            startup_file="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/privr.fish"
+            path_line="set -gx PATH \"$dir\" \$PATH $marker"
+            ;;
+    esac
+    # Never write a path that the shell would not read back unchanged.
+    case "$install_dir" in
+        *[\"\$\`\\:]* | *"
+"*) startup_file="" ;;
+    esac
+}
+
+# Append path_line once. Appending keeps the file, its owner and its mode.
+# Links usually lead into a managed dotfiles directory, so they are left alone.
+add_to_path() {
+    [ -n "$startup_file" ] && [ ! -L "$startup_file" ] || return 1
+    if [ -e "$startup_file" ]; then
+        [ -f "$startup_file" ] && [ -r "$startup_file" ] && [ -w "$startup_file" ] || return 1
+        if grep -Fxq -- "$path_line" "$startup_file"; then
+            say "$startup_file already adds $install_dir to PATH"
+            return 0
+        fi
+    else
+        mkdir -p "$(dirname "$startup_file")" 2> /dev/null || return 1
+    fi
+    {
+        # Finish an incomplete last line first.
+        if [ -s "$startup_file" ] && [ -n "$(tail -c 1 "$startup_file")" ]; then
+            echo
+        fi
+        printf '%s\n' "$path_line"
+    } 2> /dev/null >> "$startup_file" || return 1
+    say "added $install_dir to PATH in $startup_file"
+}
+
 main() {
     target="$(detect_target)"
     install_dir="${PRIVR_INSTALL_DIR:-${HOME:?HOME is not set}/.local/bin}"
+    case "$install_dir" in
+        /*) ;;
+        *) install_dir="$PWD/$install_dir" ;;
+    esac
+    install_dir="${install_dir%/}"
     dry_run="${PRIVR_DRY_RUN:-0}"
 
     tmp="$(mktemp -d 2> /dev/null || mktemp -d -t privr-install)"
@@ -149,12 +224,24 @@ main() {
     installed="$("$install_dir/privr" --version)"
     say "installed $installed to $install_dir/privr"
     case ":${PATH:-}:" in
-        *":$install_dir:"*) say "next: run 'privr' or 'privr check'" ;;
-        *)
-            say "$install_dir is not on your PATH. Add this line to your shell profile:"
-            say "  export PATH=\"$install_dir:\$PATH\""
-            say "then run 'privr' or 'privr check'"
+        *":$install_dir:"*)
+            say "next: run 'privr' or 'privr check'"
+            return 0
             ;;
+    esac
+    plan_path
+    if [ "${PRIVR_NO_MODIFY_PATH:-0}" = "1" ] || ! add_to_path; then
+        say "$install_dir is not on your PATH. Your startup files were not changed."
+        say "To add it, put this line in your shell's startup file:"
+        printf '%s\n' "$path_line"
+        say "In this terminal, run:"
+    else
+        say "New terminals will find 'privr'. In this one, run:"
+    fi
+    # The last line is ready to paste: this script cannot change its parent shell.
+    case "$install_dir" in
+        *[!A-Za-z0-9_./+-]*) printf '"%s/privr"\n' "$install_dir" ;;
+        *) printf '%s/privr\n' "$install_dir" ;;
     esac
 }
 

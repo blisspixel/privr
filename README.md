@@ -30,6 +30,9 @@ Use `--exclude temp` to match the window's default cleanup selection.
 
 ## Install
 
+Paste one line. It needs no admin rights, and `privr` works in every new
+terminal.
+
 Windows (PowerShell):
 
 ```powershell
@@ -42,24 +45,15 @@ macOS and Linux:
 curl -fsSL https://raw.githubusercontent.com/blisspixel/privr/main/install.sh | sh
 ```
 
-The installers download the latest release, verify its checksum, and install
-for your user only, with no admin rights. Keep it current with `privr update`.
+Or give this sentence to your coding agent:
 
-Homebrew (macOS and Linux):
-
-```sh
-brew tap blisspixel/privr https://github.com/blisspixel/privr
-brew install blisspixel/privr/privr
+```text
+Install privr by following https://raw.githubusercontent.com/blisspixel/privr/main/docs/AGENT_INSTALL.md and tell me what its check finds.
 ```
 
-Scoop (Windows):
-
-```powershell
-scoop install https://raw.githubusercontent.com/blisspixel/privr/main/bucket/privr.json
-```
-
-For WinGet, building from source, verifying a download, or uninstalling, see
-[docs/INSTALL.md](docs/INSTALL.md).
+The installers download the latest release and verify its checksum. Keep it
+current with `privr update`. For Homebrew, Scoop, WinGet, building from source or
+uninstalling, see [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Start here
 

@@ -220,7 +220,8 @@ signatures answer three separate questions and are tracked separately:
 Installation is a single command per platform, matching the norm for developer
 command-line tools. Two properties keep that compatible with the trust model:
 
-- **The installer is unprivileged.** It places a binary and does nothing else. It
+- **The installer is unprivileged.** It places a binary and puts its directory on
+  the user's own `PATH`, which can be declined, and does nothing else. It
   never requests elevation and never changes a system setting. `privr` requests
   elevation only at apply time, after a plan has been displayed and approved.
 - **The script is reviewable.** It is short, served from this repository so the

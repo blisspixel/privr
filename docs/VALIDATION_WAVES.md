@@ -309,7 +309,8 @@ limits, and one file shared with an active job beside one shared only between
 closed jobs. They also reopen and replace a job, and replace the root, during
 inspection. Ownership and filesystem checks are tested with mismatched values,
 not with a second account or mount. The check that the root belongs to the
-person running the command exists on Linux only. Bind mounts within one
+person running the command exists on macOS
+and Linux only. Bind mounts within one
 filesystem are not detected, and reclaimable size is not available on Windows.
 A trial with a real harness that writes receipts is still open, and so is
 removal.

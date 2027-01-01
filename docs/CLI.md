@@ -442,7 +442,7 @@ unknown until the owner settles it.
 These conditions refuse the whole root, and `state` says which applied:
 
 - `linked`, `missing`, `denied`, or `unknown` for a path that is not usable.
-- `foreign_owner`: on Linux, the root is not owned by the effective user
+- `foreign_owner`: on macOS and Linux, the root is not owned by the effective user
   running the command. Other platforms do not check this yet.
 - `job` or `repository`: the root itself holds `.privr-job.json` or `.git`.
 - `limit`: the root and all its jobs exceed 250,000 entries together.

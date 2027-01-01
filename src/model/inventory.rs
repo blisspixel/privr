@@ -12,7 +12,7 @@ pub(crate) enum State {
     Limit,
     Configured,
     Unsupported,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     ForeignOwner,
     Job,
     Repository,

@@ -114,9 +114,9 @@ fn identity(path: &Path, m: &Metadata) -> Check<Identity> {
 
 /// The user running the command, where a safe call for it is available.
 fn effective_user() -> Option<u32> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     return Some(nix::unistd::geteuid().as_raw());
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     None
 }
 
@@ -844,7 +844,7 @@ mod tests {
         let run = |user| measure_with(&root.0, Some(user), &mut Count::default(), &mut |_| ());
         assert_eq!(run(owner).unwrap().0.jobs, 1);
         assert_eq!(run(owner.wrapping_add(1)).unwrap_err(), State::ForeignOwner);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         assert_eq!(effective_user(), Some(owner));
     }
 }

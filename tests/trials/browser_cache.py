@@ -94,6 +94,9 @@ def main():
 
     with tempfile.TemporaryDirectory(
         prefix="privr-browser-",
+        # macOS names its usual temporary folder in two ways, and Chrome only
+        # uses the normal cache location when the two names agree.
+        dir=pathlib.Path.home() if sys.platform == "darwin" else None,
         # A browser on Windows can hold a file for a moment after it exits.
         ignore_cleanup_errors=sys.platform == "win32",
     ) as root:
@@ -181,6 +184,9 @@ def main():
             return
 
         seen = privr("--preview")
+        if seen["total_files_affected"] == 0:
+            for cache in home.rglob("Cache_Data"):
+                print("    cache found at", cache.relative_to(home))
         check(seen["total_files_affected"] > 0, f"preview finds {seen['total_files_affected']} cached files")
         check(not fetched(visit(), "/asset.js"), "preview left the cache in place")
         privr("--yes")

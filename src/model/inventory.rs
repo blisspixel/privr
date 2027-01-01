@@ -12,6 +12,11 @@ pub(crate) enum State {
     Limit,
     Configured,
     Unsupported,
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+    ForeignOwner,
+    Job,
+    Repository,
+    Changed,
 }
 
 impl State {
@@ -25,6 +30,10 @@ impl State {
             Self::Limit => "inspection limit reached",
             Self::Configured => "custom or shared output skipped",
             Self::Unsupported => "unsupported platform",
+            Self::ForeignOwner => "owned by another user, refused",
+            Self::Job => "holds a job receipt itself, refused",
+            Self::Repository => "is a repository or worktree, refused",
+            Self::Changed => "changed during inspection",
         }
     }
 }

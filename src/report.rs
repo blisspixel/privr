@@ -2685,6 +2685,50 @@ pub(crate) fn render_inventory(
     writeln!(out, "{}", report.guidance)
 }
 
+pub(crate) fn render_scratch(
+    report: &crate::model::scratch::ScratchInventory,
+    format: crate::OutputFormat,
+    out: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    if format == crate::OutputFormat::Json {
+        serde_json::to_writer_pretty(&mut *out, report)?;
+        return writeln!(out);
+    }
+    writeln!(out, "Job scratch estimate  |  read only")?;
+    match &report.disposable {
+        Some(closed) => {
+            writeln!(
+                out,
+                "  Closed jobs   {}  |  {} {}, {} {}",
+                format_byte_size(closed.logical_bytes),
+                closed.jobs,
+                if closed.jobs == 1 { "job" } else { "jobs" },
+                closed.files,
+                if closed.files == 1 { "file" } else { "files" }
+            )?;
+            writeln!(
+                out,
+                "  Reclaimable   {}",
+                closed.reclaimable_bytes.map_or_else(
+                    || "not available, allocated size is not read on this platform".to_owned(),
+                    format_byte_size
+                )
+            )?;
+        }
+        None => writeln!(out, "  Scratch root   {}", report.state.description())?,
+    }
+    for item in report.kept.iter().flatten() {
+        writeln!(
+            out,
+            "  Kept   {}  |  {}",
+            item.entries,
+            item.reason.description()
+        )?;
+    }
+    writeln!(out, "{}", report.measurement)?;
+    writeln!(out, "{}", report.guidance)
+}
+
 #[cfg(test)]
 mod tests {
     mod narration;

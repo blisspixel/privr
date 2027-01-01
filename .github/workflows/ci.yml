@@ -77,7 +77,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet build --configuration Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $output = Join-Path $PWD 'bin/Release/net10.0-windows'
+          $output = Join-Path $PWD 'bin/Release/net11.0-windows'
           Copy-Item -LiteralPath '../../target/debug/privr.exe' -Destination $output
           $test = Start-Process -FilePath "$output/Privr.Preview.exe" -ArgumentList '--self-test' -WindowStyle Hidden -PassThru
           if (!$test.WaitForExit(60000)) { throw 'Desktop preview self-test timed out' }

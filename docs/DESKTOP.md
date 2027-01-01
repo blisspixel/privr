@@ -55,10 +55,10 @@ and [how reclaimed space differs from file size](https://web.daisydiskapp.com/gu
 ## Windows experiment
 
 The source-only WPF window uses [Windows desktop controls and the system theme](https://learn.microsoft.com/en-us/dotnet/framework/wpf/controls/control-styles-and-templates).
-It requires the .NET 10 Windows Desktop runtime. There is no webview, server,
+It requires the .NET 11 Windows Desktop runtime. There is no webview, server,
 startup entry or installer. Build from a trusted checkout
-with the .NET 10 SDK on Windows. Place the matching CLI in the same trusted
-directory. The window never searches PATH for it.
+with .NET SDK 11.0.101 or a later 11.0 SDK on Windows. Place the matching CLI
+in the same trusted directory. The window never searches PATH for it.
 
 ```powershell
 cargo build --release --locked
@@ -66,8 +66,8 @@ $target = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).targe
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 Push-Location desktop/windows
 dotnet build -c Release
-Copy-Item -LiteralPath "$target/release/privr.exe" -Destination bin/Release/net10.0-windows
-./bin/Release/net10.0-windows/Privr.Preview.exe
+Copy-Item -LiteralPath "$target/release/privr.exe" -Destination bin/Release/net11.0-windows
+./bin/Release/net11.0-windows/Privr.Preview.exe
 Pop-Location
 ```
 

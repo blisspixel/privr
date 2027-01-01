@@ -714,6 +714,83 @@ fn firefox_cleanup_matches_preview_and_preserves_profile_data() {
 }
 
 #[test]
+fn inspect_scratch_reports_closed_jobs_without_names_or_changes() {
+    let fixture = DoctorStorage::under(env!("CARGO_TARGET_TMPDIR").into());
+    // The shared directory check refuses linked ancestors, such as a linked
+    // build directory, so name the root by its real path.
+    let root = std::fs::canonicalize(&fixture.0)
+        .unwrap()
+        .join("hidden-canary");
+    let receipt = |state: &str| {
+        format!(r#"{{"schema":1,"kind":"privr.job-scratch","state":"{state}","resumable":false}}"#)
+    };
+    for state in ["completed", "active"] {
+        let job = root.join(format!("hidden-canary-{state}"));
+        std::fs::create_dir_all(&job).unwrap();
+        std::fs::write(job.join(".privr-job.json"), receipt(state)).unwrap();
+        std::fs::write(job.join("output"), b"12345").unwrap();
+    }
+    let run = |args: &[&str]| {
+        let output = fixture
+            .cleanup_command()
+            .current_dir(&root)
+            .args(["inspect"])
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap()
+            + std::str::from_utf8(&output.stderr).unwrap();
+        assert!(!text.contains("hidden-canary"), "{text}");
+        assert!(!text.contains("privr-cli-doctor"), "{text}");
+        (output.status.code(), text)
+    };
+    let named = root.to_str().unwrap();
+    let (code, json) = run(&["scratch", named, "--format", "json"]);
+    assert_eq!(code, Some(0), "{json}");
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["schema"], 1);
+    assert_eq!(json["state"], "measured");
+    assert_eq!(json["disposable"]["jobs"], 1);
+    assert_eq!(json["disposable"]["files"], 2);
+    let bytes = receipt("completed").len() + 5;
+    assert_eq!(json["disposable"]["logical_bytes"], bytes);
+    // Allocated size depends on the filesystem and is not read on Windows.
+    assert_eq!(
+        json["disposable"]["reclaimable_bytes"].is_u64(),
+        cfg!(unix),
+        "{json}"
+    );
+    assert!(json["disposable"].get("reclaimable_bytes").is_some());
+    assert_eq!(
+        json["kept"],
+        serde_json::json!([{"reason": "active", "entries": 1}])
+    );
+    let (code, text) = run(&["scratch", named]);
+    assert_eq!(code, Some(0));
+    assert!(text.contains("owner reports the job is active"), "{text}");
+    assert_eq!(
+        text.contains("allocated size is not read on this platform"),
+        cfg!(windows),
+        "{text}"
+    );
+
+    let missing = root.join("absent");
+    let (code, json) = run(&["scratch", missing.to_str().unwrap(), "--format", "json"]);
+    assert_eq!(code, Some(0));
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["state"], "missing");
+    assert!(json["disposable"].is_null());
+
+    // The root is never guessed, and no other scope accepts one.
+    assert_eq!(run(&["scratch"]).0, Some(2));
+    assert_eq!(run(&["workspace", named]).0, Some(2));
+    for state in ["completed", "active"] {
+        let job = root.join(format!("hidden-canary-{state}"));
+        assert_eq!(std::fs::read(job.join("output")).unwrap(), b"12345");
+    }
+}
+
+#[test]
 fn inspect_never_counts_history_or_unmarked_workspaces() {
     // Windows TEMP can be under the real user profile, inheriting a Cargo
     // config even when the fixture supplies an isolated CARGO_HOME.

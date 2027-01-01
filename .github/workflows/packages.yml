@@ -145,7 +145,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           Install-PSResource Microsoft.WinGet.Client -TrustRepository
-          Repair-WinGetPackageManager -Latest -Force -AllUsers -Verbose
+          Repair-WinGetPackageManager -Latest -Force -Verbose
           "$env:LOCALAPPDATA\Microsoft\WindowsApps" >> $env:GITHUB_PATH
       - name: WinGet validate and install
         run: |

@@ -603,14 +603,13 @@ discovery entirely** unless `--allow-apply` is passed. There is no mode flag on
 a mutating tool, and no dry-run boolean on apply: a read is a different tool from
 a write.
 
-Every mutating tool needs a server started with `--allow-apply`, and then a
-confirmation. `privr_apply`, `privr_rollback`, and `privr_history` purge take
-an explicit `yes: true` argument, as does `privr_clean` for a client that does
-not declare form elicitation. That argument is set by the caller, so the
-caller must show the person the plan or preview and ask before setting it. A
-client that declares form elicitation confirms every non-preview
-`privr_clean`, TRIM included, with the person in its own form, and
-`yes: true` cannot skip that form
+Every mutating tool needs a server started with `--allow-apply`, and then the
+person's answer in a form their own client shows. `privr_apply`,
+`privr_rollback` and a `privr_history` purge have no other path: a client that
+does not declare form elicitation is refused and given the terminal command to
+run instead. `yes: true` is set by the caller, so it is never consent for these
+three. `privr_clean` still accepts it from a client without forms, and never
+from one that has them
 ([docs/AGENT_INTERFACE.md](AGENT_INTERFACE.md#approval)).
 
 `privr` makes no network requests and never calls a language model. The server

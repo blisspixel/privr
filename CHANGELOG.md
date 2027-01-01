@@ -4,6 +4,46 @@ All notable changes to privr. Versions follow [Semantic Versioning](https://semv
 while the major version is 0, a minor bump may change defaults or contracts.
 What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shipped.
 
+## 0.18.0 - 2027-01-01
+
+### Changes that can affect you
+
+- **Agents can no longer approve setting changes.** Over MCP, `privr_apply`,
+  `privr_rollback` and a history purge now need the person's answer in a form
+  their own client shows. `yes: true` no longer counts for these. A client
+  without forms is refused and given the terminal command to run instead (#88).
+- Over MCP, `accept_risk` for `privr_apply` takes exact control IDs. `all` is
+  refused, and the form marks each change whose risk the agent asked to accept.
+  Combining `profile` with `workload` is refused.
+- **Windows Home may pass fewer checks.** Seven settings relied on policies
+  Microsoft lists only for Pro and higher: error reporting, app inventory,
+  Recall snapshots, Delivery Optimization, LLMNR, network probing and the
+  thumbnail cache. On Home, or when the edition cannot be read, the policy alone
+  no longer passes and is no longer written. Error reporting uses its documented
+  non-policy setting there instead (#178).
+- The source-only Windows preview now needs .NET 11 (#204).
+
+### Added
+
+- `privr check --capture <dir>` on Windows records what each check read, with
+  free text removed, for contributing test evidence (#180).
+- `privr inspect scratch <ROOT>` measures job folders whose owner left a receipt
+  saying the job is finished. It never deletes anything (#151).
+- An elevated apply over MCP reports an error when fewer changes were made than
+  the person approved, and a history purge deletes only the approved records.
+- A passing crash dump setting now notes that Windows applies it after a restart.
+
+### Evidence
+
+- An extract of Microsoft's policy data and an offline test hold every Windows
+  policy control to its published editions, builds and value names. A weekly job
+  reports vendor changes and links that no longer load (#178).
+- 33 reviewed captures from Windows 11 Enterprise 25H2 replay in the tests (#180).
+- Cleanup trials on hosted machines: a standard Windows 11 account, macOS, and
+  Firefox from a package and from Flatpak. Results and limits are in
+  [the validation plan](docs/VALIDATION_WAVES.md#current-evidence) (#146, #148,
+  #150, #164).
+
 ## 0.17.0 - 2026-12-29
 
 ### Check baselines and post-update drift

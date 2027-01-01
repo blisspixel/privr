@@ -36,7 +36,8 @@ const SD_BOOTED_URL: &str =
     "https://www.freedesktop.org/software/systemd/man/latest/sd_booted.html";
 const FEDORA_ABRT_URL: &str = "https://abrt.readthedocs.io/en/latest/conf.html";
 const KDE_USERFEEDBACK_URL: &str = "https://develop.kde.org/docs/administration/kiosk/keys/";
-const PLASMA_FEEDBACK_KCFG_URL: &str = "https://invent.kde.org/plasma/plasma-workspace/-/blob/master/kcms/feedback/feedbacksettings.kcfg";
+const PLASMA_FEEDBACK_KCFG_URL: &str =
+    "https://github.com/KDE/plasma-workspace/blob/master/kcms/feedback/feedbacksettings.kcfg";
 const SYSTEMD_COREDUMP_URL: &str =
     "https://github.com/systemd/systemd/blob/v262/man/coredump.conf.xml";
 const FREEDESKTOP_THUMBNAIL_URL: &str =

@@ -38,6 +38,11 @@ observation distinct from an empty result.
   from Flatpak was measured (3.5 MB) and left alone by ordinary cleanup, and
   kept both cookie and cache. No signed-in GNOME desktop was involved.
 - Chromium on Linux (Omarchy, disposable profile): same result as Firefox.
+- v0.18.0 release build on Linux (Omarchy/Hyprland): a read-only check gave 2
+  pass, 4 drift and 1 unknown, and the plan offered no changes. The cleanup
+  preview changed nothing. Over MCP, `privr_apply` with `yes: true` from a client
+  without forms was refused. `privr inspect scratch` counted a finished synthetic
+  job and kept an active one.
 - Windows x64 Temp preview, release build, half the files eligible, files just
   created ([#164](https://github.com/blisspixel/privr/issues/164)):
 

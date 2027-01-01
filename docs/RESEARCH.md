@@ -371,7 +371,7 @@ setting that hides crash prompts is not proof that capture or upload is disabled
   unknown:
   [KDE Kiosk telemetry policy](https://develop.kde.org/docs/administration/kiosk/keys/)
   and
-  [Plasma feedback settings](https://invent.kde.org/plasma/plasma-workspace/-/blob/master/kcms/feedback/feedbacksettings.kcfg).
+  [Plasma feedback settings](https://github.com/KDE/plasma-workspace/blob/master/kcms/feedback/feedbacksettings.kcfg).
 
 ### mDNS publishing
 

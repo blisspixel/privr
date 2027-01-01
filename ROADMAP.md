@@ -39,14 +39,14 @@ results should not be trusted yet.
 |---|---|
 | Windows `check`, `explain`, `list` | Tested and validated on Windows 11 Pro 25H2/26H2. 34 controls across 5 posture dimensions. Policies Microsoft lists only for Pro and higher neither pass nor get written on Home or an unknown edition; that path is tested with recorded evidence, not yet on a real Home machine. A passing crash dump scope carries a restart note. Account information and motion capability toggles honor the AppPrivacy machine policy (force allow never passes); the policy reading is tested with recorded evidence, not yet on a policy-configured host. Clipboard history and cross-device sync use separate status APIs. When sync is off, `check` and `explain` show upload mode as inactive. Explorer visibility remains guided. Default profile `strict`. Detects MDM enrollment and directory Group Policy, warns on a managed device, and never writes a policy store there. |
 | Windows `plan`, `apply`, `rollback` | Tested. 23 controls carry apply and rollback with pre/postimage checks, UAC elevation, section approval, and section rollback. Writes require exact readback and the governing control probe. Restart Edge for policy changes. A policy reading cannot establish browser runtime behavior. |
-| `inspect` | Experimental read-only estimates for Firefox (`firefox`), all supported browser caches (`browsers`), the current tagged Cargo target without inherited configuration (`workspace`), standard Linux package caches (`packages`), Linux Flatpak app and user caches (`flatpak`), and Mac Homebrew downloads (`homebrew`). No cleanup authority or ownership inference. |
+| `inspect` | Experimental read-only estimates for Firefox (`firefox`), all supported browser caches (`browsers`), the current tagged Cargo target without inherited configuration (`workspace`), standard Linux package caches (`packages`), Linux Flatpak app and user caches (`flatpak`), Mac Homebrew downloads (`homebrew`), and job folders whose owner left a closing receipt (`scratch <ROOT>`). No cleanup authority or ownership inference. |
 | `tidy` | Combined review with one terminal confirmation, or `--yes` for the same selection without a prompt. Exact `--only` IDs or quick targets, exclusions before inspection, parallel target scans, no elevation, optional advertising ID and Edge fixes on eligible Windows hosts, and verified Tier-0 GNOME/KDE fixes on eligible Linux hosts. No second inventory after approval: roots and settings are rechecked and the delete walk rechecks each entry. Stops before any change say "Nothing changed" (exit 5, or 130 for Ctrl-C); later stops exit 4. Interactive undo lives in memory for at most five minutes; unattended `--yes` keeps the settings journal for `privr undo`. Tested with injected steps and a Linux `--yes` fixture. Windows approval timings on real Temp folders are not yet recorded. |
 | `clean` | `--quick` groups caches and eligible user temp files. Previews scan targets in parallel. The terminal shows phase, position, elapsed time and a slow Temp hint, plus OSC 9;4 taskbar progress on Windows Terminal, ConEmu and Ghostty. JSON never prompts. Linux and macOS deletion walks pinned directory descriptors without following links. Linux and macOS keep subdirectories under file-filtered rules and count no bytes for files with other hard links. Locked files and access denials have separate guidance. Windows user Temp keeps directories, read-only files and files modified within a week. Browser cleanup strictly separates automated caches (`-c browser` / `-c browser-cache`, `browser.residue.*-cache`; Firefox only targets `cache2`) from explicit-only, risk-labeled `browser-history` (`browser.history.*`) and `browser-site-data` (`browser.site-data.*`) native-handoff targets that disclose cloud/iCloud sync and sign-out risks, refuse direct browser DB/encrypted-store edits, and exit 5 (`handoff_required`) rather than claiming deletion. TRIM requires separate device evidence on Windows and Linux. `explain residue` lists every target offline. Thorough Windows cleanup includes Disk Cleanup except Downloads and File History, plus machine-wide targets. Linux and macOS remain experimental. Synthetic quick and browser-separation cleanup validated on Windows and Linux fixtures; an offline paired-run cache-regrowth measurement harness (`privr::regrowth`, [CACHE_REGROWTH.md](docs/CACHE_REGROWTH.md)) validates preview-only regrowth explanations and fail-closed allocation uncertainty on disposable Cargo and browser fixtures without changing cleanup authority or consent; live per-profile reopened-browser validation remains open. |
 | `update` | Release installs: tested (checksum-verified download, in-place replace, no downgrade). Validated Windows x64 upgrades from v0.2.1 to v0.3.0 and v0.3.1 to v0.3.2 against the published binaries. Source installs: tested and validated (`git` fast-forward plus rebuild). |
 | Linux `check`, `apply`, `rollback` | Experimental. 17 controls (GNOME, Ubuntu, Debian, Fedora, KDE, systemd, NetworkManager, Avahi, resolved). Recorded-evidence tests and live smoke runs on Ubuntu 26.04 and Omarchy/Hyprland. Recognizes modern Wayland/X11 compositors, reads NetworkManager live connectivity over D-Bus, checks Avahi config freshness against daemon start time, reads GNOME `org.gnome.desktop.privacy` GSettings and dconf locks in live unprivileged sessions, and reads KDE `PlasmaUserFeedback` and Kiosk locks (`Enabled=false` and `[$i]`). All 4 `org.gnome.desktop.privacy` controls and `kde.user-feedback.global` carry user-scope `apply` and exact `rollback` (refusing root, unconfirmed sessions, and policy/Kiosk locks), validated in isolated trials. Distribution controls match os-release `ID_LIKE`. An unreachable system bus and fstrim timer drop-ins read Unknown. Full GNOME and Plasma desktop validation remains open. |
 | macOS `check` | Experimental. 6 controls. Groups unresolved privacy checks by settings pane. No automated settings writes. Compiled and tested in CI. No physical Mac validation. |
 | Desktop | [Design and Windows experiment](docs/DESKTOP.md). The source-only Windows window adapts to width and starts parallel previews on open. Choose individual caches and fixes without waiting for Temp. Consent and changes still run in the terminal. Settings offers a manual GitHub CLI update. No packaged desktop app. |
-| Agent server (`mcp`) | Tested. Read-only tools by default (including `privr_inspect` and `privr_profiles`); mutation needs `--allow-apply` and an explicit `yes`. A non-preview `privr_clean` with or without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
+| Agent server (`mcp`) | Tested. Read-only tools by default (including `privr_inspect` and `privr_profiles`); mutation needs `--allow-apply`. Apply, rollback and history purge need the person's answer in a client form and have no `yes` path. A non-preview `privr_clean` with or without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client, not yet in a shipping host. |
 | Policy files | Tested. TOML and JSON, profile inheritance, per-control overrides, dated exceptions, and `privr profiles` (`list`, `show`, `validate`). |
 | Fixtures | Synthetic observation fixtures for 10 Windows controls (96 states), all 17 Linux controls (36 states), and all 6 macOS controls (6 states). 33 reviewed native captures from one Windows 11 Enterprise 25H2 machine. Home and Pro captures and remaining Windows control coverage are still owed. |
 | Distribution | Tagged releases build unsigned binaries for 6 targets with `SHA256SUMS`, build attestations and a generated Unix manual for macOS and Linux. See `install.sh` and `install.ps1`. No code signing or notarization yet. |
@@ -74,6 +74,9 @@ Open defects in code already on `main`. Each blocks the milestone named.
 - Linux NetworkManager live connectivity is read over D-Bus and Avahi checks
   configuration freshness against daemon start time, but both still need
   end-to-end reload trials on disposable Linux hosts (blocks Linux release).
+- On Linux and macOS an elevated apply started over MCP would share the server's
+  output stream. No setting that needs elevation can be changed there yet, so
+  nothing reaches this path (fix before one can).
 - Crash dump scope passes on the stored value with a restart note. privr has no
   safe way to tell whether Windows restarted since it changed (blocks 1.0).
 - The bare menu passed an [installed 40-column PowerShell check](docs/WINDOWS_MENU.md)
@@ -138,11 +141,16 @@ choosing a toolkit.
 14. **0.15.** Harden Unix XDG/symlink root resolution, Windows reparse-point
     pinning/cancellation/error handling, and report timestamp/exception
     handling; align CLI, MCP, and validation documentation.
-15. **Next.** Complete the Home and Pro trials above, native cancellation,
+15. **0.16 and 0.17.** Verify signed release manifests, add explicit verdict
+    fields, check baselines, and separate browser cache, history and site data.
+16. **0.18.** Hold Windows policies to their published editions, replay native
+    captures, run trials on disposable machines, require the person's approval
+    for setting changes over MCP, and inventory finished job scratch.
+17. **Next.** Complete the Home and Pro trials above, native cancellation,
     full GNOME, Plasma and Mac checks, and a real MCP host confirmation
     [#88](https://github.com/blisspixel/privr/issues/88). Keep the scripted
     and host results distinct.
-16. **After validation.** Expand cleanup one target at a time using the
+18. **After validation.** Expand cleanup one target at a time using the
    [admission criteria and failure matrix](docs/CACHE_PRIVACY_PLAN.md#target-admission-criteria).
    Never automate browser history or site storage with unknown sync scope.
 
@@ -168,7 +176,7 @@ choosing a toolkit.
    APIs and validated on real hardware; Linux validated on named desktops
    (GNOME and KDE on Ubuntu, Fedora, Debian). Promote each control to
    `apply` only with exact rollback and evidence.
-5. **MCP consent in the user's app** for cleanup only
+5. **MCP consent in the user's app**
    ([#88](https://github.com/blisspixel/privr/issues/88)). The server side is
    in place; next is verifying the confirm and refuse flow in a shipping host.
 6. **1.0: stable contracts.** Frozen control IDs, report, policy, and journal

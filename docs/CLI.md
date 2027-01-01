@@ -402,6 +402,8 @@ null totals. These results confer no deletion rights.
   app config or data, or following symlinks.
 - `scratch <ROOT>` measures one job scratch root that a harness, such as an
   agent tool or build runner, owns. The root is never guessed or searched for.
+  It must be a real path: one with `..` or a linked ancestor is refused. On
+  macOS `/tmp` and `$TMPDIR` pass through links, so name the `/private` path.
 
 ### Job scratch receipts
 
@@ -426,7 +428,10 @@ counted as an entry, not measured, and listed by reason:
 | `active`, `resumable` | The owner says the job is not closed. |
 | `no_receipt`, `malformed_receipt`, `unsupported_receipt` | Closure is unknown. |
 | `nested_job`, `repository` | Another receipt below the job's top level, or a `.git` entry, was found inside. |
-| `linked`, `other_filesystem`, `foreign_owner` | A link or reparse point, mount, or entry with a different owner than the root was met. Filesystem and owner are compared on macOS and Linux only. |
+| `linked` | A link or, on Windows, a reparse point was met. |
+| `other_filesystem`, `foreign_owner` | An entry has a different device or owner than the root. Compared on macOS and Linux only. |
+| `changed` | The job directory was replaced or removed during inspection. |
+| `too_deep` | Directories are nested more than 48 levels below the job. |
 | `unreadable`, `unsupported_entry` | The job could not be measured completely, or holds a special file. |
 | `not_a_job` | The entry is not a directory. |
 
@@ -434,12 +439,30 @@ Age, names and missing processes are never used. One doubtful entry keeps the
 whole job. A harness that was killed leaves `active` behind, so its job stays
 unknown until the owner settles it.
 
+These conditions refuse the whole root, and `state` says which applied:
+
+- `linked`, `missing`, `denied`, or `unknown` for a path that is not usable.
+- `foreign_owner`: on Linux, the root is not owned by the effective user
+  running the command. Other platforms do not check this yet.
+- `job` or `repository`: the root itself holds `.privr-job.json` or `.git`.
+- `limit`: the root and all its jobs exceed 250,000 entries together.
+- `changed`: the root was replaced during inspection.
+
+The result is a point-in-time snapshot. Each counted job's receipt and
+directory identity are checked again after its walk and once more before the
+totals. File changes inside a job that keeps its closed receipt are not
+detected, nor is anything after the last check. A mount is noticed only when
+its device differs, so a bind mount from the same filesystem is measured as
+part of the job.
+
 JSON schema 1 has `state`, `disposable` (`jobs`, `files`, `logical_bytes`,
 `reclaimable_bytes`), `kept` (`reason`, `entries`), `measurement` and
 `guidance`. `disposable` and `kept` are null unless `state` is `measured`.
-`logical_bytes` counts a hard-linked file once. `reclaimable_bytes` leaves out
-files that also have a name outside the closed jobs. Actual free space can
-still differ. Output never includes paths or job names, and no command deletes
+`logical_bytes` counts a hard-linked file once. `reclaimable_bytes` is the
+allocated size on macOS and Linux, without files that also have a name outside
+the closed jobs. On Windows it is null because allocated size is not read.
+Transparent compression, copy-on-write sharing and snapshots can still make
+the space actually freed smaller. Output never includes paths or job names, and no command deletes
 scratch. The exit code is 0 for any completed inventory, including a missing or
 refused root. Read `state`.
 

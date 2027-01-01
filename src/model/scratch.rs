@@ -32,6 +32,8 @@ pub(crate) enum Kept {
     ForeignOwner,
     #[cfg_attr(not(unix), allow(dead_code))]
     OtherFilesystem,
+    Changed,
+    TooDeep,
     Unreadable,
     UnsupportedEntry,
     NotAJob,
@@ -50,6 +52,8 @@ impl Kept {
             Self::Linked => "linked, or contains a link",
             Self::ForeignOwner => "contains files of another owner",
             Self::OtherFilesystem => "crosses into another filesystem",
+            Self::Changed => "replaced during inspection",
+            Self::TooDeep => "nested too deeply to measure",
             Self::Unreadable => "could not be read completely",
             Self::UnsupportedEntry => "contains a special file",
             Self::NotAJob => "not a job directory",
@@ -107,8 +111,9 @@ pub(crate) struct Disposable {
     pub files: u64,
     /// Each hard-linked file counts once where the platform identifies it.
     pub logical_bytes: u64,
-    /// Excludes files that also have a name outside the disposable jobs.
-    pub reclaimable_bytes: u64,
+    /// Allocated bytes, excluding files that also have a name outside the
+    /// disposable jobs. Null where allocation is not read.
+    pub reclaimable_bytes: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -130,7 +135,10 @@ pub(crate) struct ScratchInventory {
 }
 
 impl ScratchInventory {
-    pub fn new(result: Result<(Disposable, BTreeMap<Kept, u64>), State>) -> Self {
+    pub fn new(
+        measurement: &'static str,
+        result: Result<(Disposable, BTreeMap<Kept, u64>), State>,
+    ) -> Self {
         let (state, disposable, kept) = match result {
             Ok((disposable, kept)) => (
                 State::Measured,
@@ -145,7 +153,7 @@ impl ScratchInventory {
         };
         Self {
             schema: 1,
-            measurement: "Logical file sizes of closed jobs only, receipts included. Reclaimable bytes exclude files hard-linked outside those jobs. Freed disk space can differ.",
+            measurement,
             state,
             disposable,
             kept,
@@ -214,7 +222,7 @@ mod tests {
 
     #[test]
     fn an_unmeasured_root_has_no_totals() {
-        let report = ScratchInventory::new(Err(State::Linked));
+        let report = ScratchInventory::new("Example.", Err(State::Linked));
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["state"], "linked");
         assert!(json["disposable"].is_null());

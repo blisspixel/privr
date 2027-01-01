@@ -754,7 +754,13 @@ fn inspect_scratch_reports_closed_jobs_without_names_or_changes() {
     assert_eq!(json["disposable"]["files"], 2);
     let bytes = receipt("completed").len() + 5;
     assert_eq!(json["disposable"]["logical_bytes"], bytes);
-    assert_eq!(json["disposable"]["reclaimable_bytes"], bytes);
+    // Allocated size depends on the filesystem and is not read on Windows.
+    assert_eq!(
+        json["disposable"]["reclaimable_bytes"].is_u64(),
+        cfg!(unix),
+        "{json}"
+    );
+    assert!(json["disposable"].get("reclaimable_bytes").is_some());
     assert_eq!(
         json["kept"],
         serde_json::json!([{"reason": "active", "entries": 1}])
@@ -762,6 +768,11 @@ fn inspect_scratch_reports_closed_jobs_without_names_or_changes() {
     let (code, text) = run(&["scratch", named]);
     assert_eq!(code, Some(0));
     assert!(text.contains("owner reports the job is active"), "{text}");
+    assert_eq!(
+        text.contains("allocated size is not read on this platform"),
+        cfg!(windows),
+        "{text}"
+    );
 
     let missing = root.join("absent");
     let (code, json) = run(&["scratch", missing.to_str().unwrap(), "--format", "json"]);

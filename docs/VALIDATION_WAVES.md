@@ -304,11 +304,15 @@ arguments, contents or identifying paths belong in a report.
 `privr inspect scratch <ROOT>` implements the inventory side of this table for
 one named root. The [owner receipt](CLI.md#job-scratch-receipts) is the only
 evidence of closure. Synthetic fixtures cover each receipt state, a nested job,
-a repository, links, a special file, the depth limit, and one file shared with
-an active job beside one shared only between closed jobs. The ownership and
-filesystem boundary is unit tested, not exercised with a second account or
-mount. A trial with a real harness that writes receipts is still open, and so
-is removal.
+a repository, links, a special file, an unreadable job, a sparse file, both
+limits, and one file shared with an active job beside one shared only between
+closed jobs. They also reopen and replace a job, and replace the root, during
+inspection. Ownership and filesystem checks are tested with mismatched values,
+not with a second account or mount. The check that the root belongs to the
+person running the command exists on Linux only. Bind mounts within one
+filesystem are not detected, and reclaimable size is not available on Windows.
+A trial with a real harness that writes receipts is still open, and so is
+removal.
 
 Limit opt-in to one workspace or harness root. A folder called `target` is
 insufficient. [Cargo separates final and intermediate paths](https://doc.rust-lang.org/cargo/reference/build-cache.html).

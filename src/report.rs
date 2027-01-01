@@ -2709,7 +2709,10 @@ pub(crate) fn render_scratch(
             writeln!(
                 out,
                 "  Reclaimable   {}",
-                format_byte_size(closed.reclaimable_bytes)
+                closed.reclaimable_bytes.map_or_else(
+                    || "not available, allocated size is not read on this platform".to_owned(),
+                    format_byte_size
+                )
             )?;
         }
         None => writeln!(out, "  Scratch root   {}", report.state.description())?,

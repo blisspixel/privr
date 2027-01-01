@@ -2758,6 +2758,7 @@ mod tests {
             "strict",
             ExposureRecords {
                 avahi: Some(stock),
+                avahi_config_newer: Some(false),
                 ..ExposureRecords::default()
             },
         );
@@ -2771,6 +2772,7 @@ mod tests {
             "strict",
             ExposureRecords {
                 avahi: Some(absent_avahi()),
+                avahi_config_newer: Some(false),
                 ..ExposureRecords::default()
             },
         );
@@ -2783,6 +2785,7 @@ mod tests {
             "strict",
             ExposureRecords {
                 avahi: Some(disabled),
+                avahi_config_newer: Some(false),
                 ..ExposureRecords::default()
             },
         );
@@ -2798,6 +2801,7 @@ mod tests {
             "strict",
             ExposureRecords {
                 avahi: Some(drop_in),
+                avahi_config_newer: Some(false),
                 ..ExposureRecords::default()
             },
         );
@@ -2819,6 +2823,7 @@ mod tests {
                 "strict",
                 ExposureRecords {
                     avahi: Some(layered),
+                    avahi_config_newer: Some(false),
                     ..ExposureRecords::default()
                 },
             );
@@ -2835,6 +2840,7 @@ mod tests {
             "strict",
             ExposureRecords {
                 avahi: Some(empty_layer),
+                avahi_config_newer: Some(false),
                 ..ExposureRecords::default()
             },
         );
@@ -2847,6 +2853,7 @@ mod tests {
             "strict",
             ExposureRecords {
                 avahi: Some(gone),
+                avahi_config_newer: Some(false),
                 ..ExposureRecords::default()
             },
         );
@@ -2859,6 +2866,7 @@ mod tests {
             "strict",
             ExposureRecords {
                 avahi: Some(denied),
+                avahi_config_newer: Some(false),
                 ..ExposureRecords::default()
             },
         );
@@ -3076,6 +3084,7 @@ mod tests {
                 "strict",
                 ExposureRecords {
                     avahi: Some(files),
+                    avahi_config_newer: Some(false),
                     ..ExposureRecords::default()
                 },
             );
@@ -3088,6 +3097,7 @@ mod tests {
             "strict",
             ExposureRecords {
                 avahi: Some(upper),
+                avahi_config_newer: Some(false),
                 ..ExposureRecords::default()
             },
         );

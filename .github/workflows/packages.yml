@@ -150,7 +150,7 @@ jobs:
           cmp target/debug/privr "$installed"
       - name: Uninstall
         run: |
-          brew uninstall privr
+          brew uninstall --force privr
           brew untap blisspixel/privr
           hash -r
           if command -v privr; then exit 1; fi

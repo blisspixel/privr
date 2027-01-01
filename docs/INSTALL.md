@@ -133,7 +133,7 @@ a little after it is published.
 
 | Installed with | Update | Uninstall |
 |---|---|---|
-| Homebrew | `brew update && brew upgrade privr` | `brew uninstall privr`, then `brew untap blisspixel/privr` |
+| Homebrew | `brew update && brew upgrade privr` | `brew uninstall --force privr`, then `brew untap blisspixel/privr` |
 | Scoop | `scoop update; scoop update privr` | `scoop uninstall privr` |
 | WinGet, from a checkout | `git pull`, then `winget install --manifest packaging/winget` | `winget uninstall --name privr --exact` |
 

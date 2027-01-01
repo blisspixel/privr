@@ -80,9 +80,6 @@
       }
     }
   },
-  "text": {
-    "HKLM|SOFTWARE\\Policies\\Microsoft\\Windows\\AppCompat|DisableInventory#native": "\u0001"
-  },
   "recorded": {
     "state": "disabled",
     "source": "local_policy",

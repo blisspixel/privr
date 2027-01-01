@@ -80,9 +80,6 @@
       }
     }
   },
-  "text": {
-    "HKCU|Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager|SilentInstalledAppsEnabled#native": "\u0001"
-  },
   "recorded": {
     "state": "enabled",
     "source": "user",

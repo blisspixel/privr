@@ -95,10 +95,6 @@
       }
     }
   },
-  "text": {
-    "HKCU|Software\\Microsoft\\InputPersonalization|RestrictImplicitInkCollection#native": "",
-    "HKCU|Software\\Microsoft\\InputPersonalization|RestrictImplicitTextCollection#native": ""
-  },
   "recorded": {
     "state": "enabled",
     "source": "user",

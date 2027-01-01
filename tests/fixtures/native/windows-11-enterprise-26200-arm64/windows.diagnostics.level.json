@@ -80,9 +80,6 @@
       }
     }
   },
-  "text": {
-    "HKLM|SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection|AllowTelemetry#native": ""
-  },
   "recorded": {
     "state": "security",
     "source": "group_policy",

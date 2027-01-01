@@ -80,9 +80,6 @@
       }
     }
   },
-  "text": {
-    "HKCU|Software\\Microsoft\\Windows\\CurrentVersion\\Privacy|TailoredExperiencesWithDiagnosticDataEnabled#native": "\u0002"
-  },
   "recorded": {
     "state": "enabled",
     "source": "user",

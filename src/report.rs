@@ -2144,16 +2144,26 @@ pub struct ReportComparison {
 impl ReportComparison {
     /// Change-only exit code for `privr check --since-baseline`:
     /// - `3` when incomplete, visibility was lost, or prior controls were removed
-    /// - `1` when one or more controls regressed from pass to drift
-    /// - `0` when complete with zero regressions (even if standing drift exists)
+    /// - `1` when a control drifts that did not drift in the baseline
+    /// - `0` when complete with no such control (even if standing drift exists)
     pub fn since_baseline_exit_code(&self) -> i32 {
         if !self.complete || !self.lost_visibility.is_empty() || !self.removed.is_empty() {
             3
-        } else if !self.regressions.is_empty() {
+        } else if !self.regressions.is_empty() || self.new_drift() > 0 {
             1
         } else {
             0
         }
+    }
+
+    /// Controls that drift now and were neither passing nor drifting before,
+    /// such as unknown, review, not applicable or absent ones.
+    fn new_drift(&self) -> usize {
+        self.newly_applicable
+            .iter()
+            .chain(&self.other_changes)
+            .filter(|delta| delta.current_outcome == Outcome::Drift)
+            .count()
     }
 }
 
@@ -2293,23 +2303,16 @@ pub fn compare_reports(prior: &Report, current: &Report) -> ReportComparison {
     }
 
     let complete = current.complete && lost_visibility.is_empty() && removed.is_empty();
-    let verdict = Verdict::for_comparison(
-        complete,
-        lost_visibility.len(),
-        removed.len(),
-        regressions.len(),
-        unchanged_drift,
-    );
     let baseline_age_secs =
         crate::baseline::compute_baseline_age_secs(&prior.timestamp, &current.timestamp);
 
-    ReportComparison {
+    let mut comparison = ReportComparison {
         schema: SCHEMA,
         complete,
         mode: None,
-        status: verdict.status,
-        statement: verdict.statement.to_owned(),
-        next: verdict.next.to_owned(),
+        status: ReportStatus::Incomplete,
+        statement: String::new(),
+        next: String::new(),
         baseline_age_secs,
         current_status: Some(current.status),
         current_drift: Some(current.summary.drift),
@@ -2339,7 +2342,19 @@ pub fn compare_reports(prior: &Report, current: &Report) -> ReportComparison {
         unchanged_pass,
         unchanged_drift,
         other_changes,
-    }
+    };
+    let verdict = Verdict::for_comparison(
+        comparison.complete,
+        comparison.lost_visibility.len(),
+        comparison.removed.len(),
+        comparison.regressions.len(),
+        comparison.new_drift(),
+        comparison.unchanged_drift,
+    );
+    comparison.status = verdict.status;
+    comparison.statement = verdict.statement.to_owned();
+    comparison.next = verdict.next.to_owned();
+    comparison
 }
 
 /// Compare a current check report against a saved opt-in baseline using
@@ -2352,6 +2367,7 @@ pub fn compare_since_baseline(prior: &Report, current: &Report) -> ReportCompari
         comparison.lost_visibility.len(),
         comparison.removed.len(),
         comparison.regressions.len(),
+        comparison.new_drift(),
         comparison.unchanged_drift,
     );
     comparison.status = verdict.status;
@@ -2661,6 +2677,7 @@ pub fn render_comparison(ui: &Ui, comparison: &ReportComparison) -> String {
             comparison.lost_visibility.len(),
             comparison.removed.len(),
             comparison.regressions.len(),
+            comparison.new_drift(),
             comparison.unchanged_drift,
         )
         .statement
@@ -4534,6 +4551,50 @@ mod tests {
         assert!(rendered.contains("Lost Visibility (1 previously established controls"));
         assert!(rendered.contains("Removed Controls (1 absent from current report)"));
         assert!(rendered.contains("1 lost visibility, 1 removed"));
+    }
+
+    #[test]
+    fn drift_the_prior_report_had_not_established_never_reads_as_matching_policy() {
+        use crate::model::outcome::ObservationBasis;
+        let result = |outcome| {
+            synthetic_result(
+                "windows.advertising.id",
+                outcome,
+                None,
+                ObservationBasis::Established,
+                None,
+                None,
+                true,
+            )
+        };
+        let mut current = empty_report();
+        current.complete = true;
+        current.results = vec![result(Outcome::Drift)];
+        current.summary = Summary::of(&current.results);
+        for before in [
+            None,
+            Some(Outcome::Unknown),
+            Some(Outcome::NotChecked),
+            Some(Outcome::Error),
+            Some(Outcome::Review),
+            Some(Outcome::NotApplicable),
+            Some(Outcome::NotSelected),
+        ] {
+            let mut prior = empty_report();
+            prior.results = before.map(result).into_iter().collect();
+            for comparison in [
+                compare_reports(&prior, &current),
+                compare_since_baseline(&prior, &current),
+            ] {
+                assert_eq!(comparison.status, ReportStatus::Drift, "{before:?}");
+                assert!(
+                    comparison.statement.contains("had not established"),
+                    "{before:?}: {}",
+                    comparison.statement
+                );
+                assert_eq!(comparison.since_baseline_exit_code(), 1, "{before:?}");
+            }
+        }
     }
 
     #[test]

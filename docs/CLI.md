@@ -110,7 +110,7 @@ It never reads clipboard contents or assumes which mode was saved.
   writes nothing.
 - `--since-baseline <file>` runs a fresh read-only check against a saved
   reduced baseline or schema 2/3 report using change-only exit codes (`0` when
-  complete with zero regressions even with standing drift, `1` on regression,
+  complete with no new drift even with standing drift, `1` on new drift,
   `2` on invalid/incompatible/cross-platform baseline, `3` when incomplete or
   visibility was lost), while always reporting current status, standing drift
   count, and baseline age.

@@ -152,50 +152,66 @@ probe file under validated storage.
 
 ## Approval
 
-Every MCP mutation path requires a server started with `--allow-apply`.
+Every MCP mutation path requires a server started with `--allow-apply`. A
+`yes: true` argument comes from the caller, so it is not the person's consent
+and never skips a form.
 
-`privr_clean` without a preview, with or without `trim`, always asks the
-person when the request is a 2026-07-28 request whose client capabilities
-declare form elicitation (`"elicitation": {}` or
-`"elicitation": {"form": {}}`). The call returns an `InputRequiredResult` with
-one `elicitation/create` form request under the key `privr_clean_confirm`.
-Its message is the cleanup preview: selected target IDs, file counts, bytes,
-permanent deletion, and the limit that files held open by running applications
-are skipped. With `trim`, it also shows the TRIM check and states that TRIM
-makes deleted data unrecoverable. The form has one boolean field, `confirm`.
-The `requestState` is opaque, expires after ten minutes, is protected by an
-HMAC keyed per server process, and binds a digest of the target set that would
-run, the selected counts, bytes and skip reasons per target, the TRIM
-status and the `control`, `category`, `accept_risk`, `polite` and `trim`
-arguments. The server rescans before accepting. A changed estimate asks
-again. Equal totals cannot identify individual files or rule out a concurrent
-writer. The form explicitly states whether TRIM was requested.
+| Call | Client declares form elicitation | Client does not |
+|---|---|---|
+| `privr_apply`, `privr_rollback`, `privr_history` with `purge: true` | The person confirms in the form | Refused, with the CLI command the person can run |
+| `privr_clean` with `dry_run: false`, with or without `trim` | The person confirms in the form | Requires `yes: true`. Show the person the preview and ask before setting it |
+
+A request declares form elicitation when it is a 2026-07-28 request whose
+client capabilities hold `"elicitation": {}` or
+`"elicitation": {"form": {}}`. Previews, plans, history listing, and calls with
+nothing to change never ask.
+
+The call returns an `InputRequiredResult` with one `elicitation/create` form
+request under the key `privr_clean_confirm`, `privr_apply_confirm`,
+`privr_rollback_confirm`, or `privr_history_confirm`. The form has one boolean
+field, `confirm`. Its message states the plan computed for that call:
+
+- **Apply:** each setting with its ID, current and desired state, whether it
+  needs administrator rights, whether privr can undo it, and its tradeoff, plus
+  the number of differing settings left out.
+- **Rollback:** each setting to restore, its current state, and that restoring
+  can turn sharing back on.
+- **History purge:** the number of records and how many hold values that undo
+  needs. Deletion is permanent.
+- **Clean:** the cleanup preview with selected target IDs, file counts, bytes,
+  permanent deletion, and the limit that files held open by running
+  applications are skipped. It always states whether TRIM was requested. With
+  `trim` it also shows the TRIM check and states that TRIM makes deleted data
+  unrecoverable.
 
 The client retries the same call with `inputResponses` and the echoed
-`requestState`. The clean runs only when the answer is `accept` with
-`confirm: true`, the state verifies, and a fresh selection produces the same
-digest. `decline`, `cancel`, or `confirm: false` return `isError: true` and
-remove nothing. A missing, forged, expired, already used, or stale state, or a
-changed target set or filter, returns a new form instead of cleaning. A
-`yes: true` argument does not skip the form. The confirmed clean uses the same
-executor and journal as every other clean. privr trusts the client to show
-the form to the person and return their answer, for this operation and no
-other.
+`requestState`. The change runs only when the answer is `accept` with
+`confirm: true`, the state verifies, and the plan recomputed on the retry has
+the same digest. `decline`, `cancel`, or `confirm: false` return
+`isError: true` and change nothing. A missing, forged, expired, already used,
+or stale state, or changed arguments, returns a new form and changes nothing.
 
-Every other mutation path, and every client that does not declare form
-elicitation, requires an explicit `yes: true` tool argument. That argument
-comes from the caller, so show the person the plan, cleanup preview, or
-history and ask them before setting it. This covers `privr_apply`,
-`privr_rollback`, and `privr_history` purge, which never elicit, and
-`privr_clean`, with or without `trim`, for a client without form
-elicitation. History purge and cleanup deletion are permanent. Apply also
-enforces the risk and elevation requirements for the selected controls.
+The `requestState` is opaque, expires after ten minutes, works once, and is
+protected by an HMAC keyed per server process. It binds the tool, its
+arguments, and the plan. For a clean that is the target set, the counts, bytes
+and skip reasons per target, and the TRIM status. Equal totals cannot identify
+individual files or rule out a concurrent writer. For apply it is each setting
+with its current and desired state. For rollback it is the recorded operations
+and the current state of each setting. For a purge it is the content of the
+records.
+
+privr trusts the client to show the form to the person and return their answer.
+Apply also enforces the risk and elevation requirements for the selected
+controls. With `elevate: true` the administrator process receives only the
+approved control IDs, and the system may ask for its own approval. Rollback
+over MCP never elevates: when the server is not elevated, a selection holding
+a machine setting is refused before anything is restored, with the CLI command
+to run.
 
 [Decision 8](DECISIONS.md#8-mutating-tools-are-absent-unless-explicitly-enabled)
-describes the release requirement for a separate terminal-originated approval
-token and the scoped exception for elicited cleanup
-([issue 88](https://github.com/blisspixel/privr/issues/88)). The CLI supports
-interactive section approval and noninteractive `--yes`.
+records the exception that accepts a form answer in place of a terminal
+([issue 88](https://github.com/blisspixel/privr/issues/88)). The flow is tested
+with a scripted client and synthetic settings, not yet in a shipping host.
 
 ## Token budget
 

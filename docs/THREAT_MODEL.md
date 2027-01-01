@@ -83,8 +83,9 @@ The boundary is therefore drawn so that persuasion cannot cross it:
   started to expose them. A tool that is not present cannot be invoked, cannot be
   described persuasively, and cannot appear in injected text as an available
   capability.
-- The confirmation token required to apply cannot be obtained through any tool
-  call. It originates from a terminal on the machine being changed.
+- Approval to apply cannot be supplied through any tool argument. It comes from
+  the person, in a terminal on the machine being changed or in a form their own
+  MCP client shows them. A client without forms is refused.
 - Approval is per section and per named control. There is no blanket approval
   reachable through the agent interface.
 - A caller may select from an enumerated plan. It may never synthesize a change,
@@ -133,8 +134,10 @@ Mitigations:
 
 - mutating tools are absent from tool discovery unless explicitly enabled, so in
   the default configuration there is no capability to induce;
-- the confirmation token cannot be obtained through any tool call and originates
-  from a terminal on the machine being changed;
+- approval to apply, roll back, or purge history comes from the person, in a
+  terminal or in a form their MCP client shows, and no tool argument replaces
+  it. The form's receipt is bound to the exact plan, expires, and works once.
+  A client that fabricates the person's answer is outside this boundary;
 - approval is per section and per named control, with no blanket grant reachable
   through the interface;
 - security tradeoffs and irreversible erasure require the specific control to be
@@ -460,7 +463,8 @@ The design and review process must reject:
   management payload rather than from the setting itself;
 - a mutating agent tool exposed by default, or a dry-run flag on a mutating tool
   where a separate read tool belongs;
-- a confirmation an agent can obtain without the operator touching the machine;
+- a confirmation for apply, rollback, or history purge that an agent can supply
+  without the person answering in a terminal or client form;
 - an aggregate that improves because controls became unreadable;
 - an installer that requests elevation or changes a setting;
 - a scheduled maintenance job that commits catalogue content, alters a risk or
@@ -488,7 +492,7 @@ The design and review process must reject:
   policy, lint, import-table assertion on linked library names, and runtime
   isolation rather than asserted;
 - agent-interface tests proving mutating tools are absent from discovery by
-  default and that no tool call can yield a confirmation token;
+  default and that no tool argument can stand in for the person's answer;
 - false-pass guards asserting that every state which must not be reported as
   compliant is not, including edition-gated values, enforcement-mechanism-only
   reads, and writes that report success without committing;

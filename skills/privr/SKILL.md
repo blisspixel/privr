@@ -52,10 +52,14 @@ Start `privr mcp` without write access. Prefer the narrowest query.
 - `privr_rollback` requests restoration of a recorded transaction by ID.
 
 This launch mode also enables history purge and non-preview cleanup.
-Show the exact plan or preview and get explicit approval before any mutation,
-including elevation, permanent deletion or TRIM. Require `yes: true` where
-applicable. A cleanup confirmation form must be answered by the person and
-cannot be skipped with a flag. History purge can remove rollback records.
+Show the exact plan or preview before requesting any mutation, including
+elevation, permanent deletion or TRIM. Apply, rollback and history purge then
+ask the person in the client's own confirmation form. The person must answer
+it, and `yes: true` neither skips it nor counts as consent. Without form
+support these calls are refused with a command. Give that command to the person
+to run. Do not run it for them. Cleanup uses the same form and needs
+`yes: true` only when the client has no form support. Set it only after the
+person approves the preview. History purge can remove rollback records.
 Never promise that deleted files can be restored. Check results after changes.
 
 ## CLI alternatives

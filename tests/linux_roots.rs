@@ -713,7 +713,10 @@ fn mcp_reads_remain_available_and_journal_consumers_refuse_unsafe_storage() {
     let input: String = [
         serde_json::json!({"jsonrpc":"2.0", "id":1, "method":"tools/list"}),
         serde_json::json!({"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{"name":"privr_history"}}),
-        serde_json::json!({"jsonrpc":"2.0", "id":3, "method":"tools/call", "params":{"name":"privr_apply","arguments":{"yes":true}}}),
+        serde_json::json!({"jsonrpc":"2.0", "id":3, "method":"tools/call", "params":{"name":"privr_apply", "_meta":{
+            "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{}}}
+        }}}),
         serde_json::json!({"jsonrpc":"2.0", "id":4, "method":"tools/call", "params":{"name":"privr_clean"}}),
         serde_json::json!({"jsonrpc":"2.0", "id":5, "method":"tools/call", "params":{"name":"privr_clean","arguments":{"dry_run":true}}}),
         serde_json::json!({"jsonrpc":"2.0", "id":6, "method":"tools/call", "params":{"name":"privr_check"}}),

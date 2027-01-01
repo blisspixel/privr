@@ -12,9 +12,10 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Read, Write};
 
 use crate::cli::Profile;
-use crate::model::posture::{FrictionTier, WorkloadPersona};
 
 mod clean_confirm;
+mod confirm;
+mod settings;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const ANNOTATED_PROTOCOL_VERSION: &str = "2025-11-25";
@@ -25,33 +26,11 @@ const SERVER_NAME: &str = "privr";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_MCP_LINE_BYTES: usize = 2 * 1024 * 1024;
 
-#[derive(Debug, Eq, PartialEq)]
-enum ElevationDecision {
-    NotRequired,
-    Defer,
-    Refuse,
-}
+/// Every host operation a mutating tool can reach. The live implementation is
+/// the running machine; tests substitute disposable state.
+trait ToolHost: clean_confirm::CleanHost + settings::SettingsHost {}
 
-fn automatic_elevation_decision(
-    control: &crate::catalog::Control,
-    result: &crate::model::outcome::ControlResult,
-    elevated: bool,
-    explicit: bool,
-) -> ElevationDecision {
-    use crate::model::outcome::{Outcome, Remediation};
-    if elevated
-        || !control.requires_elevation()
-        || control.apply.is_none()
-        || result.outcome != Outcome::Drift
-        || result.remediation != Remediation::Automatic
-    {
-        ElevationDecision::NotRequired
-    } else if explicit {
-        ElevationDecision::Refuse
-    } else {
-        ElevationDecision::Defer
-    }
-}
+impl<T: clean_confirm::CleanHost + settings::SettingsHost> ToolHost for T {}
 
 /// Run the stdio MCP server loop until stdin closes or an unrecoverable IO error occurs.
 pub fn run_stdio(allow_apply: bool, input: impl BufRead, out: impl Write, err: impl Write) -> i32 {
@@ -195,7 +174,7 @@ fn handle_message_with_check_context(
         err,
         check_context,
         version,
-        &clean_confirm::LiveCleanHost,
+        &clean_confirm::LiveHost,
     )
 }
 
@@ -223,7 +202,7 @@ fn handle_message_with_host(
     _err: &mut impl Write,
     check_context: Option<&crate::catalog::Context>,
     version: &mut &'static str,
-    clean_host: &dyn clean_confirm::CleanHost,
+    tool_host: &dyn ToolHost,
 ) -> Option<Value> {
     let Some(obj) = req.as_object() else {
         return Some(invalid_request(
@@ -322,8 +301,8 @@ fn handle_message_with_host(
             req.get("params"),
             allow_apply,
             check_context,
-            modern && clean_confirm::declares_form_elicitation(&meta[CAPABILITIES_KEY]),
-            clean_host,
+            modern && confirm::declares_form_elicitation(&meta[CAPABILITIES_KEY]),
+            tool_host,
         ),
         "resources/list" if !modern => Ok(json!({ "resources": [] })),
         "prompts/list" if !modern => Ok(json!({ "prompts": [] })),
@@ -588,18 +567,18 @@ fn handle_tools_list(allow_apply: bool) -> Value {
         }),
         json!({
             "name": "privr_history",
-            "description": "Show chronological transaction history of applied changes, or purge transaction records.",
+            "description": "Show chronological transaction history of applied changes, or purge transaction records. A purge needs --allow-apply and asks the person to confirm in the client; without form elicitation it is refused with the command the person can run.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "purge": {
                         "type": "boolean",
-                        "description": "Purge and destroy all saved transaction history files (requires --allow-apply and 'yes': true)",
+                        "description": "Purge and destroy all saved transaction history files (requires --allow-apply and the person's confirmation in the client)",
                         "default": false
                     },
                     "yes": {
                         "type": "boolean",
-                        "description": "Explicit confirmation to purge transaction history"
+                        "description": "Accepted for compatibility and never treated as consent. The person confirms in the client."
                     }
                 }
             }
@@ -654,7 +633,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
     if allow_apply {
         tools.push(json!({
             "name": "privr_apply",
-            "description": "Apply and verify supported changes for drifted controls, recording prior values in the transaction journal.",
+            "description": "Apply and verify supported changes for drifted controls, recording prior values in the transaction journal. Show the person the plan first. The person confirms the exact changes in the client's form; a client without form elicitation is refused with the command the person can run.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -684,7 +663,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     },
                     "yes": {
                         "type": "boolean",
-                        "description": "Explicit confirmation to apply changes"
+                        "description": "Accepted for compatibility and never treated as consent. The person confirms in the client."
                     },
                     "control": {
                         "type": "string",
@@ -698,14 +677,13 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                         "type": "boolean",
                         "description": "Request elevation (UAC on Windows, sudo on Unix) to apply machine-scope changes in-place"
                     }
-                },
-                "required": ["yes"]
+                }
             }
         }));
 
         tools.push(json!({
             "name": "privr_rollback",
-            "description": "Restore prior settings recorded in a transaction journal.",
+            "description": "Restore prior settings recorded in a transaction journal. The person confirms the exact restoration in the client's form; a client without form elicitation is refused with the command the person can run.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -719,10 +697,10 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     },
                     "yes": {
                         "type": "boolean",
-                        "description": "Explicit confirmation to rollback"
+                        "description": "Accepted for compatibility and never treated as consent. The person confirms in the client."
                     }
                 },
-                "required": ["transaction_id", "yes"]
+                "required": ["transaction_id"]
             }
         }));
     }
@@ -741,8 +719,8 @@ fn handle_tools_call_with_check_context(
         params,
         allow_apply,
         check_context,
-        false,
-        &clean_confirm::LiveCleanHost,
+        true,
+        &clean_confirm::LiveHost,
     )
 }
 
@@ -751,7 +729,7 @@ fn handle_tools_call(
     allow_apply: bool,
     check_context: Option<&crate::catalog::Context>,
     form_elicitation: bool,
-    clean_host: &dyn clean_confirm::CleanHost,
+    tool_host: &dyn ToolHost,
 ) -> Result<Value, (i64, String)> {
     let params = params.ok_or((-32602, "Missing params".to_owned()))?;
     let name = params
@@ -773,7 +751,7 @@ fn handle_tools_call(
         Some(Value::String(state)) => Some(state.as_str()),
         Some(_) => return Err((-32602, "requestState must be a string".to_owned())),
     };
-    let elicitation = clean_confirm::Elicitation {
+    let elicitation = confirm::Elicitation {
         form: form_elicitation,
         responses,
         state,
@@ -785,7 +763,7 @@ fn handle_tools_call(
         allow_apply,
         check_context,
         elicitation,
-        clean_host,
+        tool_host,
     ) {
         Err((-32600 | -32602, message)) => tool_error(message),
         response => response,
@@ -797,8 +775,8 @@ fn dispatch_tool(
     arguments: Value,
     allow_apply: bool,
     check_context: Option<&crate::catalog::Context>,
-    elicitation: clean_confirm::Elicitation<'_>,
-    clean_host: &dyn clean_confirm::CleanHost,
+    elicitation: confirm::Elicitation<'_>,
+    tool_host: &dyn ToolHost,
 ) -> Result<Value, (i64, String)> {
     match name {
         "privr_status" => {
@@ -1129,488 +1107,15 @@ fn dispatch_tool(
             }
             audit_tool_result(&report)
         }
-        "privr_apply" => {
-            if !allow_apply {
-                return tool_error(
-                    "Tool 'privr_apply' is not available. The server must be launched with --allow-apply.".to_owned(),
-                );
-            }
-            let confirmed = optional_bool(&arguments, "yes")?.unwrap_or(false);
-            if !confirmed {
-                return tool_error(
-                    "Confirmation required: 'yes': true must be provided to apply changes."
-                        .to_owned(),
-                );
-            }
-            let filter = optional_str(&arguments, "control")?;
-            let section_filter = optional_str(&arguments, "section")?;
-            let elevate = optional_bool(&arguments, "elevate")?.unwrap_or(false);
-            let policy_arg = optional_str(&arguments, "policy")?;
-            let inline_policy = policy_arg.is_some_and(is_inline_policy);
-            let loaded_policy = policy_arg.map(load_mcp_policy).transpose()?;
-            let accept_risk = optional_string_list(&arguments, "accept_risk")?;
-
-            let profile_arg = optional_str(&arguments, "profile")?;
-            let workload_arg = optional_str(&arguments, "workload")?;
-            let has_profile_arg = profile_arg.is_some();
-            let has_workload_arg = workload_arg.is_some();
-
-            let workload = workload_arg.map(parse_workload).transpose()?;
-            let max_friction = optional_str(&arguments, "max_friction")?
-                .map(parse_max_friction)
-                .transpose()?;
-
-            let (workload, max_friction) =
-                if !has_profile_arg && !has_workload_arg && loaded_policy.is_none() {
-                    (Some(WorkloadPersona::General), max_friction)
-                } else {
-                    (workload, max_friction)
-                };
-
-            let profile_val = if let Some(pol) = &loaded_policy {
-                pol.extends
-            } else {
-                parse_profile(profile_arg.unwrap_or("strict"))?
-            };
-
-            let discovered_host;
-            let host = match check_context {
-                Some(ctx) => ctx.host,
-                None => {
-                    discovered_host = crate::platform::discover();
-                    &discovered_host
-                }
-            };
-            let is_elevated = host.elevated == crate::model::host::Fact::Known(true);
-            let default_context = crate::catalog::Context::live(host);
-            let context = check_context.unwrap_or(&default_context);
-            let all_controls = crate::catalog::all();
-
-            let profile_name = if let Some(pol) = &loaded_policy {
-                format!("custom (extends {})", pol.extends)
-            } else if let Some(w) = workload {
-                format!("workload:{}", w.as_str())
-            } else {
-                profile_val.as_str().to_owned()
-            };
-
-            let today = crate::policy::today_iso();
-
-            let recommended_ids: Option<std::collections::BTreeSet<String>> = workload.map(|w| {
-                all_controls
-                    .iter()
-                    .filter(|c| {
-                        crate::engine::recommend::is_control_recommended_for_workload(
-                            &c.spec,
-                            w,
-                            max_friction,
-                        )
-                    })
-                    .map(|c| c.spec.id.clone())
-                    .collect()
-            });
-
-            let requires_elevation = all_controls.iter().any(|c| {
-                if !control_selected(&c.spec.id, filter) {
-                    return false;
-                }
-                if let Some(s) = section_filter
-                    && !c.spec.section.eq_ignore_ascii_case(s)
-                    && !c
-                        .spec
-                        .section
-                        .to_ascii_lowercase()
-                        .starts_with(&s.to_ascii_lowercase())
-                {
-                    return false;
-                }
-                if !c.spec.requires_elevation || c.apply.is_none() {
-                    return false;
-                }
-                let override_opt = loaded_policy
-                    .as_ref()
-                    .and_then(|pol| pol.controls.get(&c.spec.id));
-                let mut spec_clone = c.spec.clone();
-                crate::policy::apply_desired_override(&mut spec_clone, override_opt);
-                let mode = if let Some(ov) = override_opt
-                    && let Some(m) = ov.mode
-                {
-                    m
-                } else if filter.is_some()
-                    || recommended_ids
-                        .as_ref()
-                        .is_some_and(|recs| recs.contains(&c.spec.id))
-                    || (recommended_ids.is_none() && c.spec.min_profile <= profile_val)
-                {
-                    crate::engine::evaluate::Mode::Enforce
-                } else {
-                    crate::engine::evaluate::Mode::Ignore
-                };
-                if mode == crate::engine::evaluate::Mode::Ignore
-                    || spec_clone.applicability.resolve(host).applies
-                        != crate::model::applicability::Applies::Yes
-                {
-                    return false;
-                }
-                let resolution = c.observe(context);
-                let exception = if let Some(pol) = &loaded_policy {
-                    if let Some(ex) = pol.exceptions.iter().find(|e| e.control == c.spec.id) {
-                        if resolution.state.as_ref().map(|s| s.0.as_str()) == Some(&ex.accepted) {
-                            ex.status(&today)
-                        } else {
-                            crate::model::outcome::Exception::None
-                        }
-                    } else {
-                        crate::model::outcome::Exception::None
-                    }
-                } else {
-                    crate::model::outcome::Exception::None
-                };
-                let eval = crate::engine::evaluate::evaluate(
-                    &spec_clone,
-                    mode,
-                    &resolution,
-                    host,
-                    exception,
-                );
-                eval.outcome == crate::model::outcome::Outcome::Drift
-                    && eval.exception != crate::model::outcome::Exception::Active
-                    && eval.remediation == crate::model::outcome::Remediation::Automatic
-            });
-
-            let requests_elevation = elevate && !is_elevated && requires_elevation;
-            if requests_elevation && inline_policy {
-                return tool_error(
-                    "Elevated apply does not support inline policies; write the custom policy to a file and pass its path as 'policy'."
-                        .to_owned(),
-                );
-            }
-
-            #[cfg(test)]
-            assert!(
-                check_context.is_none(),
-                "recorded MCP apply tests must stop before elevation or journal creation"
-            );
-
-            let journal_root = match crate::journal::transactions_dir() {
-                Ok(root) => root,
-                Err(error) => return tool_error(error.to_string()),
-            };
-
-            if requests_elevation {
-                let temp_file =
-                    crate::platform::elevation::generate_elevated_output_path("privr-mcp-elev");
-
-                let owned_args = build_elevated_mcp_apply_args(
-                    workload,
-                    max_friction,
-                    policy_arg,
-                    has_profile_arg.then_some(profile_val),
-                    &accept_risk,
-                    filter,
-                    section_filter,
-                );
-                let child_args: Vec<&str> = owned_args.iter().map(String::as_str).collect();
-
-                let res = crate::platform::elevation::run_elevated(&child_args, Some(&temp_file));
-                let _ = std::fs::remove_file(&temp_file);
-
-                match res {
-                    crate::platform::elevation::ElevationResult::Success { exit_code, output } => {
-                        if exit_code == 0 {
-                            return tool_success(output);
-                        }
-                        return tool_error(format!(
-                            "Elevated apply exited with code {exit_code}: {output}"
-                        ));
-                    }
-                    crate::platform::elevation::ElevationResult::Cancelled => {
-                        return tool_error("Elevation request was cancelled by user.".to_owned());
-                    }
-                    crate::platform::elevation::ElevationResult::Failed(e) => {
-                        return tool_error(format!("Elevation failed: {e}"));
-                    }
-                }
-            }
-
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default();
-            let timestamp = crate::report::format_rfc3339_utc(std::time::SystemTime::now());
-            let tx_id = format!("tx-{}-{}", now.as_nanos(), std::process::id());
-            let mut journal = crate::journal::TransactionJournal {
-                schema: crate::journal::JOURNAL_SCHEMA,
-                cleanup: None,
-                transaction_id: tx_id.clone(),
-                timestamp: timestamp.clone(),
-                platform: host.platform.as_str().to_owned(),
-                profile: profile_name.clone(),
-                operations: Vec::new(),
-            };
-
-            // Verify journal storage is writable before mutating system state.
-            if let Err(e) = crate::journal::initialize_transaction(&journal_root, &journal) {
-                return tool_error(format!("Failed to initialize transaction journal: {e}"));
-            }
-
-            let mut unautomated_drift = 0;
-            let mut managed_withheld = 0;
-            let mut requires_elevation_drift = 0;
-
-            for c in &all_controls {
-                if !control_selected(&c.spec.id, filter) {
-                    continue;
-                }
-                if let Some(s) = section_filter
-                    && !c.spec.section.eq_ignore_ascii_case(s)
-                    && !c
-                        .spec
-                        .section
-                        .to_ascii_lowercase()
-                        .starts_with(&s.to_ascii_lowercase())
-                {
-                    continue;
-                }
-                let override_opt = loaded_policy
-                    .as_ref()
-                    .and_then(|pol| pol.controls.get(&c.spec.id));
-                let mut spec_clone = c.spec.clone();
-                crate::policy::apply_desired_override(&mut spec_clone, override_opt);
-                let mode = if let Some(ov) = override_opt
-                    && let Some(m) = ov.mode
-                {
-                    m
-                } else if filter.is_some()
-                    || recommended_ids
-                        .as_ref()
-                        .is_some_and(|recs| recs.contains(&c.spec.id))
-                    || (recommended_ids.is_none() && c.spec.min_profile <= profile_val)
-                {
-                    crate::engine::evaluate::Mode::Enforce
-                } else {
-                    crate::engine::evaluate::Mode::Ignore
-                };
-                let resolution = if mode == crate::engine::evaluate::Mode::Ignore
-                    || spec_clone.applicability.resolve(host).applies
-                        != crate::model::applicability::Applies::Yes
-                {
-                    crate::engine::evaluate::Resolution::skipped()
-                } else {
-                    c.observe(context)
-                };
-                let exception = if let Some(pol) = &loaded_policy {
-                    if let Some(ex) = pol.exceptions.iter().find(|e| e.control == c.spec.id) {
-                        if resolution.state.as_ref().map(|s| s.0.as_str()) == Some(&ex.accepted) {
-                            ex.status(&today)
-                        } else {
-                            crate::model::outcome::Exception::None
-                        }
-                    } else {
-                        crate::model::outcome::Exception::None
-                    }
-                } else {
-                    crate::model::outcome::Exception::None
-                };
-                let eval = crate::engine::evaluate::evaluate(
-                    &spec_clone,
-                    mode,
-                    &resolution,
-                    host,
-                    exception,
-                );
-                if eval.outcome == crate::model::outcome::Outcome::Drift {
-                    if eval.exception == crate::model::outcome::Exception::Active {
-                        continue;
-                    }
-                    let is_risk_accepted =
-                        accept_risk.iter().any(|r| r == "all" || r == &c.spec.id);
-                    if c.spec.friction >= FrictionTier::Tier2WorkflowAltering && !is_risk_accepted {
-                        unautomated_drift += 1;
-                        continue;
-                    }
-                    if eval.remediation == crate::model::outcome::Remediation::Automatic
-                        && c.apply.is_some()
-                    {
-                        match automatic_elevation_decision(c, &eval, is_elevated, filter.is_some())
-                        {
-                            ElevationDecision::Refuse => {
-                                if journal.operations.is_empty()
-                                    && let Ok(root) = crate::journal::transactions_dir()
-                                {
-                                    let _ =
-                                        std::fs::remove_file(root.join(format!("{tx_id}.json")));
-                                }
-                                let how = if cfg!(windows) {
-                                    "run privr as Administrator"
-                                } else {
-                                    "run privr with sudo"
-                                };
-                                return tool_error(format!(
-                                    "Control '{}' requires administrative privileges ({how}).",
-                                    c.spec.id
-                                ));
-                            }
-                            ElevationDecision::Defer => {
-                                requires_elevation_drift += 1;
-                                continue;
-                            }
-                            ElevationDecision::NotRequired => {}
-                        }
-
-                        if let Err(e) = journal.apply_operation(
-                            &c.spec.id,
-                            crate::journal::save_transaction,
-                            |prepare| c.apply_verified(context, prepare),
-                        ) {
-                            return tool_error(format!(
-                                "Failed to apply {}: {e}. Applied {} prior changes (tx: {}).",
-                                c.spec.id,
-                                journal.operations.iter().filter(|op| op.verified).count(),
-                                tx_id
-                            ));
-                        }
-                    } else {
-                        unautomated_drift += 1;
-                        if crate::report::withheld_by_management(&eval) {
-                            managed_withheld += 1;
-                        }
-                    }
-                }
-            }
-
-            if journal.operations.is_empty()
-                && let Ok(root) = crate::journal::transactions_dir()
-            {
-                let _ = std::fs::remove_file(root.join(format!("{tx_id}.json")));
-            }
-
-            let mut report = json!({
-                "schema": 1,
-                "profile": profile_name,
-                "workload": workload.map(|w| w.as_str()),
-                "platform": host.platform.as_str(),
-                "transaction_id": if journal.operations.is_empty() { "" } else { &tx_id },
-                "applied_changes": journal.operations.len(),
-                "unautomated_drift": unautomated_drift,
-                "requires_elevation_drift": requires_elevation_drift
-            });
-            if let Value::Object(fields) = &mut report {
-                fields.extend(crate::report::management_fields(host, managed_withheld));
-            }
-            tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
-        }
+        "privr_apply" => settings::apply_tool(
+            &arguments,
+            allow_apply,
+            check_context,
+            elicitation,
+            tool_host,
+        ),
         "privr_rollback" => {
-            if !allow_apply {
-                return tool_error(
-                    "Tool 'privr_rollback' is not available. The server must be launched with --allow-apply.".to_owned(),
-                );
-            }
-            let confirmed = optional_bool(&arguments, "yes")?.unwrap_or(false);
-            if !confirmed {
-                return tool_error(
-                    "Confirmation required: 'yes': true must be provided to rollback transaction."
-                        .to_owned(),
-                );
-            }
-            let tx_id = optional_str(&arguments, "transaction_id")?
-                .ok_or((-32602, "Missing transaction_id".to_owned()))?;
-            let section_filter = optional_str(&arguments, "section")?;
-
-            if !crate::journal::is_valid_transaction_id(tx_id) {
-                return tool_error(format!("Invalid transaction identifier '{tx_id}'."));
-            }
-
-            let journal = match crate::journal::load_transaction(tx_id) {
-                Ok(j) => j,
-                Err(e) => {
-                    return tool_error(format!("Transaction '{tx_id}' not found: {e}"));
-                }
-            };
-
-            if journal.operations.is_empty() {
-                if journal.profile.starts_with("clean:") {
-                    return tool_error(format!(
-                        "Transaction '{tx_id}' is an irreversible residue clean and cannot be rolled back."
-                    ));
-                }
-                return tool_error(format!(
-                    "Transaction '{tx_id}' contains no operations to roll back."
-                ));
-            }
-
-            let host = crate::platform::discover();
-            if journal.platform != host.platform.as_str() {
-                return tool_error(format!(
-                    "Transaction '{tx_id}' was recorded on '{}' and cannot be rolled back on '{}'.",
-                    journal.platform,
-                    host.platform.as_str()
-                ));
-            }
-            let context = crate::catalog::Context::live(&host);
-            let all_controls = crate::catalog::all();
-
-            let matching_ops: Vec<&crate::journal::OperationJournal> =
-                if let Some(sec) = section_filter {
-                    journal
-                        .operations
-                        .iter()
-                        .filter(|op| {
-                            all_controls
-                                .iter()
-                                .find(|c| c.spec.id == op.control_id)
-                                .map(|c| {
-                                    c.spec.section.eq_ignore_ascii_case(sec)
-                                        || c.spec
-                                            .section
-                                            .to_ascii_lowercase()
-                                            .starts_with(&sec.to_ascii_lowercase())
-                                })
-                                .unwrap_or(false)
-                        })
-                        .collect()
-                } else {
-                    journal.operations.iter().collect()
-                };
-
-            if matching_ops.is_empty()
-                && let Some(sec) = section_filter
-            {
-                return tool_error(format!(
-                    "No operations in transaction '{tx_id}' match section '{sec}'."
-                ));
-            }
-
-            let mut restored = 0;
-
-            for op in matching_ops.iter().rev() {
-                if let Some(c) = all_controls
-                    .iter()
-                    .find(|item| item.spec.id == op.control_id)
-                {
-                    match c.rollback(&context, op) {
-                        Some(Ok(changed)) => {
-                            restored += usize::from(changed);
-                        }
-                        Some(Err(e)) => {
-                            return tool_error(format!(
-                                "Conflict during rollback of {}: {e}. Restored {} operations.",
-                                c.spec.id, restored
-                            ));
-                        }
-                        None => {}
-                    }
-                }
-            }
-
-            let mut report = json!({
-                "schema": 1,
-                "transaction_id": tx_id,
-                "restored_changes": restored
-            });
-            if let Some(sec) = section_filter {
-                report["section"] = json!(sec);
-            }
-            tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
+            settings::rollback_tool(&arguments, allow_apply, elicitation, tool_host)
         }
         "privr_recommend" => {
             let workload_str = optional_str(&arguments, "workload")?.unwrap_or("general");
@@ -1856,31 +1361,9 @@ fn dispatch_tool(
         }
         "privr_history" => {
             let purge = optional_bool(&arguments, "purge")?.unwrap_or(false);
-            let yes = optional_bool(&arguments, "yes")?.unwrap_or(false);
+            optional_bool(&arguments, "yes")?;
             if purge {
-                if !allow_apply {
-                    return Err((
-                        -32600,
-                        "privr_history purge requires server launched with --allow-apply"
-                            .to_owned(),
-                    ));
-                }
-                if !yes {
-                    return Err((
-                        -32602,
-                        "Explicit confirmation 'yes': true required to purge transaction history"
-                            .to_owned(),
-                    ));
-                }
-                match crate::journal::purge_transactions() {
-                    Ok(count) => {
-                        let res = json!({
-                            "purged": count
-                        });
-                        tool_success(serde_json::to_string_pretty(&res).unwrap_or_default())
-                    }
-                    Err(e) => Err((-32603, format!("Failed to purge transaction history: {e}"))),
-                }
+                settings::purge_tool(allow_apply, elicitation, tool_host)
             } else {
                 match crate::journal::list_transactions() {
                     Ok(txs) => tool_success(serde_json::to_string_pretty(&txs).unwrap_or_default()),
@@ -1888,9 +1371,7 @@ fn dispatch_tool(
                 }
             }
         }
-        "privr_clean" => {
-            clean_confirm::clean_tool(&arguments, allow_apply, elicitation, clean_host)
-        }
+        "privr_clean" => clean_confirm::clean_tool(&arguments, allow_apply, elicitation, tool_host),
         unknown => Err((-32601, format!("Unknown tool '{unknown}'"))),
     }
 }
@@ -2098,60 +1579,6 @@ pub(crate) fn success_json(report: &Value) -> Result<Value, (i64, String)> {
     tool_success(serde_json::to_string_pretty(report).map_err(|e| (-32603, e.to_string()))?)
 }
 
-fn build_elevated_mcp_apply_args(
-    workload: Option<WorkloadPersona>,
-    max_friction: Option<FrictionTier>,
-    policy: Option<&str>,
-    profile: Option<Profile>,
-    accept_risk: &[String],
-    filter: Option<&str>,
-    section_filter: Option<&str>,
-) -> Vec<String> {
-    let mut args = vec![
-        "apply".to_owned(),
-        "--yes".to_owned(),
-        "--format".to_owned(),
-        "json".to_owned(),
-    ];
-    if let Some(w) = workload {
-        args.push("--workload".to_owned());
-        let val = clap::ValueEnum::to_possible_value(&w)
-            .map(|pv| pv.get_name().to_owned())
-            .unwrap_or_else(|| w.as_str().to_owned());
-        args.push(val);
-    }
-    if let Some(f) = max_friction {
-        args.push("--max-friction".to_owned());
-        let val = clap::ValueEnum::to_possible_value(&f)
-            .map(|pv| pv.get_name().to_owned())
-            .unwrap_or_else(|| f.as_str().to_owned());
-        args.push(val);
-    }
-    if let Some(p_arg) = policy {
-        args.push("--policy".to_owned());
-        args.push(p_arg.to_owned());
-    } else if let Some(prof) = profile {
-        args.push("--profile".to_owned());
-        let val = clap::ValueEnum::to_possible_value(&prof)
-            .map(|pv| pv.get_name().to_owned())
-            .unwrap_or_else(|| prof.as_str().to_owned());
-        args.push(val);
-    }
-    for r in accept_risk {
-        args.push("--accept-risk".to_owned());
-        args.push(r.clone());
-    }
-    if let Some(f) = filter {
-        args.push("--control".to_owned());
-        args.push(f.to_owned());
-    }
-    if let Some(s) = section_filter {
-        args.push("--section".to_owned());
-        args.push(s.to_owned());
-    }
-    args
-}
-
 fn optional_str<'a>(arguments: &'a Value, key: &str) -> Result<Option<&'a str>, (i64, String)> {
     match arguments.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -2254,6 +1681,7 @@ fn parse_max_friction(s: &str) -> Result<crate::model::posture::FrictionTier, (i
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::posture::{FrictionTier, WorkloadPersona};
 
     fn handle_message(req: &Value, allow_apply: bool, err: &mut impl Write) -> Option<Value> {
         let params = &req["params"];
@@ -2261,10 +1689,12 @@ mod tests {
             && ((matches!(
                 params["name"].as_str(),
                 Some("privr_apply" | "privr_rollback")
-            ) && params["arguments"]["yes"] == true)
+            ) && (params["arguments"]["yes"] == true
+                || params.get("inputResponses").is_some()))
                 || (params["name"].as_str() == Some("privr_history")
                     && params["arguments"]["purge"] == true
-                    && params["arguments"]["yes"] == true)
+                    && (params["arguments"]["yes"] == true
+                        || params.get("inputResponses").is_some()))
                 || (params["name"].as_str() == Some("privr_clean")
                     && params["arguments"]["dry_run"] == false
                     && (params["arguments"]["yes"] == true
@@ -2717,14 +2147,7 @@ mod tests {
     fn privr_inspect_and_profiles_work_read_only() {
         let call = |name: &str, args: Value| {
             let params = json!({"name": name, "arguments": args});
-            handle_tools_call(
-                Some(&params),
-                false,
-                None,
-                false,
-                &clean_confirm::LiveCleanHost,
-            )
-            .unwrap()
+            handle_tools_call(Some(&params), false, None, false, &clean_confirm::LiveHost).unwrap()
         };
 
         let inspect_res = call("privr_inspect", json!({"scope": "flatpak"}));
@@ -3281,74 +2704,6 @@ mod tests {
     }
 
     #[test]
-    fn automatic_elevation_decision_uses_synthetic_capability_and_effective_privilege() {
-        use crate::engine::evaluate::{Mode, Resolution, SemanticState, evaluate};
-        use crate::model::host::{HostFacts, ManagementSource, Platform};
-        use crate::model::outcome::{Exception, Outcome, Remediation, Reversibility};
-        let host = HostFacts::unknown(Platform::current());
-        let mut control = crate::catalog::all()
-            .into_iter()
-            .find(|control| control.requires_elevation())
-            .expect("machine control");
-        control.spec.applicability = Default::default();
-        control.spec.verified_through = None;
-        control.spec.reversibility = Reversibility::Exact;
-        control.spec.remediation = Remediation::Automatic;
-        control.spec.remediation_reason = None;
-        control.apply = Some(|_, _| panic!("synthetic mutation must never execute"));
-        let resolution = Resolution::determined(
-            SemanticState::new("synthetic-different-state"),
-            ManagementSource::User,
-        );
-        let mut result = evaluate(
-            &control.spec,
-            Mode::Enforce,
-            &resolution,
-            &host,
-            Exception::None,
-        );
-        assert_eq!(result.outcome, Outcome::Drift);
-        assert_eq!(result.remediation, Remediation::Automatic);
-        assert_eq!(
-            automatic_elevation_decision(&control, &result, false, true),
-            ElevationDecision::Refuse
-        );
-        assert_eq!(
-            automatic_elevation_decision(&control, &result, false, false),
-            ElevationDecision::Defer
-        );
-        assert_eq!(
-            automatic_elevation_decision(&control, &result, true, true),
-            ElevationDecision::NotRequired
-        );
-        // Unknown privilege is reduced to false by the real dispatcher.
-        assert_ne!(host.elevated, crate::model::host::Fact::Known(true));
-        control.apply = None;
-        assert_eq!(
-            automatic_elevation_decision(&control, &result, false, true),
-            ElevationDecision::NotRequired
-        );
-        control.apply = Some(|_, _| panic!("synthetic mutation must never execute"));
-        result.remediation = Remediation::AuditOnly;
-        assert_eq!(
-            automatic_elevation_decision(&control, &result, false, true),
-            ElevationDecision::NotRequired
-        );
-        result.remediation = Remediation::Automatic;
-        result.outcome = Outcome::Unknown;
-        assert_eq!(
-            automatic_elevation_decision(&control, &result, false, true),
-            ElevationDecision::NotRequired
-        );
-        result.outcome = Outcome::Drift;
-        control.spec.requires_elevation = false;
-        assert_eq!(
-            automatic_elevation_decision(&control, &result, false, true),
-            ElevationDecision::NotRequired
-        );
-    }
-
-    #[test]
     fn mutation_argument_parsers_reject_invalid_workload_and_friction_without_host_access() {
         assert_eq!(parse_workload("developer"), Ok(WorkloadPersona::Developer));
         assert_eq!(
@@ -3515,12 +2870,12 @@ expires = "2029-01-01"
         assert_eq!(host.executions.get(), 0);
     }
 
-    fn form_capabilities() -> Value {
+    pub(super) fn form_capabilities() -> Value {
         json!({"elicitation": {"form": {}}})
     }
 
     /// A 2026-07-28 `tools/call` against a disposable clean host.
-    fn modern_call(
+    pub(super) fn modern_call(
         host: &clean_confirm::tests::DisposableHost,
         allow_apply: bool,
         capabilities: Value,
@@ -3577,7 +2932,7 @@ expires = "2029-01-01"
         result["requestState"].clone()
     }
 
-    fn tool_text(response: &Value) -> &str {
+    pub(super) fn tool_text(response: &Value) -> &str {
         response["result"]["content"][0]["text"]
             .as_str()
             .expect("tool text")
@@ -3844,31 +3199,6 @@ expires = "2029-01-01"
         );
         assert_eq!(preview["result"]["isError"], false);
         assert!(preview["result"].get("inputRequests").is_none());
-        assert_eq!(host.executions.get(), 0);
-        assert_eq!(host.files_left(), 2);
-    }
-
-    #[test]
-    fn apply_rollback_and_history_purge_never_elicit() {
-        let host = clean_confirm::tests::DisposableHost::new("never", &["test.a"]);
-        for (name, arguments) in [
-            ("privr_apply", json!({})),
-            ("privr_rollback", json!({"transaction_id": "tx-fake"})),
-            ("privr_history", json!({"purge": true})),
-        ] {
-            let response = modern_call(
-                &host,
-                true,
-                form_capabilities(),
-                name,
-                arguments,
-                accept(&json!("v1.0.x.y"), true),
-            );
-            assert_eq!(response["result"]["resultType"], "complete", "{name}");
-            assert_eq!(response["result"]["isError"], true, "{name}: {response}");
-            assert!(response["result"].get("inputRequests").is_none(), "{name}");
-            assert!(tool_text(&response).contains("'yes': true"), "{name}");
-        }
         assert_eq!(host.executions.get(), 0);
         assert_eq!(host.files_left(), 2);
     }
@@ -4506,45 +3836,6 @@ expires = "2029-01-01"
     }
 
     #[test]
-    fn elevated_mcp_apply_args_parse_for_all_workloads_and_friction_tiers() {
-        use clap::Parser;
-        let workloads = [
-            WorkloadPersona::General,
-            WorkloadPersona::Developer,
-            WorkloadPersona::Creative,
-            WorkloadPersona::Mobile,
-            WorkloadPersona::HighAssurance,
-        ];
-        let tiers = [
-            FrictionTier::Tier0Transparent,
-            FrictionTier::Tier1Cosmetic,
-            FrictionTier::Tier2WorkflowAltering,
-            FrictionTier::Tier3IncompatibleOrTradeoff,
-        ];
-        for w in workloads {
-            for t in tiers {
-                let args = super::build_elevated_mcp_apply_args(
-                    Some(w),
-                    Some(t),
-                    None,
-                    None,
-                    &[],
-                    None,
-                    None,
-                );
-                let mut argv = vec!["privr".to_owned()];
-                argv.extend(args);
-                let parsed = crate::cli::Cli::try_parse_from(&argv);
-                assert!(
-                    parsed.is_ok(),
-                    "elevated MCP args {argv:?} failed clap parse: {:?}",
-                    parsed.err()
-                );
-            }
-        }
-    }
-
-    #[test]
     fn privr_catalog_rejects_non_local_and_invalid_platforms() {
         let mut err = Vec::new();
         let current = crate::model::host::Platform::current().as_str();
@@ -4751,7 +4042,7 @@ expires = "2029-01-01"
                 true,
                 None,
                 false,
-                &clean_confirm::LiveCleanHost,
+                &clean_confirm::LiveHost,
             )
             .expect("tool error response");
             assert_eq!(resp["isError"], true, "{tool} with {args}");

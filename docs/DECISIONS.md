@@ -149,27 +149,38 @@ obtained through any tool call and originates from a terminal on the machine
 being changed. A caller therefore cannot approve on the operator's behalf.
 
 The scoped exception in [issue #88](https://github.com/blisspixel/privr/issues/88)
-permits client-mediated confirmation for ordinary residue deletion through
-`privr_clean` under Decision 13. The operator must start the server with
-`--allow-apply`. A modern request declaring form elicitation must receive
-one confirmation form showing the selected targets, counts, bytes,
-irreversible deletion, and open-writer limits. Mutation requires an explicit
-acceptance and a true confirmation field. The server trusts the client to
-show the form and return the person's answer for this operation alone.
-Callers without form support retain the existing explicit `yes: true` path.
-For a client that declares form elicitation, a requested hardware TRIM is part
-of the confirmed selection: the form states that TRIM makes deleted data
-unrecoverable, the approval binds the TRIM choice, and `yes: true` never
-skips the form. Apply, rollback, and history purge retain their existing
-gates.
+lets the person answer a form in their own MCP client instead of a terminal.
+It first covered only non-preview residue deletion through `privr_clean` under
+Decision 13. It now covers every consequential call the server exposes:
+`privr_clean`, `privr_apply`, `privr_rollback`, and `privr_history` purge.
+The operator must still start the server with `--allow-apply`. A modern request
+declaring form elicitation receives one confirmation form showing the plan
+computed for that call. Mutation requires an explicit acceptance and a true
+confirmation field. The server trusts the client to show the form and return
+the person's answer, and nothing else the caller says counts as approval.
 
-Bind the approval to the exact reviewed selection and candidate set.
-Reject forged, expired, or reused continuation state and require fresh
-approval if the candidate set changes. Decline, cancel, and invalid
-confirmation leave the residue and journal untouched. Preserve the same
-cleanup executor and journal requirements after approval. Before shipping,
-verify the confirmation and refusal flow in a supporting client and use
-disposable roots for mutation tests.
+A `yes: true` argument is set by the caller, so it is not consent. It never
+skips a form. For apply, rollback, and history purge, a client that does not
+declare form elicitation is refused, whatever it passes, with the command the
+person can run in a terminal. `privr_clean` alone keeps the explicit
+`yes: true` path for clients without form support, as routine cleanup under
+Decision 13.
+
+Each form states what the person is agreeing to: for apply, every setting with
+its current and desired state, scope, administrator rights, tradeoff, and
+whether it can be undone; for rollback, every setting to restore; for a history
+purge, how many records are deleted and how many could still undo a change; for
+a clean, the targets, counts, bytes, irreversible deletion, open-writer limits,
+and whether TRIM makes deleted data unrecoverable.
+
+Bind the approval to the exact tool, arguments, and plan that were shown, and
+recompute the plan when the answer arrives. Reject forged, expired, or reused
+continuation state and require fresh approval if the plan changed. Decline,
+cancel, and invalid confirmation change nothing. Preserve the same executors,
+verification, and journal requirements after approval. An elevated apply names
+only the approved control IDs to its child process. Before this counts as
+qualified, verify the confirmation and refusal flow in a supporting client and
+use disposable state for mutation tests.
 
 [MCP elicitation](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation)
 and [continuation requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)

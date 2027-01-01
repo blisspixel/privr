@@ -164,7 +164,7 @@ jobs:
           $installed = @(Get-ChildItem $roots -Recurse -Filter privr.exe)
           if ($installed.Count -ne 1) { throw "Expected one installed privr.exe, found $($installed.Count)" }
           ./packaging/check-windows.ps1 -Manager WinGet -Installed $installed[0]
-          winget uninstall --id blisspixel.privr --exact --disable-interactivity
+          winget uninstall --id blisspixel.privr --exact --accept-source-agreements --disable-interactivity
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (Test-Path $installed[0].FullName) { throw 'privr is still installed' }
           if (Get-Command privr -ErrorAction SilentlyContinue) { throw 'privr is still on PATH' }

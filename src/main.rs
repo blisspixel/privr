@@ -6,8 +6,17 @@ use privr::{Cli, run};
 /// Exit code used when standard output cannot be written.
 const EXIT_IO_ERROR: i32 = 2;
 
+/// Exit code for a command line privr does not understand.
+const EXIT_USAGE: i32 = 2;
+
 fn main() {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        if let Some(message) = privr::unknown_command(&error) {
+            eprintln!("{message}");
+            std::process::exit(EXIT_USAGE);
+        }
+        error.exit()
+    });
     let exit_code = {
         let stdout = std::io::stdout();
         let mut out = stdout.lock();

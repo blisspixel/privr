@@ -354,7 +354,7 @@ impl ManagementSummary {
                     style::MUTED,
                     &ui.wrap(
                         "Note: whether an organization manages this device could not be \
-                         established, so machine policy settings are left unchanged.",
+                         established, so privr will not change machine policy.",
                         0,
                     )
                 )
@@ -1065,7 +1065,7 @@ impl Report {
             let next = if has_auto {
                 "Next: 'privr apply' shows the fixes and applies the ones you approve, with one admin prompt for those that need it (undo with 'privr undo'). 'privr clean --quick' previews everyday cleanup. For manual settings, run 'privr explain privacy'."
             } else {
-                "Next: these findings are read-only on this platform; run 'privr explain <id>' for details or 'privr explain privacy' for manual steps. 'privr clean --quick' previews caches."
+                "Next: privr reports these findings but will not change them. Run 'privr explain <id>' for details or 'privr explain privacy' for manual steps. 'privr clean --quick' previews caches."
             };
             out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(next, 0)));
             out.push('\n');
@@ -1334,7 +1334,7 @@ pub(crate) fn render_cleanup_preview(
         .iter()
         .any(|item| item.retained_reason.as_deref() == Some("not selected by filters"))
     {
-        "filtered selection"
+        "selected targets"
     } else {
         mode.display_name()
     };
@@ -2673,6 +2673,7 @@ pub fn render_comparison(ui: &Ui, comparison: &ReportComparison) -> String {
 pub(crate) fn render_inventory(
     report: &crate::model::inventory::Inventory,
     format: crate::OutputFormat,
+    ui: &Ui,
     out: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
     if format == crate::OutputFormat::Json {
@@ -2680,25 +2681,38 @@ pub(crate) fn render_inventory(
         return writeln!(out);
     }
     writeln!(out, "Storage estimate  |  read only")?;
+    let width = report
+        .locations
+        .iter()
+        .map(|item| item.title.len())
+        .max()
+        .unwrap_or(0);
     for item in &report.locations {
         match (item.files, item.bytes) {
             (Some(files), Some(bytes)) => writeln!(
                 out,
-                "  {}   {}  |  {files} {}",
+                "  {:<width$}   {}  |  {files} {}",
                 item.title,
                 format_byte_size(bytes),
                 if files == 1 { "file" } else { "files" }
             )?,
-            _ => writeln!(out, "  {}   {}", item.title, item.state.description())?,
+            _ => {
+                let state = match item.state {
+                    crate::model::inventory::State::Missing => "not found",
+                    state => state.description(),
+                };
+                writeln!(out, "  {:<width$}   {state}", item.title)?;
+            }
         }
     }
-    writeln!(out, "{}", report.measurement)?;
-    writeln!(out, "{}", report.guidance)
+    writeln!(out, "{}", ui.wrap(report.measurement, 0))?;
+    writeln!(out, "{}", ui.wrap(report.guidance, 0))
 }
 
 pub(crate) fn render_scratch(
     report: &crate::model::scratch::ScratchInventory,
     format: crate::OutputFormat,
+    ui: &Ui,
     out: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
     if format == crate::OutputFormat::Json {
@@ -2736,12 +2750,13 @@ pub(crate) fn render_scratch(
             item.reason.description()
         )?;
     }
-    writeln!(out, "{}", report.measurement)?;
-    writeln!(out, "{}", report.guidance)
+    writeln!(out, "{}", ui.wrap(report.measurement, 0))?;
+    writeln!(out, "{}", ui.wrap(report.guidance, 0))
 }
 
 #[cfg(test)]
 mod tests {
+    mod clarity;
     mod narration;
 
     #[cfg(target_os = "linux")]
@@ -3797,7 +3812,7 @@ mod tests {
         report.management = ManagementSummary::from_host(&host);
         let text = report.to_text(&Ui::plain(), false);
         assert!(!text.contains("managed by an organization"), "{text}");
-        assert!(!text.contains("could not be established, so machine"));
+        assert!(!text.contains("could not be established, so privr"));
         let json = serde_json::to_value(&report).expect("report serializes");
         assert_eq!(json["management"]["state"], "unmanaged");
         assert!(json["management"].get("evidence").is_none());

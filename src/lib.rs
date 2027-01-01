@@ -34,4 +34,5 @@ mod test_context;
 
 pub use app::run;
 pub use cli::Cli;
+pub use cli::unknown_command;
 pub use cli::{Command, Inspection, OutputFormat, Platform, Profile};

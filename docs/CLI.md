@@ -123,7 +123,7 @@ It never reads clipboard contents or assumes which mode was saved.
 
 ## `explain`
 
-Running `privr explain` without arguments (or with topic keywords `score`, `posture`, `critical`, `overview`) renders an educational walkthrough explaining:
+Running `privr explain` without arguments (or with `overview`) lists the topics and what each check result means. `privr explain posture` (or `score`, `critical`) renders an educational walkthrough explaining:
 - exact posture scoring math (`Compliant Controls / Evaluated Controls`);
 - the five orthogonal posture dimensions;
 - the four operational friction tiers;

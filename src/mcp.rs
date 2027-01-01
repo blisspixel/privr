@@ -567,7 +567,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
         }),
         json!({
             "name": "privr_history",
-            "description": "Show chronological transaction history of applied changes, or purge transaction records. A purge needs --allow-apply and asks the person to confirm in the client; without form elicitation it is refused with the command the person can run.",
+            "description": "Show chronological transaction history of applied changes, or purge transaction records. A purge needs --allow-apply and asks the person to confirm in a form, which needs a 2026-07-28 request that declares form elicitation. Any other request is refused with the command the person can run.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -633,19 +633,18 @@ fn handle_tools_list(allow_apply: bool) -> Value {
     if allow_apply {
         tools.push(json!({
             "name": "privr_apply",
-            "description": "Apply and verify supported changes for drifted controls, recording prior values in the transaction journal. Show the person the plan first. The person confirms the exact changes in the client's form; a client without form elicitation is refused with the command the person can run.",
+            "description": "Apply and verify supported changes for drifted controls, recording prior values in the transaction journal. Show the person the plan first. The person confirms the exact changes in a form, which needs a 2026-07-28 request that declares form elicitation. Any other request is refused, with a command for the person to run where one can be given safely.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "profile": {
                         "type": "string",
-                        "description": "Policy profile to apply (baseline, strict, restrictive; default is strict)",
-                        "enum": ["baseline", "strict", "restrictive"],
-                        "default": "strict"
+                        "description": "Policy profile to apply (baseline, strict, restrictive). Cannot be combined with workload. Without profile, workload, or policy, the general workload applies.",
+                        "enum": ["baseline", "strict", "restrictive"]
                     },
                     "workload": {
                         "type": "string",
-                        "description": "Optional workload persona to apply recommendations for: general, developer, creative, mobile, or high-assurance",
+                        "description": "Optional workload persona to apply recommendations for: general, developer, creative, mobile, or high-assurance. Cannot be combined with profile.",
                         "enum": ["general", "developer", "creative", "mobile", "high-assurance"]
                     },
                     "max_friction": {
@@ -659,7 +658,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
                     },
                     "accept_risk": {
                         "type": "string",
-                        "description": "Optional comma-separated list of control IDs or 'all' to accept risk for high-friction controls"
+                        "description": "Optional comma-separated list of exact control IDs whose higher friction (tier 2 or 3) the person wants to accept. No wildcard. The form marks each one."
                     },
                     "yes": {
                         "type": "boolean",
@@ -683,7 +682,7 @@ fn handle_tools_list(allow_apply: bool) -> Value {
 
         tools.push(json!({
             "name": "privr_rollback",
-            "description": "Restore prior settings recorded in a transaction journal. The person confirms the exact restoration in the client's form; a client without form elicitation is refused with the command the person can run.",
+            "description": "Restore prior settings recorded in a transaction journal. The person confirms the exact restoration in a form, which needs a 2026-07-28 request that declares form elicitation. Any other request is refused, with a command for the person to run where one can be given safely.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

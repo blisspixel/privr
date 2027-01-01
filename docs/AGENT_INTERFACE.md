@@ -156,14 +156,15 @@ Every MCP mutation path requires a server started with `--allow-apply`. A
 `yes: true` argument comes from the caller, so it is not the person's consent
 and never skips a form.
 
-| Call | Client declares form elicitation | Client does not |
+| Call | 2026-07-28 request that declares form elicitation | Any other request |
 |---|---|---|
-| `privr_apply`, `privr_rollback`, `privr_history` with `purge: true` | The person confirms in the form | Refused, with the CLI command the person can run |
+| `privr_apply`, `privr_rollback`, `privr_history` with `purge: true` | The person confirms in the form | Refused, with the CLI command the person can run where one is safe to suggest |
 | `privr_clean` with `dry_run: false`, with or without `trim` | The person confirms in the form | Requires `yes: true`. Show the person the preview and ask before setting it |
 
 A request declares form elicitation when it is a 2026-07-28 request whose
 client capabilities hold `"elicitation": {}` or
-`"elicitation": {"form": {}}`. Previews, plans, history listing, and calls with
+`"elicitation": {"form": {}}`. A 2025-11-25 client that declares elicitation in
+`initialize` does not meet this. Previews, plans, history listing, and calls with
 nothing to change never ask.
 
 The call returns an `InputRequiredResult` with one `elicitation/create` form
@@ -173,9 +174,11 @@ field, `confirm`. Its message states the plan computed for that call:
 
 - **Apply:** each setting with its ID, current and desired state, whether it
   needs administrator rights, whether privr can undo it, and its tradeoff, plus
-  the number of differing settings left out.
-- **Rollback:** each setting to restore, its current state, and that restoring
-  can turn sharing back on.
+  the number of differing settings left out. A change of friction tier 2 or 3
+  also shows its tier and that the caller asked to accept its risk.
+- **Rollback:** each setting to restore, its current state, the stored number or
+  switch it returns to, and that restoring can turn sharing back on. Recorded
+  text and bytes are not shown, and the form says so.
 - **History purge:** the number of records and how many hold values that undo
   needs. Deletion is permanent.
 - **Clean:** the cleanup preview with selected target IDs, file counts, bytes,
@@ -200,10 +203,22 @@ with its current and desired state. For rollback it is the recorded operations
 and the current state of each setting. For a purge it is the content of the
 records.
 
+`accept_risk` on `privr_apply` takes exact control IDs. An unknown ID or a
+wildcard such as `all` is refused, and a control of friction tier 2 or 3 that is
+not named is left out. `profile` and `workload` cannot be combined. A refusal
+suggests a command only when every argument uses plain ASCII letters, digits,
+and path characters.
+
+A purge deletes only the approved records that have not changed since the form.
+Its result counts `purged` records and the records `left_behind`, which were
+written later. It is an error when an approved record remains.
+
 privr trusts the client to show the form to the person and return their answer.
 Apply also enforces the risk and elevation requirements for the selected
 controls. With `elevate: true` the administrator process receives only the
-approved control IDs, and the system may ask for its own approval. Rollback
+approved control IDs, and the system may ask for its own approval. The call
+returns an error with the counts when that process applied a different number of
+changes than were approved, or returned no readable report. Rollback
 over MCP never elevates: when the server is not elevated, a selection holding
 a machine setting is refused before anything is restored, with the CLI command
 to run.

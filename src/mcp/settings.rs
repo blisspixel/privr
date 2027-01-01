@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 use crate::catalog::{Context, Control};
 use crate::cli::Profile;
 use crate::engine::evaluate::{Mode, Resolution, evaluate};
-use crate::journal::TransactionJournal;
+use crate::journal::{OperationJournal, TransactionJournal};
 use crate::model::applicability::Applies;
+use crate::model::evidence::{RawValue, ValueKind};
 use crate::model::host::{Fact, HostFacts};
 use crate::model::outcome::{ControlResult, Exception, Outcome, Remediation, Reversibility};
 use crate::model::posture::{FrictionTier, WorkloadPersona};
@@ -24,9 +25,9 @@ use crate::policy::CustomPolicy;
 
 use super::confirm::{self, Elicitation, Form, Review};
 use super::{
-    control_selected, is_inline_policy, load_mcp_policy, optional_bool, optional_str,
-    optional_string_list, parse_max_friction, parse_profile, parse_workload, tool_error,
-    tool_success,
+    MODERN_PROTOCOL_VERSION, control_selected, is_inline_policy, load_mcp_policy, optional_bool,
+    optional_str, optional_string_list, parse_max_friction, parse_profile, parse_workload,
+    tool_error, tool_success,
 };
 
 type ToolResult = Result<Value, (i64, String)>;
@@ -55,7 +56,8 @@ pub(super) trait SettingsHost {
     fn transactions_dir(&self) -> Result<PathBuf, String>;
     fn load_transaction(&self, id: &str) -> Result<TransactionJournal, String>;
     fn transactions(&self) -> Result<Vec<TransactionJournal>, String>;
-    fn purge_transactions(&self) -> Result<usize, String>;
+    /// Delete those of `approved` that are still exactly as given.
+    fn purge_transactions(&self, approved: &[TransactionJournal]) -> Result<usize, String>;
     fn run_elevated(&self, arguments: &[&str]) -> ElevationResult;
 }
 
@@ -80,8 +82,10 @@ impl SettingsHost for super::clean_confirm::LiveHost {
         crate::journal::list_transactions().map_err(|error| error.to_string())
     }
 
-    fn purge_transactions(&self) -> Result<usize, String> {
-        crate::journal::purge_transactions().map_err(|error| error.to_string())
+    fn purge_transactions(&self, approved: &[TransactionJournal]) -> Result<usize, String> {
+        crate::journal::transactions_dir()
+            .and_then(|directory| crate::journal::purge_approved_in(&directory, approved))
+            .map_err(|error| error.to_string())
     }
 
     fn run_elevated(&self, arguments: &[&str]) -> ElevationResult {
@@ -99,38 +103,42 @@ fn needs_the_person(tool: &str, command: Result<String, &'static str>) -> ToolRe
         Err(reason) => reason.to_owned(),
     };
     tool_error(format!(
-        "Confirmation required: {tool} runs only after the person confirms it, and this client \
-         did not declare MCP form elicitation. 'yes': true is set by the caller and is not \
-         consent. Nothing was changed. {next}"
+        "Confirmation required: {tool} runs only after the person confirms it in a form. That \
+         needs a {MODERN_PROTOCOL_VERSION} request whose _meta declares form elicitation, and \
+         this request is not one. 'yes': true is set by the caller and is not consent. Nothing \
+         was changed. {next}"
     ))
 }
 
-/// Render `arguments` as a command line for the shell the person most likely
-/// uses: PowerShell on Windows, a POSIX shell elsewhere.
+/// The command line for `arguments`, when none of them needs quoting in any
+/// shell. PowerShell also treats several Unicode quotation marks as quotes, so
+/// nothing outside this ASCII set is ever escaped: no command is suggested.
 fn command_line(arguments: &[String]) -> Result<String, &'static str> {
-    let mut line = "privr".to_owned();
-    for argument in arguments {
-        if argument.chars().any(char::is_control) {
-            return Err(
-                "An argument holds control characters, so no command is suggested. Ask the \
-                 person to run 'privr plan' in a terminal and choose there.",
-            );
-        }
-        line.push(' ');
-        let plain = !argument.is_empty()
-            && argument
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_./:".contains(c));
-        if plain {
-            line.push_str(argument);
-        } else {
-            let escaped = if cfg!(windows) { "''" } else { r"'\''" };
-            line.push('\'');
-            line.push_str(&argument.replace('\'', escaped));
-            line.push('\'');
-        }
+    let plain = |argument: &String| {
+        !argument.is_empty()
+            && argument.chars().all(|c| {
+                c.is_ascii_alphanumeric() || "-_./:".contains(c) || (cfg!(windows) && c == '\\')
+            })
+    };
+    if !arguments.iter().all(plain) {
+        return Err(
+            "No command is suggested, because an argument holds characters that are not safe to \
+             paste into a shell. Ask the person to run privr in a terminal and choose the change \
+             there.",
+        );
     }
-    Ok(line)
+    Ok(format!("privr {}", arguments.join(" ")))
+}
+
+/// A selector that can be passed on as a command argument. One that starts
+/// with a dash would be read as an option.
+fn selector<'a>(arguments: &'a Value, key: &str) -> Result<Option<&'a str>, (i64, String)> {
+    match optional_str(arguments, key)? {
+        Some(value) if value.starts_with('-') => {
+            Err((-32602, format!("'{key}' must not start with a dash")))
+        }
+        value => Ok(value),
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -158,6 +166,11 @@ fn automatic_elevation_decision(
     } else {
         ElevationDecision::Defer
     }
+}
+
+/// Whether this control is applied only when its own ID is in `accept_risk`.
+fn needs_risk_acceptance(control: &Control) -> bool {
+    control.spec.friction >= FrictionTier::Tier2WorkflowAltering
 }
 
 fn in_section(control: &Control, section: &str) -> bool {
@@ -195,6 +208,12 @@ impl<'a> ApplyRequest<'a> {
         let explicit_workload = optional_str(arguments, "workload")?
             .map(parse_workload)
             .transpose()?;
+        if explicit_profile.is_some() && explicit_workload.is_some() {
+            return Err((
+                -32602,
+                "Pass either 'profile' or 'workload', not both".to_owned(),
+            ));
+        }
         let max_friction = optional_str(arguments, "max_friction")?
             .map(parse_max_friction)
             .transpose()?;
@@ -204,10 +223,13 @@ impl<'a> ApplyRequest<'a> {
             explicit_workload
         };
         Ok(Self {
-            filter: optional_str(arguments, "control")?,
-            section: optional_str(arguments, "section")?,
+            filter: selector(arguments, "control")?,
+            section: selector(arguments, "section")?,
             elevate: optional_bool(arguments, "elevate")?.unwrap_or(false),
-            accept_risk: optional_string_list(arguments, "accept_risk")?,
+            accept_risk: optional_string_list(arguments, "accept_risk")?
+                .into_iter()
+                .filter(|id| !id.is_empty())
+                .collect(),
             profile: policy
                 .as_ref()
                 .map(|policy| policy.extends)
@@ -236,9 +258,14 @@ impl<'a> ApplyRequest<'a> {
         }
     }
 
-    /// The CLI options that select the same changes. `controls` replaces the
-    /// caller's own filter when the exact approved IDs are known.
-    fn cli_selection(&self, workload: Option<WorkloadPersona>, controls: &[String]) -> Vec<String> {
+    /// The CLI options that select the same changes.
+    fn cli_selection(
+        &self,
+        workload: Option<WorkloadPersona>,
+        accept_risk: &[String],
+        controls: &[String],
+        section: Option<&str>,
+    ) -> Vec<String> {
         fn name<T: clap::ValueEnum>(value: &T) -> String {
             value
                 .to_possible_value()
@@ -261,13 +288,13 @@ impl<'a> ApplyRequest<'a> {
         } else if let Some(profile) = self.explicit_profile {
             option("--profile", name(&profile));
         }
-        for id in &self.accept_risk {
+        for id in accept_risk {
             option("--accept-risk", id.clone());
         }
         for id in controls {
             option("--control", id.clone());
         }
-        if let Some(section) = self.section {
+        if let Some(section) = section {
             option("--section", section.to_owned());
         }
         arguments
@@ -282,7 +309,12 @@ impl<'a> ApplyRequest<'a> {
         }
         let controls: Vec<String> = self.filter.map(str::to_owned).into_iter().collect();
         let mut arguments = vec!["apply".to_owned()];
-        arguments.extend(self.cli_selection(self.explicit_workload, &controls));
+        arguments.extend(self.cli_selection(
+            self.explicit_workload,
+            &self.accept_risk,
+            &controls,
+            self.section,
+        ));
         if self.elevate {
             arguments.push("--elevate".to_owned());
         }
@@ -389,11 +421,7 @@ impl<'a> ApplyPlan<'a> {
             if result.outcome != Outcome::Drift || result.exception == Exception::Active {
                 continue;
             }
-            let accepted = request
-                .accept_risk
-                .iter()
-                .any(|id| id == "all" || *id == control.spec.id);
-            if control.spec.friction >= FrictionTier::Tier2WorkflowAltering && !accepted {
+            if needs_risk_acceptance(control) && !request.accept_risk.contains(&control.spec.id) {
                 plan.unautomated += 1;
                 continue;
             }
@@ -450,6 +478,7 @@ impl<'a> ApplyPlan<'a> {
             "elevate": self.elevate,
             "steps": self.steps.iter().map(|step| json!([
                 step.control.spec.id, step.current, step.desired, step.control.requires_elevation(),
+                step.control.spec.friction.as_str(),
             ])).collect::<Vec<_>>(),
             "not_included": [self.unautomated, self.withheld, self.deferred],
         }))
@@ -478,6 +507,13 @@ impl<'a> ApplyPlan<'a> {
                         "This acts beyond this device and cannot be recalled.",
                 }
             ));
+            if needs_risk_acceptance(control) {
+                text.push_str(&format!(
+                    "    Friction: {}. The calling program asked to accept this risk. Only \
+                     you can accept it.\n",
+                    control.spec.friction.display_name()
+                ));
+            }
             if let Some(tradeoff) = control.tradeoff {
                 text.push_str(&format!("    Tradeoff: {tradeoff}\n"));
             }
@@ -540,6 +576,17 @@ pub(super) fn apply_tool(
         );
     }
     let request = ApplyRequest::parse(arguments)?;
+    let controls = tool_host.controls();
+    if let Some(unknown) = request
+        .accept_risk
+        .iter()
+        .find(|id| !controls.iter().any(|control| control.spec.id == **id))
+    {
+        return tool_error(format!(
+            "'accept_risk' takes exact control IDs, and {unknown:?} is not one on this platform. \
+             There is no wildcard. Nothing was changed."
+        ));
+    }
     if !elicitation.form {
         return needs_the_person("privr_apply", request.terminal_command());
     }
@@ -554,7 +601,6 @@ pub(super) fn apply_tool(
             &live
         }
     };
-    let controls = tool_host.controls();
     let plan = match ApplyPlan::build(&request, context, &controls) {
         Ok(plan) => plan,
         Err(reason) => return tool_error(reason),
@@ -613,13 +659,32 @@ fn apply_elevated(
     let mut arguments: Vec<String> = ["apply", "--yes", "--format", "json"]
         .map(str::to_owned)
         .into();
-    arguments.extend(request.cli_selection(request.workload, &approved));
+    // The caller's section is left out: the exact IDs already select the plan.
+    arguments.extend(request.cli_selection(request.workload, &approved, &approved, None));
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match tool_host.run_elevated(&arguments) {
         ElevationResult::Success {
             exit_code: 0,
             output,
-        } => tool_success(output),
+        } => {
+            let applied = serde_json::from_str::<Value>(&output)
+                .ok()
+                .and_then(|report| report["applied_changes"].as_u64());
+            match applied {
+                Some(applied) if applied == approved.len() as u64 => tool_success(output),
+                Some(applied) => tool_error(format!(
+                    "The administrator process applied {applied} of {} approved changes. Run \
+                     privr_plan to see what still differs. Its report:\n{output}",
+                    approved.len()
+                )),
+                None => tool_error(format!(
+                    "The administrator process finished without a readable report, so it is not \
+                     known whether the {} approved changes were applied. Run privr_check. Its \
+                     output:\n{output}",
+                    approved.len()
+                )),
+            }
+        }
         ElevationResult::Success { exit_code, output } => tool_error(format!(
             "Elevated apply exited with code {exit_code}: {output}"
         )),
@@ -667,10 +732,16 @@ fn apply_steps(
             if journal.operations.is_empty() {
                 let _ = std::fs::remove_file(directory.join(format!("{id}.json")));
             }
+            let verified = journal.operations.iter().filter(|op| op.verified).count();
+            let uncertain = if journal.operations.len() > verified {
+                " This setting may have changed without being verified."
+            } else {
+                ""
+            };
             return tool_error(format!(
-                "Failed to apply {}: {error}. Applied {} prior changes (tx: {id}).",
+                "Failed to apply {}: {error}. Applied {verified} prior changes (tx: {id}).\
+                 {uncertain}",
                 control.spec.id,
-                journal.operations.iter().filter(|op| op.verified).count(),
             ));
         }
     }
@@ -699,6 +770,28 @@ fn apply_report(
     tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
 }
 
+/// What restoring `op` writes. Recorded text and bytes can hold names or
+/// paths, so only numbers and switches are shown.
+fn restoration(op: &OperationJournal) -> String {
+    let shown = |value: &RawValue| match (&value.kind, value.bytes.as_slice()) {
+        (ValueKind::Bool, [0]) => Some("off".to_owned()),
+        (ValueKind::Bool, [1]) => Some("on".to_owned()),
+        _ => value.as_u32().map(|number| number.to_string()),
+    };
+    let Some(earlier) = &op.preimage else {
+        return "Removes the stored value, because there was none before.".to_owned();
+    };
+    match (shown(earlier), shown(&op.postimage)) {
+        (Some(earlier), Some(written)) => {
+            format!("Changes the stored value from {written} back to {earlier}.")
+        }
+        (Some(earlier), None) => format!("Changes the stored value back to {earlier}."),
+        (None, _) => {
+            "Writes back the recorded earlier value, which cannot be shown here.".to_owned()
+        }
+    }
+}
+
 /// Run the `privr_rollback` tool.
 pub(super) fn rollback_tool(
     arguments: &Value,
@@ -716,9 +809,10 @@ pub(super) fn rollback_tool(
     optional_bool(arguments, "yes")?;
     let id = optional_str(arguments, "transaction_id")?
         .ok_or((-32602, "Missing transaction_id".to_owned()))?;
-    let section = optional_str(arguments, "section")?;
-    if !crate::journal::is_valid_transaction_id(id) {
-        return tool_error(format!("Invalid transaction identifier '{id}'."));
+    let section = selector(arguments, "section")?;
+    // A leading dash would turn the ID into an option in the suggested command.
+    if !crate::journal::is_valid_transaction_id(id) || id.starts_with('-') {
+        return tool_error(format!("Invalid transaction identifier {id:?}."));
     }
     let terminal_command = |elevate: bool| {
         let mut command = vec!["rollback".to_owned(), id.to_owned()];
@@ -814,14 +908,10 @@ pub(super) fn rollback_tool(
             );
             for (op, control, current) in &steps {
                 text.push_str(&format!(
-                    "\n  {} ({})\n    Currently {current}. {}. {}.\n",
+                    "\n  {} ({})\n    Currently {current}. {} {}.\n",
                     control.title,
                     control.spec.id,
-                    if op.preimage.is_some() {
-                        "Writes back the recorded earlier value"
-                    } else {
-                        "Removes the value privr wrote, because none existed before"
-                    },
+                    restoration(op),
                     scope(control)
                 ));
             }
@@ -926,20 +1016,51 @@ pub(super) fn purge_tool(
             Review::Approved => {}
         }
     }
-    let purged = if records.is_empty() {
-        0
-    } else {
-        match tool_host.purge_transactions() {
-            Ok(purged) => purged,
-            Err(error) => {
-                return Err((
-                    -32603,
-                    format!("Failed to purge transaction history: {error}"),
-                ));
-            }
+    if records.is_empty() {
+        return purge_report(0, 0);
+    }
+    let purged = match tool_host.purge_transactions(&records) {
+        Ok(purged) => purged,
+        Err(error) => {
+            return Err((
+                -32603,
+                format!("Failed to purge transaction history: {error}"),
+            ));
         }
     };
-    tool_success(serde_json::to_string_pretty(&json!({"purged": purged})).unwrap_or_default())
+    let left = match tool_host.transactions() {
+        Ok(left) => left,
+        Err(error) => {
+            return tool_error(format!(
+                "Deleted {purged} of {} approved records, but the remaining history could not be \
+                 read: {error}",
+                records.len()
+            ));
+        }
+    };
+    let kept = left
+        .iter()
+        .filter(|record| {
+            records
+                .iter()
+                .any(|r| r.transaction_id == record.transaction_id)
+        })
+        .count();
+    if kept > 0 {
+        return tool_error(format!(
+            "Deleted {purged} of {} approved records. {kept} changed after the form was shown or \
+             could not be deleted, and remain. {} in the history now.",
+            records.len(),
+            left.len()
+        ));
+    }
+    purge_report(purged, left.len())
+}
+
+/// `left_behind` counts records written after the person saw the form.
+fn purge_report(purged: usize, left_behind: usize) -> ToolResult {
+    let report = json!({"purged": purged, "left_behind": left_behind});
+    tool_success(serde_json::to_string_pretty(&report).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -959,12 +1080,20 @@ mod tests {
 
     thread_local! {
         /// Synthetic settings, one per control. Each test has its own thread.
-        static VALUES: RefCell<[u32; 3]> = const { RefCell::new([1; 3]) };
+        static VALUES: RefCell<[u32; 4]> = const { RefCell::new([1, 1, 1, 0]) };
         static WRITES: Cell<usize> = const { Cell::new(0) };
         static ELEVATED: RefCell<Vec<Vec<String>>> = const { RefCell::new(Vec::new()) };
+        /// What the synthetic administrator process prints, if not a full success.
+        static CHILD_OUTPUT: RefCell<Option<String>> = const { RefCell::new(None) };
+        /// The control whose next write fails after it was journaled.
+        static FAILING_WRITE: Cell<Option<usize>> = const { Cell::new(None) };
+        /// A journal directory to replace with a file during the next write.
+        static BREAK_JOURNAL: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+        /// Runs between the approval of a purge and its deletions.
+        static BEFORE_PURGE: Cell<Option<fn(&DisposableHost)>> = const { Cell::new(None) };
     }
 
-    fn values() -> [u32; 3] {
+    fn values() -> [u32; 4] {
         VALUES.with_borrow(|values| *values)
     }
 
@@ -994,7 +1123,14 @@ mod tests {
             preimage: Some(RawValue::u32(values()[N])),
             postimage: RawValue::u32(0),
         })?;
+        if FAILING_WRITE.get() == Some(N) {
+            return Err("synthetic write failure".to_owned());
+        }
         write(N, 0);
+        if let Some(directory) = BREAK_JOURNAL.take() {
+            std::fs::remove_dir_all(&directory).expect("remove journal");
+            std::fs::write(&directory, b"not a directory").expect("block journal");
+        }
         Ok(())
     }
 
@@ -1047,10 +1183,15 @@ mod tests {
         }
 
         fn controls(&self) -> Vec<Control> {
+            let mut costly = control::<3>("test.costly.four", "Costly sharing", false);
+            costly.spec.friction = FrictionTier::Tier2WorkflowAltering;
+            costly.spec.section = "costly".to_owned();
+            costly.tradeoff = Some("Synthetic search stops working.");
             vec![
                 control::<0>("test.sharing.one", "First sharing", false),
                 control::<1>("test.sharing.two", "Second sharing", false),
                 control::<2>("test.machine.three", "Machine sharing", true),
+                costly,
             ]
         }
 
@@ -1068,8 +1209,11 @@ mod tests {
             ))
         }
 
-        fn purge_transactions(&self) -> Result<usize, String> {
-            crate::journal::purge_transactions_in(&self.root.join("journal"))
+        fn purge_transactions(&self, approved: &[TransactionJournal]) -> Result<usize, String> {
+            if let Some(change) = BEFORE_PURGE.take() {
+                change(self);
+            }
+            crate::journal::purge_approved_in(&self.root.join("journal"), approved)
                 .map_err(|error| error.to_string())
         }
 
@@ -1077,9 +1221,12 @@ mod tests {
             ELEVATED.with_borrow_mut(|calls| {
                 calls.push(arguments.iter().map(|&a| a.to_owned()).collect());
             });
+            let named = arguments.iter().filter(|&&a| a == "--control").count();
             ElevationResult::Success {
                 exit_code: 0,
-                output: "synthetic elevated output".to_owned(),
+                output: CHILD_OUTPUT
+                    .take()
+                    .unwrap_or_else(|| json!({"applied_changes": named}).to_string()),
             }
         }
     }
@@ -1167,7 +1314,7 @@ mod tests {
                 tool: "privr_apply",
                 arguments: json!({"section": "sharing"}),
                 other: Some(json!({"control": "test.sharing.one"})),
-                prepare: |_| VALUES.set([1; 3]),
+                prepare: |_| VALUES.set([1, 1, 1, 0]),
                 drift: |_| set(1, 0),
                 ran: |_| values()[0] == 0,
             },
@@ -1176,7 +1323,7 @@ mod tests {
                 arguments: json!({"transaction_id": TX}),
                 other: Some(json!({"transaction_id": TX, "section": "sharing"})),
                 prepare: |host| {
-                    VALUES.set([0; 3]);
+                    VALUES.set([0; 4]);
                     save(host, TX, &["test.sharing.one", "test.sharing.two"]);
                 },
                 drift: |_| set(1, 7),
@@ -1294,7 +1441,7 @@ mod tests {
     fn a_receipt_from_one_tool_never_approves_another() {
         let host = DisposableHost::new("cross-tool", &["test.a"]);
         save(&host, TX, &["test.sharing.one"]);
-        VALUES.set([1; 3]);
+        VALUES.set([1, 1, 1, 0]);
         let apply = json!({"section": "sharing"});
         let (_, state) = form(
             "privr_apply",
@@ -1333,9 +1480,11 @@ mod tests {
             ),
         ] {
             let host = DisposableHost::new(&format!("noform-{tool}"), &["test.a"]);
-            VALUES.set([1; 3]);
+            VALUES.set([1, 1, 1, 0]);
             WRITES.set(0);
             save(&host, TX, &["test.sharing.one"]);
+            // A 2025-11-25 client declares elicitation in initialize, which does
+            // not reach a request, so the refusal must not call it undeclared.
             for capabilities in [json!({}), json!({"elicitation": {"url": {}}})] {
                 // Claiming an answer does not help either.
                 let response = modern_call(
@@ -1349,6 +1498,8 @@ mod tests {
                 assert_eq!(response["result"]["isError"], true, "{response}");
                 let text = tool_text(&response);
                 assert!(text.contains("Nothing was changed"), "{text}");
+                assert!(text.contains("2026-07-28 request"), "{text}");
+                assert!(!text.contains("did not declare"), "{text}");
                 assert!(text.ends_with(command), "{text}");
                 assert!(response["result"].get("inputRequests").is_none());
             }
@@ -1370,29 +1521,346 @@ mod tests {
     }
 
     #[test]
-    fn suggested_commands_parse_and_quote_caller_text() {
+    fn a_command_is_suggested_only_for_plain_arguments() {
         use clap::Parser;
         let arguments = json!({
-            "workload": "developer", "max_friction": "tier1-cosmetic", "accept_risk": "a.b",
-            "control": "x; rm -rf ~ 'y'", "section": "sharing", "elevate": true
+            "workload": "developer", "max_friction": "tier1-cosmetic",
+            "accept_risk": "test.costly.four", "control": "test", "section": "sharing",
+            "elevate": true
         });
         let request = ApplyRequest::parse(&arguments).expect("request");
         let line = request.terminal_command().expect("command");
-        let quoted = if cfg!(windows) {
-            "--control 'x; rm -rf ~ ''y'''"
-        } else {
-            r"--control 'x; rm -rf ~ '\''y'\'''"
-        };
-        assert!(line.contains(quoted), "{line}");
-        let mut argv = vec!["privr".to_owned(), "apply".to_owned()];
-        argv.extend(request.cli_selection(request.explicit_workload, &["a.b".to_owned()]));
-        argv.push("--elevate".to_owned());
-        assert!(crate::cli::Cli::try_parse_from(&argv).is_ok(), "{argv:?}");
+        let parsed = crate::cli::Cli::try_parse_from(line.split(' '));
+        assert!(parsed.is_ok(), "{line}");
 
-        assert!(command_line(&["a\u{1b}[2J".to_owned()]).is_err());
+        for unsafe_text in [
+            "x; rm -rf ~",
+            "it's",
+            "a\u{2018}b",
+            "a\u{2019}b",
+            "a\u{201a}b",
+            "a\u{201b}b",
+            "a\u{202e}b",
+            "a\u{2066}b",
+            "a\u{200b}b",
+            "a\u{1b}[2J",
+            "$(x)",
+            "a b",
+            "",
+        ] {
+            let arguments = json!({"control": unsafe_text});
+            let request = ApplyRequest::parse(&arguments).expect("request");
+            let reason = request.terminal_command().unwrap_err();
+            assert!(reason.contains("No command"), "{unsafe_text:?}");
+        }
         let inline = json!({"policy": "{\"schema\":1,\"extends\":\"baseline\"}"});
         let inline = ApplyRequest::parse(&inline).expect("request");
         assert!(inline.terminal_command().unwrap_err().contains("<file>"));
+    }
+
+    #[test]
+    fn caller_text_never_becomes_an_option() {
+        let host = DisposableHost::new("dash", &["test.a"]);
+        for (tool, arguments) in [
+            ("privr_apply", json!({"control": "--yes"})),
+            ("privr_apply", json!({"section": "-y"})),
+            ("privr_rollback", json!({"transaction_id": "-y"})),
+            (
+                "privr_rollback",
+                json!({"transaction_id": TX, "section": "-y"}),
+            ),
+        ] {
+            for capabilities in [json!({}), form_capabilities()] {
+                let response = modern_call(
+                    &host,
+                    true,
+                    capabilities,
+                    tool,
+                    arguments.clone(),
+                    json!({}),
+                );
+                assert_eq!(response["result"]["isError"], true, "{response}");
+                assert!(!tool_text(&response).contains("terminal"), "{response}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_profile_and_a_workload_together_are_rejected() {
+        let both = json!({"profile": "strict", "workload": "developer"});
+        let (_, reason) = ApplyRequest::parse(&both).err().expect("rejected");
+        assert!(reason.contains("not both"), "{reason}");
+    }
+
+    /// The administrator process matches `--control` by dotted prefix, so an
+    /// approved ID must never also select another control.
+    #[test]
+    fn no_control_id_selects_another_control() {
+        let controls = crate::catalog::all();
+        for a in &controls {
+            for b in &controls {
+                assert!(
+                    a.spec.id == b.spec.id
+                        || !crate::model::id_selector_matches(&a.spec.id, &b.spec.id),
+                    "{} selects {}",
+                    b.spec.id,
+                    a.spec.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_high_friction_change_needs_its_exact_id_and_is_marked_in_the_form() {
+        let host = DisposableHost::new("friction", &["test.a"]);
+        let only = json!({"control": "test.costly.four"});
+        VALUES.set([0, 0, 0, 1]);
+        WRITES.set(0);
+        let skipped = call(&host, "privr_apply", &only, json!({}));
+        assert_eq!(skipped["result"]["isError"], false, "{skipped}");
+        let report: Value = serde_json::from_str(tool_text(&skipped)).expect("report");
+        assert_eq!(report["applied_changes"], 0);
+        assert_eq!(report["unautomated_drift"], 1);
+
+        for wildcard in ["all", "*", "test.costly", "test"] {
+            for capabilities in [json!({}), form_capabilities()] {
+                let response = modern_call(
+                    &host,
+                    true,
+                    capabilities,
+                    "privr_apply",
+                    json!({"accept_risk": wildcard}),
+                    json!({}),
+                );
+                assert_eq!(response["result"]["isError"], true, "{response}");
+                assert!(tool_text(&response).contains("no wildcard"), "{response}");
+            }
+        }
+        assert_eq!(WRITES.get(), 0);
+
+        // The general workload leaves tier 2 out, so a profile selects it.
+        let blank = call(&host, "privr_apply", &json!({"accept_risk": ""}), json!({}));
+        assert_eq!(blank["result"]["isError"], false, "{blank}");
+        assert_eq!(WRITES.get(), 0);
+
+        let accepted = json!({"profile": "strict", "accept_risk": "test.costly.four"});
+        let (message, state) = form(
+            "privr_apply",
+            &call(&host, "privr_apply", &accepted, json!({})),
+        );
+        for expected in [
+            "Tier 2 (Workflow-Altering)",
+            "calling program asked to accept this risk",
+            "Tradeoff: Synthetic search stops working.",
+        ] {
+            assert!(message.contains(expected), "{expected}: {message}");
+        }
+        let done = call(
+            &host,
+            "privr_apply",
+            &accepted,
+            answer("privr_apply", &state, "accept", true),
+        );
+        assert_eq!(done["result"]["isError"], false, "{done}");
+        assert_eq!(values(), [0; 4]);
+
+        // An ordinary change carries no such line.
+        VALUES.set([1, 0, 0, 0]);
+        let (message, _) = form(
+            "privr_apply",
+            &call(&host, "privr_apply", &json!({}), json!({})),
+        );
+        assert!(!message.contains("Friction"), "{message}");
+    }
+
+    #[test]
+    fn a_failed_second_write_keeps_the_first_and_names_the_uncertain_one() {
+        let host = DisposableHost::new("second-write", &["test.a"]);
+        VALUES.set([1, 1, 0, 0]);
+        let (_, state) = form(
+            "privr_apply",
+            &call(&host, "privr_apply", &json!({}), json!({})),
+        );
+        FAILING_WRITE.set(Some(1));
+        let failed = call(
+            &host,
+            "privr_apply",
+            &json!({}),
+            answer("privr_apply", &state, "accept", true),
+        );
+        FAILING_WRITE.set(None);
+        assert_eq!(failed["result"]["isError"], true);
+        let text = tool_text(&failed);
+        for expected in [
+            "Failed to apply test.sharing.two: synthetic write failure",
+            "Applied 1 prior changes",
+            "may have changed",
+        ] {
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+        assert_eq!(values(), [0, 1, 0, 0]);
+        let records = host.transactions().expect("records");
+        assert_eq!(records.len(), 1);
+        let verified: Vec<_> = records[0].operations.iter().map(|op| op.verified).collect();
+        assert_eq!(verified, [true, false]);
+    }
+
+    #[test]
+    fn a_journal_failure_stops_the_apply() {
+        // Storage that cannot be created stops it before any write.
+        let host = DisposableHost::new("journal-start", &["test.a"]);
+        VALUES.set([1, 1, 0, 0]);
+        WRITES.set(0);
+        let apply = |state: &Value| {
+            call(
+                &host,
+                "privr_apply",
+                &json!({}),
+                answer("privr_apply", state, "accept", true),
+            )
+        };
+        let ask = || {
+            form(
+                "privr_apply",
+                &call(&host, "privr_apply", &json!({}), json!({})),
+            )
+            .1
+        };
+        let state = ask();
+        let journal = host.root.join("journal");
+        std::fs::write(&journal, b"not a directory").expect("block journal");
+        let failed = apply(&state);
+        assert_eq!(failed["result"]["isError"], true, "{failed}");
+        assert!(tool_text(&failed).contains("initialize transaction journal"));
+        assert_eq!(WRITES.get(), 0);
+
+        // Storage lost during the first write stops it before the second.
+        std::fs::remove_file(&journal).expect("unblock journal");
+        let state = ask();
+        BREAK_JOURNAL.set(Some(journal));
+        let failed = apply(&state);
+        let text = tool_text(&failed);
+        assert_eq!(failed["result"]["isError"], true);
+        assert!(text.contains("Failed to apply test.sharing.one"), "{text}");
+        assert!(text.contains("may have changed"), "{text}");
+        assert_eq!(WRITES.get(), 1);
+        assert_eq!(values(), [0, 1, 0, 0]);
+    }
+
+    #[test]
+    fn a_rollback_conflict_stops_partway_and_says_so() {
+        let host = DisposableHost::new("conflict", &["test.a"]);
+        // The first setting was changed again since, and is restored last.
+        VALUES.set([7, 0, 0, 0]);
+        save(&host, TX, &["test.sharing.one", "test.sharing.two"]);
+        let undo = json!({"transaction_id": TX});
+        let (message, state) = form(
+            "privr_rollback",
+            &call(&host, "privr_rollback", &undo, json!({})),
+        );
+        assert!(message.contains("Currently elsewhere"), "{message}");
+        let stopped = call(
+            &host,
+            "privr_rollback",
+            &undo,
+            answer("privr_rollback", &state, "accept", true),
+        );
+        assert_eq!(stopped["result"]["isError"], true);
+        let text = tool_text(&stopped);
+        assert!(text.contains("rollback of test.sharing.one"), "{text}");
+        assert!(text.contains("Restored 1 operations"), "{text}");
+        assert_eq!(values(), [7, 1, 0, 0]);
+    }
+
+    #[test]
+    fn the_rollback_form_shows_only_values_it_can_decode() {
+        let op = |preimage, postimage| OperationJournal {
+            control_id: "test.sharing.one".to_owned(),
+            target_key: "synthetic".to_owned(),
+            preimage,
+            postimage,
+            verified: true,
+        };
+        let switch = |on| RawValue::new(ValueKind::Bool, vec![on]);
+        assert!(restoration(&op(Some(switch(1)), switch(0))).contains("from off back to on"));
+        assert!(restoration(&op(None, RawValue::u32(0))).contains("Removes"));
+        let text = restoration(&op(
+            Some(RawValue::string_utf16("synthetic-private-text")),
+            RawValue::u32(0),
+        ));
+        assert!(text.contains("cannot be shown"), "{text}");
+        assert!(!text.contains("synthetic-private-text"), "{text}");
+    }
+
+    #[test]
+    fn a_child_that_applies_less_than_approved_is_an_error() {
+        let host = DisposableHost::new("child", &["test.a"]);
+        let arguments = json!({
+            "profile": "strict", "elevate": true, "accept_risk": "test.costly.four"
+        });
+        for (output, expected) in [
+            (r#"{"applied_changes": 0}"#, "applied 0 of 2 approved"),
+            (r#"{"applied_changes": 1}"#, "applied 1 of 2 approved"),
+            ("", "without a readable report"),
+        ] {
+            VALUES.set([0, 0, 1, 1]);
+            ELEVATED.take();
+            let (_, state) = form(
+                "privr_apply",
+                &call(&host, "privr_apply", &arguments, json!({})),
+            );
+            CHILD_OUTPUT.set(Some(output.to_owned()));
+            let response = call(
+                &host,
+                "privr_apply",
+                &arguments,
+                answer("privr_apply", &state, "accept", true),
+            );
+            assert_eq!(response["result"]["isError"], true, "{response}");
+            assert!(tool_text(&response).contains(expected), "{response}");
+            // The CLI accepts a risk only by exact ID.
+            let calls = ELEVATED.take();
+            let accepted: Vec<_> = calls[0]
+                .windows(2)
+                .filter(|pair| pair[0] == "--accept-risk")
+                .map(|pair| pair[1].as_str())
+                .collect();
+            assert_eq!(accepted, ["test.machine.three", "test.costly.four"]);
+        }
+    }
+
+    #[test]
+    fn a_purge_deletes_only_the_approved_unchanged_records() {
+        let host = DisposableHost::new("purge-race", &["test.a"]);
+        let purge = json!({"purge": true});
+        let run = || {
+            let (_, state) = form(
+                "privr_history",
+                &call(&host, "privr_history", &purge, json!({})),
+            );
+            call(
+                &host,
+                "privr_history",
+                &purge,
+                answer("privr_history", &state, "accept", true),
+            )
+        };
+        save(&host, TX, &["test.sharing.one"]);
+        BEFORE_PURGE.set(Some(|host| save(host, "tx-synthetic-2", &[])));
+        let done = run();
+        assert_eq!(done["result"]["isError"], false, "{done}");
+        let report: Value = serde_json::from_str(tool_text(&done)).expect("report");
+        assert_eq!(report, json!({"purged": 1, "left_behind": 1}));
+
+        save(&host, TX, &["test.sharing.one"]);
+        BEFORE_PURGE.set(Some(|host| save(host, TX, &["test.sharing.two"])));
+        let partial = run();
+        assert_eq!(partial["result"]["isError"], true, "{partial}");
+        let text = tool_text(&partial);
+        assert!(text.contains("Deleted 1 of 2 approved records"), "{text}");
+        let left = host.transactions().expect("records");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].operations[0].control_id, "test.sharing.two");
     }
 
     #[test]
@@ -1416,7 +1884,8 @@ mod tests {
                 let mut argv: Vec<String> = ["privr", "apply", "--yes", "--format", "json"]
                     .map(str::to_owned)
                     .into();
-                argv.extend(request.cli_selection(request.workload, &["a.b".to_owned()]));
+                let approved = ["a.b".to_owned()];
+                argv.extend(request.cli_selection(request.workload, &approved, &approved, None));
                 assert!(crate::cli::Cli::try_parse_from(&argv).is_ok(), "{argv:?}");
             }
         }
@@ -1425,7 +1894,7 @@ mod tests {
     #[test]
     fn the_apply_form_names_each_change_and_what_is_left_out() {
         let host = DisposableHost::new("apply-form", &["test.a"]);
-        VALUES.set([1, 0, 1]);
+        VALUES.set([1, 0, 1, 0]);
         let (message, state) = form(
             "privr_apply",
             &call(&host, "privr_apply", &json!({}), json!({})),
@@ -1450,7 +1919,7 @@ mod tests {
         let report: Value = serde_json::from_str(tool_text(&done)).expect("report");
         assert_eq!(report["applied_changes"], 1);
         assert_eq!(report["requires_elevation_drift"], 1);
-        assert_eq!(values(), [0, 0, 1]);
+        assert_eq!(values(), [0, 0, 1, 0]);
         // The change was journaled, so the rollback form can offer it.
         let id = report["transaction_id"].as_str().expect("id").to_owned();
         let undo = json!({"transaction_id": id});
@@ -1459,6 +1928,10 @@ mod tests {
             &call(&host, "privr_rollback", &undo, json!({})),
         );
         assert!(message.contains("Currently disabled"), "{message}");
+        assert!(
+            message.contains("stored value from 0 back to 1"),
+            "{message}"
+        );
         assert!(message.contains("turn optional data sharing back on"));
         let undone = call(
             &host,
@@ -1467,13 +1940,13 @@ mod tests {
             answer("privr_rollback", &state, "accept", true),
         );
         assert_eq!(undone["result"]["isError"], false, "{undone}");
-        assert_eq!(values(), [1, 0, 1]);
+        assert_eq!(values(), [1, 0, 1, 0]);
     }
 
     #[test]
     fn nothing_to_do_needs_no_form() {
         let host = DisposableHost::new("noop", &["test.a"]);
-        VALUES.set([0; 3]);
+        VALUES.set([0; 4]);
         WRITES.set(0);
         let apply = call(&host, "privr_apply", &json!({}), json!({}));
         assert_eq!(apply["result"]["isError"], false, "{apply}");
@@ -1487,7 +1960,7 @@ mod tests {
     #[test]
     fn an_elevated_apply_is_confirmed_first_and_names_only_approved_controls() {
         let host = DisposableHost::new("elevate", &["test.a"]);
-        VALUES.set([0, 0, 1]);
+        VALUES.set([0, 0, 1, 0]);
         ELEVATED.take();
         let arguments = json!({"elevate": true});
         let (message, state) = form(
@@ -1502,7 +1975,8 @@ mod tests {
             &arguments,
             answer("privr_apply", &state, "accept", true),
         );
-        assert_eq!(tool_text(&done), "synthetic elevated output");
+        assert_eq!(done["result"]["isError"], false, "{done}");
+        assert_eq!(tool_text(&done), r#"{"applied_changes":1}"#);
         let calls = ELEVATED.take();
         assert_eq!(calls.len(), 1);
         let named: Vec<_> = calls[0]
@@ -1527,7 +2001,7 @@ mod tests {
     #[test]
     fn a_machine_rollback_is_refused_before_any_restore() {
         let host = DisposableHost::new("machine-rollback", &["test.a"]);
-        VALUES.set([0; 3]);
+        VALUES.set([0; 4]);
         WRITES.set(0);
         save(&host, TX, &["test.machine.three", "test.sharing.one"]);
         let response = call(

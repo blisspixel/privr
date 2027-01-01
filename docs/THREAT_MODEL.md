@@ -86,8 +86,10 @@ The boundary is therefore drawn so that persuasion cannot cross it:
 - Approval to apply cannot be supplied through any tool argument. It comes from
   the person, in a terminal on the machine being changed or in a form their own
   MCP client shows them. A client without forms is refused.
-- Approval is per section and per named control. There is no blanket approval
-  reachable through the agent interface.
+- One form approves the whole list of changes it shows, and nothing outside it.
+  It does not ask per section or per control; the terminal does. A control of
+  friction tier 2 or 3 is listed only when its exact ID was requested, with no
+  wildcard, and the form marks it.
 - A caller may select from an enumerated plan. It may never synthesize a change,
   supply a target, or widen a selection.
 
@@ -138,10 +140,13 @@ Mitigations:
   terminal or in a form their MCP client shows, and no tool argument replaces
   it. The form's receipt is bound to the exact plan, expires, and works once.
   A client that fabricates the person's answer is outside this boundary;
-- approval is per section and per named control, with no blanket grant reachable
-  through the interface;
-- security tradeoffs and irreversible erasure require the specific control to be
-  named and are never reachable from a general confirmation;
+- one form approves exactly the changes it lists. It is a single answer for the
+  whole list, not one per section or control, so a person who accepts without
+  reading accepts all of it;
+- a control of friction tier 2 or 3 joins that list only when the caller names
+  its exact ID. The caller's naming is a request, not consent: the form shows
+  the tier and tradeoff beside the change. Cleanup and history purge have their
+  own forms, which state that deletion is permanent;
 - a caller selects from an enumerated plan and cannot supply a target, widen a
   selection, or synthesize an operation;
 - the plan is rebuilt from fresh state at apply time, so an argument made earlier

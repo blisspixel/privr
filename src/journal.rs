@@ -928,6 +928,43 @@ pub(crate) fn purge_transactions_in(dir: &Path) -> Result<usize, std::io::Error>
     Ok(count)
 }
 
+/// Delete the records in `approved` that are still exactly as given, and
+/// return how many went. A record that changed, or that is not listed, stays.
+pub(crate) fn purge_approved_in(
+    dir: &Path,
+    approved: &[TransactionJournal],
+) -> std::io::Result<usize> {
+    ensure_dir_not_symlink(dir)?;
+    let mut directories = vec![dir.to_path_buf()];
+    if let Ok(primary) = transactions_dir()
+        && dir == primary
+        && let Some(legacy) = legacy_transactions_dir()
+        && legacy != primary
+        && legacy.exists()
+    {
+        ensure_dir_not_symlink(&legacy)?;
+        directories.push(legacy);
+    }
+    let mut count = 0;
+    for record in approved {
+        let id = &record.transaction_id;
+        let mut removed = false;
+        for directory in &directories {
+            let path = directory.join(format!("{id}.json"));
+            // Checked here because loading falls back to the legacy directory.
+            let present = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+            if present
+                && load_transaction_in(directory, id).is_ok_and(|current| current == *record)
+                && fs::remove_file(&path).is_ok()
+            {
+                removed = true;
+            }
+        }
+        count += usize::from(removed);
+    }
+    Ok(count)
+}
+
 /// A private, empty journal directory for each test, without environment changes.
 #[cfg(test)]
 pub(crate) struct TestDirectory(pub PathBuf);

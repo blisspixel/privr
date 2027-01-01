@@ -605,11 +605,11 @@ a write.
 
 Every mutating tool needs a server started with `--allow-apply`, and then the
 person's answer in a form their own client shows. `privr_apply`,
-`privr_rollback` and a `privr_history` purge have no other path: a client that
-does not declare form elicitation is refused and given the terminal command to
-run instead. `yes: true` is set by the caller, so it is never consent for these
-three. `privr_clean` still accepts it from a client without forms, and never
-from one that has them
+`privr_rollback` and a `privr_history` purge have no other path: anything but a
+2026-07-28 request that declares form elicitation is refused, with the terminal
+command to run instead where one is safe to suggest. `yes: true` is set by the
+caller, so it is never consent for these three. `privr_clean` still accepts it
+from a client without forms, and never from one that has them
 ([docs/AGENT_INTERFACE.md](AGENT_INTERFACE.md#approval)).
 
 `privr` makes no network requests and never calls a language model. The server

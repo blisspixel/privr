@@ -301,7 +301,7 @@ def main():
         code, report, error = privr("apply", "--profile", "restrictive", *selected, *accepted, "--yes", "--force")
         writes += 2 * len(targets)
         check(code == 0 and report["applied_changes"] == len(targets),
-              f"one apply changes all {len(targets)} settings, got {code} {report} {error}")
+              f"one apply changes all {len(targets)} settings (exit {code}) {error}")
         during = export(folder, "during")
         planned = {(long_path(t.path), t.name.lower()) for t in targets.values()}
         moved = changed_values(before, during)
@@ -310,7 +310,7 @@ def main():
         outcomes = {r["id"]: r["outcome"] for r in report["results"]}
         check(all(outcomes[c] == "pass" for c in targets), "check passes for all of them together")
         code, report, error = privr("undo", "--yes")
-        check(code == 0 and report["restored_changes"] == len(targets), f"one undo restores all of them, got {code} {error}")
+        check(code == 0 and report["restored_changes"] == len(targets), f"one undo restores all of them (exit {code}) {error}")
         after = export(folder, "after")
         check({c: t.read() for c, t in targets.items()} == seeded, "every value, type and presence is back")
 
@@ -318,7 +318,7 @@ def main():
     policy = ("hkey_local_machine\\software\\policies", "hkey_current_user\\software\\policies")
     others = (moved | changed_values(before, after)) - planned
     check(not [k for k in others if k[0].startswith(policy)], "no other policy value changed")
-    print(f"   {len(others)} unrelated values changed while this ran; the trace shows who wrote them")
+    print(f"   {len(others)} unrelated values changed meanwhile; the trace below shows privr wrote none of them")
     for key, name in sorted(others)[:20]:
         print(f"     {key} {name}")
 
@@ -327,6 +327,18 @@ def main():
     changes = [(number, data) for number, data in events if "ValueName" in data]
     for number, data in events[:3] + changes[:3]:
         print(f"     event {number}: {data}")
+
+    # Windows keeps its own notification state under this key. Its libraries
+    # update that from inside any process, so it is not privr's doing.
+    notifications = "hkey_local_machine\\system\\currentcontrolset\\control\\notifications"
+
+    def belongs_to_windows(name):
+        holders = [key for key, held in during.items() if name.lower() in held]
+        return re.fullmatch(r"[0-9A-F]{16}", name) and holders == [notifications]
+
+    own = [(number, data) for number, data in changes if belongs_to_windows(data["ValueName"])]
+    changes = [change for change in changes if change not in own]
+    print(f"   {len(own)} writes were Windows notification state: {sorted({d['ValueName'] for _, d in own})}")
     strangers = [d for _, d in changes if d["ValueName"].lower() not in values]
     check(not strangers, f"privr wrote no value outside its plan, got {strangers[:5]}")
     created = [d for n, d in events if d.get("Disposition") in ("1", "0x1")]

@@ -79,6 +79,9 @@ class Kde:
         return None
 
     def write(self, state):
+        if state == self.read():
+            # kwriteconfig6 would record a deletion that hides the system value.
+            return
         arguments = ["--delete", ""] if state is None else [state]
         run("kwriteconfig6", "--file", "PlasmaUserFeedback", "--group", "Global", "--key", "FeedbackLevel", *arguments)
 
@@ -134,7 +137,8 @@ def kde_machine(privr, home):
     sudo_write(system, "[Global]\nFeedbackLevel=32\n")
     tampers = [("another level", "48")]
     cycle(privr, KDE, "only a system-wide level", target, None, "0", tampers, lambda: files(home))
-    run("kwriteconfig6", "--file", "PlasmaUserFeedback", "--group", "Other", "--key", "Keep", "1")
+    need(not target.path.exists(), "undo removed the file it had to create")
+    target.path.write_text("[Other]\nKeep=1\n")
     cycle(privr, KDE, "a system-wide level beside other settings", target, None, "0", tampers, lambda: files(home))
     sudo_write(system, "[Global][$i]\nFeedbackLevel=32\n")
     refused(privr, KDE, lambda: files(home), "a locked system-wide level")

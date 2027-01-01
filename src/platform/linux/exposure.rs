@@ -621,27 +621,36 @@ fn set_kde_feedback_level(existing: &str, level: u32) -> String {
 }
 
 /// Remove `FeedbackLevel` from `[Global]`, and the group too when that leaves
-/// it empty at the end of the file, which is where privr adds one.
+/// it empty, as KConfig does.
 fn remove_kde_feedback_level(existing: &str) -> String {
-    let mut in_global = false;
+    let header = |line: &str| line.trim().starts_with('[') && line.trim().ends_with(']');
+    let lines: Vec<&str> = existing.lines().collect();
     let mut out: Vec<&str> = Vec::new();
-    for line in existing.lines() {
-        let trimmed = line.trim();
-        if let Some(header) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            in_global = header.trim() == "Global";
-        } else if in_global
-            && let Some((key, _)) = trimmed.split_once('=')
-            && key.trim() == "FeedbackLevel"
-        {
-            continue;
+    let mut start = 0;
+    while start < lines.len() {
+        let end = (start + 1..lines.len())
+            .find(|&index| header(lines[index]))
+            .unwrap_or(lines.len());
+        let group = &lines[start..end];
+        if group[0].trim() == "[Global]" {
+            let kept: Vec<&str> = group
+                .iter()
+                .copied()
+                .filter(|line| {
+                    line.split_once('=')
+                        .is_none_or(|(key, _)| key.trim() != "FeedbackLevel")
+                })
+                .collect();
+            if kept[1..].iter().any(|line| !line.trim().is_empty()) {
+                out.extend(kept);
+            } else if end == lines.len() && out.last().is_some_and(|line| line.is_empty()) {
+                // The blank line that separated the group from the one before.
+                out.pop();
+            }
+        } else {
+            out.extend(group);
         }
-        out.push(line);
-    }
-    if out.last().is_some_and(|line| line.trim() == "[Global]") {
-        out.pop();
-        if out.last().is_some_and(|line| line.is_empty()) {
-            out.pop();
-        }
+        start = end;
     }
     let mut rendered = out.join("\n");
     if !rendered.is_empty() {
@@ -3648,6 +3657,11 @@ mod tests {
             assert!(applied.contains("FeedbackLevel=0"));
             assert_eq!(remove_kde_feedback_level(&applied), original);
         }
+        // KConfig sorts groups when another program saves the file.
+        assert_eq!(
+            remove_kde_feedback_level("[Global]\nFeedbackLevel=0\n\n[Other]\nKeep=1\n"),
+            "[Other]\nKeep=1\n"
+        );
 
         let base =
             std::env::temp_dir().join(format!("privr-kde-remove-test-{}", std::process::id()));

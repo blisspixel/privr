@@ -1933,14 +1933,6 @@ pub(crate) fn render_purge_report(
                 continue;
             } else if item.id == "windows.system.disk-cleanup" {
                 out.push_str(&format!("    {tag} {}: {} measured free-space gain. Individual removals are unverified.\n", item.title, format_byte_size(item.bytes_reclaimed)));
-            } else if item.files_removed == 0
-                && item.bytes_reclaimed == 0
-                && crate::model::residue::keeps_recent_crash_files(&item.id)
-            {
-                out.push_str(&format!(
-                    "    {tag} {}: nothing at least a week old, recent files stay\n",
-                    item.title
-                ));
             } else if item.files_removed == 0 && item.bytes_reclaimed == 0 {
                 out.push_str(&format!("    {tag} {}: nothing to remove\n", item.title));
             } else if item.files_removed == 0 {
@@ -4857,7 +4849,6 @@ mod tests {
             items: vec![
                 result("t.linked", 0, Some(LINKED_ROOT_SKIPPED)),
                 result("t.partly", 2, Some(LINKED_ROOT_SKIPPED)),
-                result("windows.residue.crash-dumps", 0, None),
             ],
             total_files_affected: 2,
             total_bytes_affected: 20,
@@ -4881,7 +4872,6 @@ mod tests {
         assert!(flat.contains("Title t.partly: 20 B reclaimed (2 files removed)"));
         assert!(flat.contains(&format!("Some locations {LINKED_ROOT_SKIPPED}.")));
         assert!(!flat.contains("Title t.linked: nothing to remove"));
-        assert!(flat.contains("crash-dumps: nothing at least a week old, recent files stay"));
         // A skip is reported, and an item without one serializes as before.
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["items"][0]["skipped_reason"], LINKED_ROOT_SKIPPED);

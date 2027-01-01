@@ -81,6 +81,6 @@
     "support": "verified",
     "remediation": "automatic",
     "remediation_reason": null,
-    "note_contains": null
+    "note_contains": "WinHTTP"
   }
 }

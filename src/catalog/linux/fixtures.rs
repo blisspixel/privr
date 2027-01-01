@@ -274,7 +274,7 @@ fn into_exposure_records(exposure: FixtureExposure) -> ExposureRecords {
                 system_kiosk: system_kiosk.into(),
                 user_force_off: user_force_off.map_or(LayerBody::Absent, Into::into),
                 admin_force_off: admin_force_off.into(),
-                other_config_dir: false,
+                ..KdeFeedbackFiles::default()
             }),
             ..ExposureRecords::default()
         },

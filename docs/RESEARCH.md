@@ -365,13 +365,15 @@ setting that hides crash prompts is not proof that capture or upload is disabled
   and [the 1.79 daily job](https://sources.debian.org/src/popularity-contest/1.79/debian/cron.daily/).
 - KDE telemetry is disabled by default, and a user can enable it inside
   applications. The force-off is `Enabled=false` in group `UserFeedback` of
-  `KDE/UserFeedback.conf`. QSettings reads the user copy before
-  `/etc/xdg/KDE/UserFeedback.conf`, so a user `Enabled=true` undoes an
-  administrator force-off, and only an empty value, `0`, or `false` is false.
+  `KDE/UserFeedback.conf` or `KDE.conf`. QSettings reads both user copies, in
+  that order, before the two under `/etc/xdg`, so a user `Enabled=true` undoes
+  an administrator force-off, and only an empty value, `0`, or `false` is
+  false.
   Plasma stores `FeedbackLevel` in `PlasmaUserFeedback` (group `Global`,
   default `NoTelemetry`) through KConfig, where `[$i]` can lock the file, the
-  group, or the key against user values. The check stays unknown when another
-  `XDG_CONFIG_DIRS` directory also holds one of these files:
+  group, or the key against user values. KConfig also merges `kdeglobals`, so
+  the check is unknown when that decides or locks the level. It is also unknown
+  when another `XDG_CONFIG_DIRS` directory holds one of the other files:
   [KDE Kiosk telemetry policy](https://develop.kde.org/docs/administration/kiosk/keys/),
   [KUserFeedback provider](https://github.com/KDE/kuserfeedback/blob/master/src/provider/core/provider.cpp),
   [QVariant::toBool](https://doc.qt.io/qt-6/qvariant.html#toBool),

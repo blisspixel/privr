@@ -1995,25 +1995,33 @@ const WPAD: Toggle = Toggle {
     desired_state: "disabled",
 };
 
-/// The value works from Windows 10 1809 and Server 2019 on. An older build
-/// ignores it and keeps discovering proxies.
+const WPAD_SCOPE: &str = "This covers apps that use WinHTTP. Browsers and other apps can still follow Automatically detect settings, under Network, Proxy in Settings. privr does not read that switch.";
+
+/// `DisableWpad` works from Windows 10 1809 and Server 2019 on, and only for
+/// WinHTTP. An older build ignores it, so the value says nothing there, or on
+/// a build that could not be read.
+///
+/// Microsoft documents the per-user switch only through a WinHTTP function
+/// that needs unsafe code, so the result names what it leaves out.
 fn probe_wpad(ctx: &Context) -> Resolution {
     let resolution = WPAD.probe(ctx);
-    let predates_value = ctx
-        .host
-        .version
-        .known()
-        .is_some_and(|ver| !ver.at_least(&OsVersion::new(vec![10, 0, 17763], "10.0.17763")));
-    if predates_value && resolution.state == Some(disabled()) {
-        let mut unsupported =
-            Resolution::uncertain(Uncertainty::Unsupported, ManagementSource::LocalPolicy);
-        unsupported.note = Some(
-            "DisableWpad is set, but it works only from Windows build 17763 on. This build still looks for a proxy automatically."
-                .to_owned(),
-        );
-        return unsupported;
+    if resolution.state.is_none() {
+        return resolution;
     }
-    resolution
+    let (reason, note) = match &ctx.host.version {
+        Fact::Known(ver) if ver.at_least(&OsVersion::new(vec![10, 0, 17763], "10.0.17763")) => {
+            return resolution.with_note(WPAD_SCOPE);
+        }
+        Fact::Known(_) => (
+            Uncertainty::Unsupported,
+            "DisableWpad works only from Windows build 17763 on, so its value does not show what this build does.",
+        ),
+        _ => (
+            Uncertainty::Undetermined,
+            "DisableWpad works only from Windows build 17763 on, and this build could not be read.",
+        ),
+    };
+    Resolution::uncertain(reason, ManagementSource::LocalPolicy).with_note(note)
 }
 
 const CRASH_DUMP_POLICY: Target = Target::new(
@@ -3088,14 +3096,14 @@ pub fn controls() -> Vec<Control> {
         toggle_control(
             "windows.security.wpad",
             "security",
-            "Web Proxy Auto-Discovery",
-            "Windows broadcasts name queries to automatically discover HTTP and HTTPS proxy servers.",
+            "WinHTTP proxy auto-discovery",
+            "Apps and services that use WinHTTP can look for a proxy server on the local network (WPAD). Browsers can follow a separate switch in Settings.",
             "Unauthenticated WPAD queries can be answered by rogue devices on local networks to redirect web traffic.",
             Some(
-                "Automated proxy discovery is disabled. Outbound traffic connects directly unless a proxy is explicitly configured.",
+                "WinHTTP no longer finds a proxy by itself. Networks that need one must have it configured by hand.",
             ),
             Some(
-                "Manual proxy configurations and PAC URLs in network settings continue to function normally.",
+                "Proxies you configure by hand still work. To cover browsers too, turn off Automatically detect settings under Network, Proxy in Settings.",
             ),
             &[Source {
                 url: WINHTTP_DOCS,

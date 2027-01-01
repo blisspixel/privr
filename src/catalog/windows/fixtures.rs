@@ -689,6 +689,10 @@ const WPAD_FIXTURES: &[(&str, &str)] = &[
         "before-1809-unknown",
         include_str!("../../../tests/fixtures/windows.security.wpad/before-1809-unknown.json"),
     ),
+    (
+        "version-unknown",
+        include_str!("../../../tests/fixtures/windows.security.wpad/version-unknown.json"),
+    ),
 ];
 
 #[test]

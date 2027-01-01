@@ -1297,7 +1297,7 @@ mod tests {
                     system_kiosk: LayerBody::Absent,
                     user_force_off: LayerBody::Absent,
                     admin_force_off: LayerBody::Absent,
-                    other_config_dir: false,
+                    ..KdeFeedbackFiles::default()
                 }),
                 ..ExposureRecords::default()
             },

@@ -142,8 +142,31 @@ pub struct KdeFeedbackFiles {
     pub user_force_off: LayerBody,
     /// `/etc/xdg/KDE/UserFeedback.conf`, read by QSettings.
     pub admin_force_off: LayerBody,
+    /// `$XDG_CONFIG_HOME/KDE.conf`, which QSettings reads after the user
+    /// `UserFeedback.conf` and before any system file.
+    pub user_organization: LayerBody,
+    /// `/etc/xdg/KDE.conf`, which QSettings reads last.
+    pub admin_organization: LayerBody,
+    /// Every `kdeglobals` and `system.kdeglobals` present, and `kde5rc`.
+    /// KConfig merges them below `PlasmaUserFeedback`.
+    pub globals: Vec<LayerBody>,
     /// Whether another `XDG_CONFIG_DIRS` directory holds one of these files.
     pub other_config_dir: bool,
+}
+
+impl Default for KdeFeedbackFiles {
+    fn default() -> Self {
+        Self {
+            user: LayerBody::Absent,
+            system_kiosk: LayerBody::Absent,
+            user_force_off: LayerBody::Absent,
+            admin_force_off: LayerBody::Absent,
+            user_organization: LayerBody::Absent,
+            admin_organization: LayerBody::Absent,
+            globals: Vec::new(),
+            other_config_dir: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -442,7 +465,7 @@ fn evaluate_kde_feedback(files: &KdeFeedbackFiles) -> Result<Resolution, Uncerta
     if force_off == Some(ManagementSource::User) {
         return Ok(noted(
             Resolution::determined(disabled(), ManagementSource::User),
-            "The user UserFeedback.conf sets Enabled=false, which turns feedback off for every KDE application.",
+            "A user KDE feedback file (UserFeedback.conf or KDE.conf) sets Enabled=false, which turns feedback off for every KDE application.",
         ));
     }
     if files.other_config_dir {
@@ -453,11 +476,16 @@ fn evaluate_kde_feedback(files: &KdeFeedbackFiles) -> Result<Resolution, Uncerta
     if force_off.is_some() {
         return Ok(kde_policy_locked(
             disabled(),
-            "KDE administrator UserFeedback.conf sets Enabled=false (global force-off).",
+            "KDE administrator UserFeedback.conf or KDE.conf sets Enabled=false (global force-off).",
         ));
     }
     let system = parse_kde_layer(&files.system_kiosk)?;
     let user = parse_kde_layer(&files.user)?;
+    if kde_globals_decide(files, system, user)? {
+        return Ok(undetermined_with(
+            "A kdeglobals file also sets or locks the Plasma feedback level. KDE merges it with PlasmaUserFeedback, so the effective level is not established.",
+        ));
+    }
 
     if system.locked {
         return Ok(match system.level {
@@ -508,48 +536,170 @@ fn kde_policy_locked(state: SemanticState, note: &str) -> Resolution {
 
 /// Which layer, if any, turns KUserFeedback off for every application.
 ///
-/// `Provider::isEnabled` reads `Enabled` in group `UserFeedback` of
-/// `KDE/UserFeedback.conf` through QSettings, which returns the user value
-/// before the system one. A user `Enabled=true` undoes the force-off.
+/// `Provider::isEnabled` reads `Enabled` in group `UserFeedback` through
+/// `QSettings("KDE", "UserFeedback")`. That searches the application file and
+/// then the organization file `KDE.conf` for the user, and then the same two
+/// for the system. The first file that sets the value decides, so a user
+/// `Enabled=true` undoes an administrator force-off.
 fn kde_force_off(files: &KdeFeedbackFiles) -> Result<Option<ManagementSource>, Uncertainty> {
-    Ok(match parse_kde_provider_enabled(&files.user_force_off)? {
-        Some(false) => Some(ManagementSource::User),
-        Some(true) => None,
-        None => (parse_kde_provider_enabled(&files.admin_force_off)? == Some(false))
-            .then_some(ManagementSource::LocalPolicy),
-    })
+    for (layer, source) in [
+        (&files.user_force_off, ManagementSource::User),
+        (&files.user_organization, ManagementSource::User),
+        (&files.admin_force_off, ManagementSource::LocalPolicy),
+        (&files.admin_organization, ManagementSource::LocalPolicy),
+    ] {
+        if let Some(value) = parse_kde_provider_enabled(layer)? {
+            return Ok((!value).then_some(source));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a `kdeglobals` file decides the Plasma level, or blocks the files
+/// that would. A lock there always does. An unlocked level only matters when
+/// no `PlasmaUserFeedback` sets one.
+fn kde_globals_decide(
+    files: &KdeFeedbackFiles,
+    system: KdeLevel,
+    user: KdeLevel,
+) -> Result<bool, Uncertainty> {
+    for layer in &files.globals {
+        let global = parse_kde_layer(layer)?;
+        if global.global_locked
+            || (global.level.is_some() && system.level.is_none() && user.level.is_none())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The next line as `QConfFileSettingsPrivate::readIniLine` splits it, and the
+/// position of its first unquoted `=`. Quotes and backslashes can carry a line
+/// past a newline, and an unquoted `;` ends it.
+fn qsettings_line<'a>(text: &'a str, position: &mut usize) -> Option<(&'a str, Option<usize>)> {
+    let bytes = text.as_bytes();
+    let space = |byte: u8| matches!(byte, b' ' | b'\t' | b'\r' | b'\n');
+    let mut start = *position;
+    while start < bytes.len() && space(bytes[start]) {
+        start += 1;
+    }
+    let mut equals = None;
+    let mut quoted = false;
+    let mut index = start;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        index += 1;
+        match byte {
+            b'=' if !quoted && equals.is_none() => equals = Some(index - 1),
+            b'"' => quoted = !quoted,
+            b'\n' | b'\r' if !quoted => {
+                index -= 1;
+                break;
+            }
+            b'\\' if index < bytes.len() => {
+                let next = bytes[index];
+                index += 1;
+                if let (b'\n', Some(b'\r')) | (b'\r', Some(b'\n')) = (next, bytes.get(index)) {
+                    index += 1;
+                }
+            }
+            b';' if index == start + 1 => {
+                while index < bytes.len() && !matches!(bytes[index], b'\n' | b'\r') {
+                    index += 1;
+                }
+                while index < bytes.len() && space(bytes[index]) {
+                    index += 1;
+                }
+                start = index;
+            }
+            b';' if !quoted => {
+                index -= 1;
+                break;
+            }
+            _ => {}
+        }
+    }
+    *position = index;
+    (index > start)
+        .then(|| text.get(start..index))
+        .flatten()
+        .map(|line| (line, equals.map(|equals| equals - start)))
+}
+
+/// Decode a QSettings group or key name: `\` separates groups, `%XX` and
+/// `%UXXXX` are code points.
+fn qsettings_name(name: &str) -> String {
+    let mut decoded = String::new();
+    let mut rest = name;
+    while let Some(ch) = rest.chars().next() {
+        rest = &rest[ch.len_utf8()..];
+        let digits = match ch {
+            '\\' => {
+                decoded.push('/');
+                continue;
+            }
+            '%' => match rest.strip_prefix('U') {
+                Some(after) => after.get(..4).map(|digits| (digits, 5)),
+                None => rest.get(..2).map(|digits| (digits, 2)),
+            },
+            _ => None,
+        };
+        let code = digits
+            .filter(|(digits, _)| digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .and_then(|(digits, used)| {
+                let code = u32::from_str_radix(digits, 16)
+                    .ok()
+                    .and_then(char::from_u32)?;
+                Some((code, used))
+            });
+        match code {
+            Some((code, used)) => {
+                decoded.push(code);
+                rest = &rest[used..];
+            }
+            None => decoded.push(ch),
+        }
+    }
+    decoded
 }
 
 /// The `Enabled` value in the `UserFeedback` group, decoded as QSettings and
-/// `QVariant::toBool` do: only empty, `0`, and `false` are false. Escapes,
-/// lists, and typed values are not decoded and stay malformed.
+/// `QVariant::toBool` do: only empty, `0`, and `false` are false. An encoded
+/// spelling of the name, and escapes, lists, or typed values, stay malformed.
 fn parse_kde_provider_enabled(layer: &LayerBody) -> Result<Option<bool>, Uncertainty> {
     let Some(text) = kde_layer_text(layer)? else {
         return Ok(None);
     };
-    let mut in_group = false;
+    // QSettings skips a UTF-8 byte order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut plain_group = false;
+    let mut prefix = String::new();
     let mut found = None;
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with(';') {
-            continue;
-        }
-        // Either would join this line to the next one.
-        if line.ends_with('\\') || line.matches('"').count() % 2 == 1 {
-            return Err(Uncertainty::Malformed);
-        }
+    let mut position = 0;
+    while let Some((line, equals)) = qsettings_line(text, &mut position) {
         if let Some(rest) = line.strip_prefix('[') {
             let (group, _) = rest.split_once(']').ok_or(Uncertainty::Malformed)?;
-            in_group = group.trim() == "UserFeedback";
+            let group = group.trim_ascii();
+            plain_group = group == "UserFeedback";
+            prefix = if group.eq_ignore_ascii_case("general") {
+                String::new()
+            } else {
+                format!("{}/", qsettings_name(group))
+            };
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
+        let Some(equals) = equals else {
             continue;
         };
-        if !in_group || key.trim() != "Enabled" {
+        let key = line[..equals].trim_ascii();
+        if format!("{prefix}{}", qsettings_name(key)) != "UserFeedback/Enabled" {
             continue;
         }
-        let value = value.split(';').next().unwrap_or_default().trim();
+        if !plain_group || key != "Enabled" {
+            return Err(Uncertainty::Malformed);
+        }
+        let value = line[equals + 1..].trim_ascii();
         let value = value
             .strip_prefix('"')
             .and_then(|rest| rest.strip_suffix('"'))
@@ -566,12 +716,10 @@ const KDE_TARGET_KEY: &str = "kde:PlasmaUserFeedback:Global:FeedbackLevel";
 
 fn kde_current_level(files: &KdeFeedbackFiles) -> Result<(u32, bool), String> {
     match kde_force_off(files)
-        .map_err(|_| "Refused: could not read KDE UserFeedback.conf.".to_owned())?
+        .map_err(|_| "Refused: could not read KDE UserFeedback.conf or KDE.conf.".to_owned())?
     {
         Some(ManagementSource::User) => {
-            return Err(
-                "Refused: the user UserFeedback.conf already turns KDE feedback off.".to_owned(),
-            );
+            return Err("Refused: a user KDE feedback file already turns feedback off.".to_owned());
         }
         _ if files.other_config_dir => {
             return Err(
@@ -586,6 +734,11 @@ fn kde_current_level(files: &KdeFeedbackFiles) -> Result<(u32, bool), String> {
         .map_err(|_| "Refused: could not read /etc/xdg/PlasmaUserFeedback.".to_owned())?;
     let user = parse_kde_layer(&files.user)
         .map_err(|_| "Refused: could not read user PlasmaUserFeedback.".to_owned())?;
+    if kde_globals_decide(files, system, user)
+        .map_err(|_| "Refused: could not read kdeglobals.".to_owned())?
+    {
+        return Err("Refused: kdeglobals also sets or locks the KDE feedback level.".to_owned());
+    }
     if system.locked {
         return Ok((system.level.unwrap_or(0), true));
     }
@@ -599,29 +752,25 @@ fn kde_current_level(files: &KdeFeedbackFiles) -> Result<(u32, bool), String> {
 
 /// Update `[Global]\nFeedbackLevel=<level>` while preserving unrelated
 /// sections, keys, and comments.
-fn set_kde_feedback_level(existing: &str, level: u32) -> String {
+///
+/// It finds the group and the key with the same functions as the probe, so
+/// every spelling the probe accepts is replaced. Text that would not read back
+/// as `level` is an error, before anything is written.
+fn set_kde_feedback_level(existing: &str, level: u32) -> Result<String, Uncertainty> {
     let mut out = Vec::new();
     let mut in_global = false;
     let mut saw_global = false;
     let mut replaced = false;
     let mut insert_at = None;
     for raw_line in existing.lines() {
-        let trimmed = raw_line.trim();
-        if let Some(header) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let line = raw_line.trim_ascii();
+        if line.starts_with('[') {
             if in_global && !replaced {
                 insert_at = Some(out.len());
             }
-            in_global = header.trim() == "Global";
-            if in_global {
-                saw_global = true;
-            }
-            out.push(raw_line.to_owned());
-            continue;
-        }
-        if in_global
-            && let Some((key, _)) = trimmed.split_once('=')
-            && key.trim() == "FeedbackLevel"
-        {
+            in_global = kconfig_header(line)?.global;
+            saw_global |= in_global;
+        } else if in_global && !line.starts_with('#') && kde_level_entry(line)?.is_some() {
             if !replaced {
                 out.push(format!("FeedbackLevel={level}"));
                 replaced = true;
@@ -645,7 +794,10 @@ fn set_kde_feedback_level(existing: &str, level: u32) -> String {
     }
     let mut rendered = out.join("\n");
     rendered.push('\n');
-    rendered
+    if parse_kde_feedback_level(&rendered)?.level != Some(level) {
+        return Err(Uncertainty::Malformed);
+    }
+    Ok(rendered)
 }
 
 fn live_kde_user_config_path() -> Result<PathBuf, String> {
@@ -674,18 +826,23 @@ fn write_live_kde_feedback_level(level: u32) -> Result<(), String> {
 }
 
 fn write_kde_feedback_level_at(path: &Path, level: u32) -> Result<(), String> {
-    use std::io::Write as _;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    write_kde_feedback_level_with(path, level, |path| std::fs::read_to_string(path))
+}
 
-    static KDE_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+/// Replace the file, then read it back with `read_back`. When the new content
+/// cannot be confirmed, the previous content is put back, so a failed write
+/// never leaves an edit that the journal does not describe.
+fn write_kde_feedback_level_with(
+    path: &Path,
+    level: u32,
+    read_back: impl Fn(&Path) -> std::io::Result<String>,
+) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
 
     let parent = path
         .parent()
         .ok_or_else(|| "Refused: PlasmaUserFeedback has no parent directory.".to_owned())?;
-    std::fs::create_dir_all(parent)
-        .map_err(|_| "Failed to prepare user config directory.".to_owned())?;
-    let existing_mode = match std::fs::symlink_metadata(path) {
+    let mode = match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
             return Err(
                 "Refused: PlasmaUserFeedback is a symbolic link or non-regular file.".to_owned(),
@@ -696,52 +853,75 @@ fn write_kde_feedback_level_at(path: &Path, level: u32) -> Result<(), String> {
         Err(_) => return Err("Failed to inspect existing PlasmaUserFeedback.".to_owned()),
     };
     let existing = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Ok(text) => Some(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return Err("Failed to read existing PlasmaUserFeedback.".to_owned()),
     };
-    let updated = set_kde_feedback_level(&existing, level);
+    let updated =
+        set_kde_feedback_level(existing.as_deref().unwrap_or_default(), level).map_err(|_| {
+            "Refused: PlasmaUserFeedback uses syntax privr cannot edit safely.".to_owned()
+        })?;
+    std::fs::create_dir_all(parent)
+        .map_err(|_| "Failed to prepare user config directory.".to_owned())?;
+    replace_kde_file(path, parent, mode, &updated)?;
+    // Out-of-band readback verification.
+    let confirmed = read_back(path)
+        .ok()
+        .and_then(|text| parse_kde_feedback_level(&text).ok())
+        .is_some_and(|parsed| parsed.level == Some(level));
+    if confirmed {
+        return Ok(());
+    }
+    let restored = match &existing {
+        Some(text) => replace_kde_file(path, parent, mode, text).is_ok(),
+        None => std::fs::remove_file(path).is_ok(),
+    };
+    Err(if restored {
+        "PlasmaUserFeedback readback did not match the written FeedbackLevel. The previous file was restored."
+    } else {
+        "PlasmaUserFeedback readback did not match the written FeedbackLevel, and the previous file could not be restored."
+    }
+    .to_owned())
+}
+
+fn replace_kde_file(path: &Path, parent: &Path, mode: u32, content: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static KDE_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    #[cfg(target_arch = "aarch64")]
+    const O_NOFOLLOW: i32 = 0x8000;
+    #[cfg(target_arch = "x86_64")]
+    const O_NOFOLLOW: i32 = 0x20000;
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    compile_error!("Unsupported Linux target_arch for O_NOFOLLOW");
+
     let seq = KDE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(
         ".PlasmaUserFeedback.privr.{}.{seq}.tmp",
         std::process::id()
     ));
-    {
-        #[cfg(target_arch = "aarch64")]
-        const O_NOFOLLOW: i32 = 0x8000;
-        #[cfg(target_arch = "x86_64")]
-        const O_NOFOLLOW: i32 = 0x20000;
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-        compile_error!("Unsupported Linux target_arch for O_NOFOLLOW");
-
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(existing_mode)
-            .custom_flags(O_NOFOLLOW)
-            .open(&tmp)
-            .map_err(|_| "Failed to create temporary PlasmaUserFeedback file.".to_owned())?;
-        file.set_permissions(std::fs::Permissions::from_mode(existing_mode))
-            .and_then(|()| file.write_all(updated.as_bytes()))
-            .and_then(|()| file.sync_all())
-            .map_err(|_| {
-                let _ = std::fs::remove_file(&tmp);
-                "Failed to write temporary PlasmaUserFeedback file.".to_owned()
-            })?;
-    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .custom_flags(O_NOFOLLOW)
+        .open(&tmp)
+        .map_err(|_| "Failed to create temporary PlasmaUserFeedback file.".to_owned())?;
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
+        .and_then(|()| file.write_all(content.as_bytes()))
+        .and_then(|()| file.sync_all())
+        .map_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+            "Failed to write temporary PlasmaUserFeedback file.".to_owned()
+        })?;
+    drop(file);
     std::fs::rename(&tmp, path).map_err(|_| {
         let _ = std::fs::remove_file(&tmp);
         "Failed to replace PlasmaUserFeedback atomically.".to_owned()
-    })?;
-    // Out-of-band readback verification.
-    let readback = std::fs::read_to_string(path)
-        .map_err(|_| "Failed to read back PlasmaUserFeedback after writing.".to_owned())?;
-    let parsed = parse_kde_feedback_level(&readback)
-        .map_err(|_| "PlasmaUserFeedback readback was malformed after writing.".to_owned())?;
-    if parsed.level != Some(level) {
-        return Err("PlasmaUserFeedback readback did not match written FeedbackLevel.".to_owned());
-    }
-    Ok(())
+    })
 }
 
 /// Apply user-scope `FeedbackLevel=0` in `$XDG_CONFIG_HOME/PlasmaUserFeedback`
@@ -840,6 +1020,8 @@ struct KdeLevel {
     /// A Kiosk `[$i]` marker on the file, the group, or the key. Layers read
     /// later are then ignored, even when this one sets no level.
     locked: bool,
+    /// The same marker, counted only where it covers group `Global`.
+    global_locked: bool,
 }
 
 fn kde_layer_text(layer: &LayerBody) -> Result<Option<&str>, Uncertainty> {
@@ -861,60 +1043,121 @@ fn parse_kde_layer(layer: &LayerBody) -> Result<KdeLevel, Uncertainty> {
     }
 }
 
-/// Split a KConfig group header into its name and whether it ends in `[$i]`.
-fn kconfig_group(line: &str) -> Option<(String, bool)> {
+/// Decode the escapes KConfig accepts in group and key names.
+fn kconfig_name(name: &str) -> String {
+    let mut decoded = String::new();
+    let mut rest = name;
+    while let Some(ch) = rest.chars().next() {
+        rest = &rest[ch.len_utf8()..];
+        if ch != '\\' {
+            decoded.push(ch);
+            continue;
+        }
+        let hex = rest
+            .strip_prefix('x')
+            .and_then(|after| after.get(..2))
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        let (value, used) = match (rest.chars().next(), hex) {
+            (_, Some(value)) => (char::from(value), 3),
+            (Some('s'), _) => (' ', 1),
+            (Some('t'), _) => ('\t', 1),
+            (Some('n'), _) => ('\n', 1),
+            (Some('r'), _) => ('\r', 1),
+            (Some('\\'), _) => ('\\', 1),
+            _ => ('\\', 0),
+        };
+        decoded.push(value);
+        rest = &rest[used..];
+    }
+    decoded
+}
+
+/// Whether `raw` names `expected`. An encoded spelling of it is malformed.
+fn kconfig_names(raw: &str, expected: &str) -> Result<bool, Uncertainty> {
+    if raw == expected {
+        Ok(true)
+    } else if raw.contains('\\') && kconfig_name(raw) == expected {
+        Err(Uncertainty::Malformed)
+    } else {
+        Ok(false)
+    }
+}
+
+struct KconfigHeader {
+    /// The header names group `Global`.
+    global: bool,
+    /// The header ends in `[$i]`.
+    marked: bool,
+    /// The header is only `[$i]`, which locks the whole file.
+    file: bool,
+}
+
+/// Read a KConfig group header such as `[Global][$i]`.
+fn kconfig_header(line: &str) -> Result<KconfigHeader, Uncertainty> {
     let mut parts = Vec::new();
-    let mut rest = line.strip_prefix('[')?;
-    loop {
-        let (part, tail) = rest.split_once(']')?;
+    let mut rest = line.strip_prefix('[').ok_or(Uncertainty::Malformed)?;
+    let marked = loop {
+        let (part, tail) = rest.split_once(']').ok_or(Uncertainty::Malformed)?;
         if part == "$i" && tail.is_empty() {
-            return Some((parts.join("\u{1d}"), true));
+            break true;
         }
         parts.push(part);
         match tail.strip_prefix('[') {
             Some(next) => rest = next,
-            None => return Some((parts.join("\u{1d}"), false)),
+            None => break false,
         }
-    }
+    };
+    Ok(KconfigHeader {
+        global: match parts[..] {
+            [name] => kconfig_names(name, "Global")?,
+            _ => false,
+        },
+        marked,
+        file: marked && parts.is_empty(),
+    })
+}
+
+/// Split a `FeedbackLevel` entry into its options and value. Other keys are
+/// `None`. The probe and the writer both use this.
+fn kde_level_entry(line: &str) -> Result<Option<(&str, Option<&str>)>, Uncertainty> {
+    let (key, value) = match line.split_once('=') {
+        Some((key, value)) => (key.trim_ascii(), Some(value.trim_ascii())),
+        None => (line, None),
+    };
+    let (name, options) = key.split_at(key.find('[').unwrap_or(key.len()));
+    Ok(kconfig_names(name, "FeedbackLevel")?.then_some((options, value)))
 }
 
 /// Read `FeedbackLevel` from group `Global` by the rules in KConfig's
 /// `kconfigini.cpp`. `[$i]` may mark the file, the group, or the key, and an
-/// immutable entry is not replaced by a later duplicate. Deleted (`[$d]`) and
-/// localized entries are not decoded and stay malformed.
+/// immutable entry is not replaced by a later duplicate. Deleted (`[$d]`),
+/// localized, and encoded entries are not decoded and stay malformed.
 fn parse_kde_feedback_level(text: &str) -> Result<KdeLevel, Uncertainty> {
     let mut file_locked = false;
     let mut group_locked = false;
     let mut in_global = false;
-    let mut any_global_locked = false;
+    let mut global_locked = false;
     let mut entry_locked = false;
     let mut level = None;
     for raw_line in text.lines() {
-        let line = raw_line.trim();
+        let line = raw_line.trim_ascii();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         if line.starts_with('[') {
-            let (group, marked) = kconfig_group(line).ok_or(Uncertainty::Malformed)?;
-            if group.is_empty() && marked {
-                file_locked = true;
-            }
-            in_global = group == "Global";
-            group_locked = file_locked || marked;
-            any_global_locked |= in_global && group_locked;
+            let header = kconfig_header(line)?;
+            file_locked |= header.file;
+            in_global = header.global;
+            group_locked = file_locked || header.marked;
+            global_locked |= in_global && group_locked;
             continue;
         }
         if !in_global {
             continue;
         }
-        let (key, value) = match line.split_once('=') {
-            Some((key, value)) => (key.trim(), Some(value.trim())),
-            None => (line, None),
-        };
-        let (name, mut options) = key.split_at(key.find('[').unwrap_or(key.len()));
-        if name != "FeedbackLevel" {
+        let Some((mut options, value)) = kde_level_entry(line)? else {
             continue;
-        }
+        };
         let mut key_locked = group_locked;
         while !options.is_empty() {
             let (option, rest) = options
@@ -935,9 +1178,11 @@ fn parse_kde_feedback_level(text: &str) -> Result<KdeLevel, Uncertainty> {
             entry_locked = key_locked;
         }
     }
+    let global_locked = global_locked || entry_locked;
     Ok(KdeLevel {
         level,
-        locked: file_locked || any_global_locked || entry_locked,
+        locked: file_locked || global_locked,
+        global_locked,
     })
 }
 
@@ -2076,6 +2321,25 @@ fn gsettings_hides_dconf(
         || set("GIO_MODULE_DIR").is_some_and(|modules| !has_dconf_module(Path::new(&modules)))
 }
 
+/// Whether `gsettings` reported that it could not load or read dconf. It then
+/// prints schema defaults and still exits 0.
+///
+/// A module that failed to load matters only when it is the dconf backend or
+/// is not named: another GIO module, such as a virtual file system, has no
+/// part in reading settings. Debug messages are not trouble.
+fn gsettings_reports_trouble(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        ["WARNING **", "CRITICAL **", "ERROR **"]
+            .iter()
+            .any(|level| line.contains(level))
+            || line
+                .split_once("Failed to load module")
+                .is_some_and(|(_, module)| {
+                    !module.trim_end().ends_with(".so") || module.contains("dconf")
+                })
+    })
+}
+
 /// Whether a file changed after `start_usec`, from its modification and
 /// status change times as seconds and nanoseconds. Copying or moving a file
 /// into place can keep an old modification time, but not the change time.
@@ -2115,8 +2379,12 @@ pub fn read_live_gsettings(
     if get.stdout.len() > MAX_COMMAND_BYTES || get.stderr.len() > MAX_COMMAND_BYTES {
         return Some(GSettingsRecord::Unreadable(Uncertainty::Undetermined));
     }
+    let stderr = String::from_utf8_lossy(&get.stderr);
+    if gsettings_reports_trouble(&stderr) {
+        return Some(GSettingsRecord::Unreadable(Uncertainty::Undetermined));
+    }
     if !get.status.success() {
-        let stderr = String::from_utf8_lossy(&get.stderr).to_ascii_lowercase();
+        let stderr = stderr.to_ascii_lowercase();
         if stderr.contains("no such schema") || stderr.contains("no such key") {
             return Some(GSettingsRecord::SchemaMissing);
         }
@@ -2129,7 +2397,13 @@ pub fn read_live_gsettings(
         .args(["writable", schema, name])
         .output()
     {
-        Ok(out) if out.status.success() && out.stdout.len() <= MAX_COMMAND_BYTES => out,
+        Ok(out)
+            if out.status.success()
+                && out.stdout.len() <= MAX_COMMAND_BYTES
+                && !gsettings_reports_trouble(&String::from_utf8_lossy(&out.stderr)) =>
+        {
+            out
+        }
         _ => return Some(GSettingsRecord::Unreadable(Uncertainty::Undetermined)),
     };
     let Some(writable) = parse_gsettings_bool(&String::from_utf8_lossy(&writable_out.stdout))
@@ -2140,8 +2414,9 @@ pub fn read_live_gsettings(
 }
 
 pub fn read_live_kde_feedback() -> Option<KdeFeedbackFiles> {
-    let user_file = |name: &str| match crate::platform::xdg::user_root("XDG_CONFIG_HOME", ".config")
-    {
+    let user_root = crate::platform::xdg::user_root("XDG_CONFIG_HOME", ".config");
+    let config_dirs = std::env::var_os("XDG_CONFIG_DIRS");
+    let user_file = |name: &str| match &user_root {
         Some(root) => live_file(root.join(name)),
         None => LayerBody::Unreadable(Uncertainty::Undetermined),
     };
@@ -2150,7 +2425,7 @@ pub fn read_live_kde_feedback() -> Option<KdeFeedbackFiles> {
         system_kiosk: live_file(Path::new(KDE_SYSTEM_ROOT).join(KDE_LEVEL_FILE)),
         user_force_off: user_file(KDE_PROVIDER_FILE),
         admin_force_off: live_file(Path::new(KDE_SYSTEM_ROOT).join(KDE_PROVIDER_FILE)),
-        other_config_dir: kde_other_config_dir(std::env::var_os("XDG_CONFIG_DIRS"), |path| {
+        other_config_dir: kde_other_config_dir(config_dirs.clone(), |path| {
             !matches!(
                 std::fs::symlink_metadata(path),
                 Err(error) if matches!(
@@ -2159,12 +2434,56 @@ pub fn read_live_kde_feedback() -> Option<KdeFeedbackFiles> {
                 )
             )
         }),
+        user_organization: match &user_root {
+            Some(root) => live_linked_file(&root.join(KDE_ORGANIZATION_FILE)),
+            None => LayerBody::Unreadable(Uncertainty::Undetermined),
+        },
+        admin_organization: live_linked_file(
+            &Path::new(KDE_SYSTEM_ROOT).join(KDE_ORGANIZATION_FILE),
+        ),
+        globals: kde_globals_paths(user_root.as_deref(), config_dirs)
+            .iter()
+            .map(|path| live_linked_file(path))
+            .filter(|layer| !matches!(layer, LayerBody::Absent))
+            .collect(),
     })
+}
+
+/// Read a file the way KDE opens it, through links. These files often live in
+/// a managed dotfile directory, and only whether they set one key is used.
+fn live_linked_file(path: &Path) -> LayerBody {
+    match std::fs::canonicalize(path) {
+        Ok(target) => live_file(target),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => LayerBody::Absent,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            LayerBody::Unreadable(Uncertainty::Denied)
+        }
+        Err(_) => LayerBody::Unreadable(Uncertainty::Undetermined),
+    }
+}
+
+/// Every file KConfig merges as global configuration, in no order.
+fn kde_globals_paths(
+    user_root: Option<&Path>,
+    config_dirs: Option<std::ffi::OsString>,
+) -> Vec<PathBuf> {
+    let mut roots: BTreeSet<PathBuf> = user_root.map(Path::to_path_buf).into_iter().collect();
+    roots.insert(KDE_SYSTEM_ROOT.into());
+    roots.extend(
+        std::env::split_paths(&config_dirs.unwrap_or_default()).filter(|path| path.is_absolute()),
+    );
+    let mut paths = vec![PathBuf::from("/etc/kde5rc")];
+    for root in roots {
+        paths.push(root.join("kdeglobals"));
+        paths.push(root.join("system.kdeglobals"));
+    }
+    paths
 }
 
 const KDE_SYSTEM_ROOT: &str = "/etc/xdg";
 const KDE_LEVEL_FILE: &str = "PlasmaUserFeedback";
 const KDE_PROVIDER_FILE: &str = "KDE/UserFeedback.conf";
+const KDE_ORGANIZATION_FILE: &str = "KDE.conf";
 
 /// Whether the system directories KDE searches differ from `/etc/xdg` in a
 /// way that matters: another listed directory holds a feedback file, or
@@ -2176,8 +2495,11 @@ fn kde_other_config_dir(
     let Some(config_dirs) = config_dirs.filter(|value| !value.is_empty()) else {
         return false;
     };
-    let holds =
-        |root: &Path| exists(&root.join(KDE_LEVEL_FILE)) || exists(&root.join(KDE_PROVIDER_FILE));
+    let holds = |root: &Path| {
+        [KDE_LEVEL_FILE, KDE_PROVIDER_FILE, KDE_ORGANIZATION_FILE]
+            .iter()
+            .any(|name| exists(&root.join(name)))
+    };
     let system = Path::new(KDE_SYSTEM_ROOT);
     let listed: Vec<PathBuf> = std::env::split_paths(&config_dirs)
         .filter(|path| path.is_absolute())
@@ -3718,7 +4040,7 @@ mod tests {
             system_kiosk: LayerBody::Absent,
             user_force_off: LayerBody::Absent,
             admin_force_off: LayerBody::Absent,
-            other_config_dir: false,
+            ..KdeFeedbackFiles::default()
         });
         assert_eq!(drift.state, Some(enabled()));
         assert_eq!(drift.source, ManagementSource::User);
@@ -3728,7 +4050,7 @@ mod tests {
             system_kiosk: text_file(b"[Global][$i]\nFeedbackLevel=0\n"),
             user_force_off: LayerBody::Absent,
             admin_force_off: LayerBody::Absent,
-            other_config_dir: false,
+            ..KdeFeedbackFiles::default()
         });
         assert_eq!(kiosk_off.state, Some(disabled()));
         assert_eq!(kiosk_off.source, ManagementSource::LocalPolicy);
@@ -3738,7 +4060,7 @@ mod tests {
             system_kiosk: LayerBody::Absent,
             user_force_off: LayerBody::Absent,
             admin_force_off: LayerBody::Absent,
-            other_config_dir: false,
+            ..KdeFeedbackFiles::default()
         });
         assert_eq!(malformed.state, None);
         assert_eq!(malformed.uncertainty, Some(Uncertainty::Malformed));
@@ -3748,7 +4070,7 @@ mod tests {
             system_kiosk: LayerBody::Absent,
             user_force_off: LayerBody::Absent,
             admin_force_off: LayerBody::Absent,
-            other_config_dir: false,
+            ..KdeFeedbackFiles::default()
         });
         assert_eq!(denied.state, None);
         assert_eq!(denied.uncertainty, Some(Uncertainty::Denied));
@@ -3940,7 +4262,7 @@ mod tests {
             system_kiosk: LayerBody::Absent,
             user_force_off: LayerBody::Absent,
             admin_force_off: text_file(b"[UserFeedback]\nEnabled=false\n"),
-            other_config_dir: false,
+            ..KdeFeedbackFiles::default()
         });
         assert_eq!(admin_disabled.state, Some(disabled()));
         assert_eq!(admin_disabled.source, ManagementSource::LocalPolicy);
@@ -3951,14 +4273,14 @@ mod tests {
 
         // set_kde_feedback_level preserves unrelated sections, keys, and comments.
         let orig = "# comment\n[Other]\nKeep=1\n\n[Global]\nSurveyInterval=7\nFeedbackLevel=32\n";
-        let updated = set_kde_feedback_level(orig, 0);
+        let updated = set_kde_feedback_level(orig, 0).expect("rendered");
         assert!(updated.contains("# comment"));
         assert!(updated.contains("[Other]\nKeep=1"));
         assert!(updated.contains("SurveyInterval=7"));
         assert!(updated.contains("FeedbackLevel=0"));
         assert!(!updated.contains("FeedbackLevel=32"));
 
-        let appended = set_kde_feedback_level("[Other]\nKeep=1\n", 0);
+        let appended = set_kde_feedback_level("[Other]\nKeep=1\n", 0).expect("rendered");
         assert!(appended.contains("[Global]\nFeedbackLevel=0\n"));
 
         let mut user_host = crate::test_context::host("ubuntu", "kde");
@@ -3981,7 +4303,7 @@ mod tests {
             system_kiosk: LayerBody::Absent,
             user_force_off: LayerBody::Absent,
             admin_force_off: LayerBody::Absent,
-            other_config_dir: false,
+            ..KdeFeedbackFiles::default()
         });
         assert!(
             apply_kde_feedback(&drifted, &root_host, &mut noop)
@@ -3993,7 +4315,7 @@ mod tests {
             system_kiosk: LayerBody::Absent,
             user_force_off: LayerBody::Absent,
             admin_force_off: text_file(b"[UserFeedback]\nEnabled=false\n"),
-            other_config_dir: false,
+            ..KdeFeedbackFiles::default()
         });
         assert!(
             apply_kde_feedback(&locked, &user_host, &mut noop)
@@ -4022,25 +4344,26 @@ mod tests {
         );
     }
 
+    fn kde_layer(bytes: &[u8]) -> LayerBody {
+        if bytes.is_empty() {
+            LayerBody::Absent
+        } else {
+            text_file(bytes)
+        }
+    }
+
     fn kde_files(
         user: &[u8],
         system: &[u8],
         user_off: &[u8],
         admin_off: &[u8],
     ) -> KdeFeedbackFiles {
-        let layer = |bytes: &[u8]| {
-            if bytes.is_empty() {
-                LayerBody::Absent
-            } else {
-                text_file(bytes)
-            }
-        };
         KdeFeedbackFiles {
-            user: layer(user),
-            system_kiosk: layer(system),
-            user_force_off: layer(user_off),
-            admin_force_off: layer(admin_off),
-            other_config_dir: false,
+            user: kde_layer(user),
+            system_kiosk: kde_layer(system),
+            user_force_off: kde_layer(user_off),
+            admin_force_off: kde_layer(admin_off),
+            ..KdeFeedbackFiles::default()
         }
     }
 
@@ -4168,6 +4491,24 @@ mod tests {
         ));
         assert!(!check(Some("/etc/xdg:/usr/share/synthetic/xdg"), "/other"));
         assert!(check(
+            Some("/etc/xdg:/usr/share/synthetic/xdg"),
+            "/usr/share/synthetic/xdg/KDE.conf"
+        ));
+        let globals = kde_globals_paths(
+            Some(Path::new("/synthetic/home/.config")),
+            Some("/usr/share/synthetic/xdg:relative".into()),
+        );
+        for path in [
+            "/synthetic/home/.config/kdeglobals",
+            "/usr/share/synthetic/xdg/kdeglobals",
+            "/usr/share/synthetic/xdg/system.kdeglobals",
+            "/etc/xdg/kdeglobals",
+            "/etc/kde5rc",
+        ] {
+            assert!(globals.contains(&PathBuf::from(path)), "{path}");
+        }
+        assert_eq!(globals.len(), 7);
+        assert!(check(
             Some("/usr/share/synthetic/xdg"),
             "/etc/xdg/KDE/UserFeedback.conf"
         ));
@@ -4221,5 +4562,188 @@ mod tests {
         assert!(redirected(Some("keyfile"), None, true));
         assert!(redirected(None, Some("/synthetic/modules"), false));
         assert!(!redirected(None, Some("/synthetic/modules"), true));
+    }
+
+    #[test]
+    fn kde_force_off_reads_all_four_qsettings_files_in_order() {
+        let on = b"[UserFeedback]\nEnabled=true\n".as_slice();
+        let off = b"[UserFeedback]\nEnabled=false\n".as_slice();
+        // User application, user organization, system application, system
+        // organization. The first file that sets the value decides.
+        for (files, state) in [
+            ([b"".as_slice(), on, off, b""], enabled()),
+            ([b"", b"", b"", off], disabled()),
+            ([b"", b"", on, off], enabled()),
+            ([b"", off, on, b""], disabled()),
+            ([on, off, off, off], enabled()),
+            ([b"", b"[Other]\nEnabled=true\n", off, b""], disabled()),
+        ] {
+            let mut recorded = kde_files(b"[Global]\nFeedbackLevel=64\n", b"", files[0], files[2]);
+            recorded.user_organization = kde_layer(files[1]);
+            recorded.admin_organization = kde_layer(files[3]);
+            assert_eq!(kde_feedback(&recorded).state, Some(state), "{files:?}");
+        }
+        let mut denied = kde_files(b"", b"", b"", off);
+        denied.user_organization = LayerBody::Unreadable(Uncertainty::Denied);
+        assert_eq!(kde_feedback(&denied).uncertainty, Some(Uncertainty::Denied));
+    }
+
+    #[test]
+    fn kde_globals_that_can_set_the_level_never_pass() {
+        let level_on = b"[Global]\nFeedbackLevel=64\n".as_slice();
+        let level_off = b"[Global]\nFeedbackLevel=0\n".as_slice();
+        let with = |user: &[u8], globals: &[u8]| {
+            let mut files = kde_files(user, b"", b"", b"");
+            files.globals = vec![kde_layer(globals)];
+            files
+        };
+        for (user, globals) in [
+            (b"".as_slice(), level_on),
+            // A lock in kdeglobals also shadows the user level.
+            (level_off, b"[Global][$i]\nFeedbackLevel=64\n"),
+            (level_off, b"[$i]\n[Global]\nFeedbackLevel=64\n"),
+            (b"", b"[\\x47lobal]\nFeedbackLevel=64\n"),
+        ] {
+            let files = with(user, globals);
+            let res = kde_feedback(&files);
+            assert_eq!(res.state, None, "{}", String::from_utf8_lossy(globals));
+            assert!(kde_current_level(&files).is_err());
+        }
+        // An ordinary kdeglobals, a file lock on other groups, and an
+        // unlocked level the user file overrides change nothing.
+        for (user, globals) in [
+            (
+                b"".as_slice(),
+                b"[General]\nColorScheme=Breeze\n".as_slice(),
+            ),
+            (b"", b"[$i]\n[KDE]\nSingleClick=true\n"),
+            (b"", b"[Dialog][x\\x5d]\nWidth=1\n"),
+            (level_off, level_on),
+        ] {
+            assert_eq!(kde_feedback(&with(user, globals)).state, Some(disabled()));
+        }
+    }
+
+    #[test]
+    fn kde_encoded_names_and_byte_order_marks_never_hide_a_setting() {
+        let on = b"[Global]\nFeedbackLevel=64\n".as_slice();
+        let off = b"[UserFeedback]\nEnabled=false\n".as_slice();
+        let marked = kde_files(on, b"", b"\xef\xbb\xbf[UserFeedback]\nEnabled=true\n", off);
+        assert_eq!(kde_feedback(&marked).state, Some(enabled()));
+        for encoded in [
+            b"[User%46eedback]\nEnabled=true\n".as_slice(),
+            b"[User%U0046eedback]\nEnabled=true\n",
+            b"[UserFeedback]\n%45nabled=true\n",
+            b"UserFeedback\\Enabled=true\n",
+            b"[General]\nUserFeedback\\Enabled=true\n",
+        ] {
+            let res = kde_feedback(&kde_files(on, b"", encoded, off));
+            assert_eq!(
+                res.uncertainty,
+                Some(Uncertainty::Malformed),
+                "{}",
+                String::from_utf8_lossy(encoded)
+            );
+        }
+        for encoded in [
+            b"[\\x47lobal]\nFeedbackLevel=64\n".as_slice(),
+            b"[Global]\nFeedback\\x4cevel=64\n",
+            b"[Global]\nFeedback\\x4cevel[$e]=64\n",
+        ] {
+            let res = kde_feedback(&kde_files(encoded, b"", b"", b""));
+            assert_eq!(
+                res.uncertainty,
+                Some(Uncertainty::Malformed),
+                "{}",
+                String::from_utf8_lossy(encoded)
+            );
+        }
+        // A carriage return ends a QSettings line, and a quoted value can
+        // span lines without starting a group.
+        let returned = kde_files(on, b"", b";c\r[UserFeedback]\rEnabled=true\r", off);
+        assert_eq!(kde_feedback(&returned).state, Some(enabled()));
+        let quoted = b"[A]\nx=\"a\n[UserFeedback]\nEnabled=false\n\"\n";
+        assert_eq!(
+            kde_feedback(&kde_files(on, b"", b"", quoted)).state,
+            Some(enabled())
+        );
+        let escaped_quote = b"[A]\nx=\"a\\\"b\"\n[UserFeedback]\nEnabled=false\n";
+        assert_eq!(
+            kde_feedback(&kde_files(on, b"", b"", escaped_quote)).state,
+            Some(disabled())
+        );
+    }
+
+    fn kde_write_directory(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("privr-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn kde_writer_replaces_every_form_the_probe_accepts() {
+        let base = kde_write_directory("kde-forms-test");
+        let file = base.join("PlasmaUserFeedback");
+        for before in [
+            "[Global]\nFeedbackLevel[$e]=64\n",
+            "[Global]\nFeedbackLevel=0\nFeedbackLevel[$e]=64\n\n[Other]\nKeep=1\n",
+            "[Global]\nFeedbackLevel=64\n[Global]\nFeedbackLevel[$e]=32\n",
+        ] {
+            std::fs::write(&file, before).unwrap();
+            write_kde_feedback_level_at(&file, 0).expect("write");
+            let after = std::fs::read_to_string(&file).unwrap();
+            assert_eq!(after.matches("FeedbackLevel").count(), 1, "{after}");
+            assert!(after.contains("FeedbackLevel=0"), "{after}");
+        }
+        // Syntax the probe refuses is refused before anything is written.
+        let odd = "[Global]\nFeedbackLevel=64\nFeedback\\x4cevel=32\n";
+        std::fs::write(&file, odd).unwrap();
+        assert!(write_kde_feedback_level_at(&file, 0).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), odd);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_failed_kde_readback_leaves_the_file_as_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = kde_write_directory("kde-restore-test");
+        let file = base.join("PlasmaUserFeedback");
+        let before = "# kept\r\n[Global]\nFeedbackLevel=64";
+        std::fs::write(&file, before).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let wrong = |_: &Path| Ok("[Global]\nFeedbackLevel=64\n".to_owned());
+        let failed = |_: &Path| Err(std::io::Error::other("synthetic"));
+        assert!(write_kde_feedback_level_with(&file, 0, wrong).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        assert!(write_kde_feedback_level_with(&file, 0, failed).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+
+        std::fs::remove_file(&file).unwrap();
+        assert!(write_kde_feedback_level_with(&file, 0, wrong).is_err());
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn gsettings_trouble_on_stderr_is_noticed_and_ordinary_noise_is_not() {
+        for trouble in [
+            "/synthetic/libdconfsettings.so: file too short\nFailed to load module: /synthetic/libdconfsettings.so\n",
+            "Failed to load module\n",
+            "(process:1): dconf-WARNING **: 10:00:00.000: unable to open named profile (x): using the null configuration.\n",
+            "(process:1): dconf-CRITICAL **: 10:00:00.000: unable to create file '/synthetic': Permission denied.\n",
+            "** (process:1): WARNING **: 10:00:00.000: synthetic\n",
+        ] {
+            assert!(gsettings_reports_trouble(trouble), "{trouble}");
+        }
+        for noise in [
+            "",
+            "(process:1): GLib-GIO-DEBUG: 10:00:00.000: _g_io_module_get_default: Found default implementation dconf\n",
+            "/synthetic/libgvfsdbus.so: undefined symbol: x\nFailed to load module: /synthetic/libgvfsdbus.so\n",
+        ] {
+            assert!(!gsettings_reports_trouble(noise), "{noise}");
+        }
     }
 }

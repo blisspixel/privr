@@ -770,6 +770,7 @@ fn dispatch(
         all: false,
         compare: None,
         save_baseline: None,
+        capture: None,
         since_baseline: None,
     }) {
         Command::Completions { shell } => {
@@ -817,6 +818,7 @@ fn dispatch(
             compare,
             save_baseline,
             since_baseline,
+            capture,
         } => {
             let catalog = crate::catalog::all();
             if let Some(topic) = topic {
@@ -968,6 +970,25 @@ fn dispatch(
                     return 1;
                 }
                 return 0;
+            }
+
+            if let Some(ref directory) = capture {
+                match crate::capture::write(directory, &report) {
+                    // Standard error, so a JSON report on standard output
+                    // stays one document.
+                    Ok(count) => {
+                        let _ = writeln!(
+                            err,
+                            "privr: recorded {count} controls in {}. Nothing was sent. Read the \
+                             files before sharing them.",
+                            directory.display()
+                        );
+                    }
+                    Err(e) => {
+                        let _ = writeln!(err, "privr: cannot capture: {e}");
+                        return 2;
+                    }
+                }
             }
 
             if let Some(ref baseline_path) = save_baseline {
@@ -4742,6 +4763,7 @@ mod tests {
             all: false,
             compare: None,
             save_baseline: None,
+            capture: None,
             since_baseline: None,
         }));
         assert_eq!(code, 2);
@@ -4940,6 +4962,7 @@ mod tests {
             all: false,
             compare: None,
             save_baseline: None,
+            capture: None,
             since_baseline: None,
         }));
         assert_eq!(code, 2);
@@ -5013,6 +5036,7 @@ mod tests {
             all: true,
             compare: None,
             save_baseline: None,
+            capture: None,
             since_baseline: None,
         }));
         let flat = flatten(&stdout);
@@ -5296,6 +5320,7 @@ desired = "disabled"
             all: true,
             compare: None,
             save_baseline: None,
+            capture: None,
             since_baseline: None,
         }));
         assert!(matches!(code, 0 | 1 | 3));
@@ -5317,6 +5342,7 @@ desired = "disabled"
             all: false,
             compare: None,
             save_baseline: None,
+            capture: None,
             since_baseline: None,
         }));
         assert!(matches!(code, 0 | 1 | 3), "code: {code}, stderr: {stderr}");
@@ -6085,6 +6111,7 @@ desired = "disabled"
                 all: false,
                 compare: None,
                 save_baseline: None,
+                capture: None,
                 since_baseline: None,
             },
             Command::Plan {
@@ -6461,6 +6488,7 @@ desired = "disabled"
                     all: false,
                     compare: Some(oversized),
                     save_baseline: None,
+                    capture: None,
                     since_baseline: None,
                 }),
             },
@@ -6511,6 +6539,7 @@ desired = "disabled"
                     all: false,
                     compare: Some(bad_schema),
                     save_baseline: None,
+                    capture: None,
                     since_baseline: None,
                 }),
             },
@@ -6662,6 +6691,7 @@ desired = "disabled"
                     all: true,
                     compare: None,
                     save_baseline: None,
+                    capture: None,
                     since_baseline: None,
                 }),
             },
@@ -6697,6 +6727,7 @@ desired = "disabled"
                     all: true,
                     compare: None,
                     save_baseline: Some(baseline_file.clone()),
+                    capture: None,
                     since_baseline: None,
                 }),
             },
@@ -6742,6 +6773,7 @@ desired = "disabled"
                     all: true,
                     compare: None,
                     save_baseline: None,
+                    capture: None,
                     since_baseline: Some(baseline_file.clone()),
                 }),
             },
@@ -6792,6 +6824,7 @@ desired = "disabled"
                     all: true,
                     compare: None,
                     save_baseline: None,
+                    capture: None,
                     since_baseline: Some(v2_file),
                 }),
             },
@@ -6909,6 +6942,7 @@ desired = "disabled"
                         all: false,
                         compare: None,
                         save_baseline: None,
+                        capture: None,
                         since_baseline: Some(path),
                     }),
                 },
@@ -6943,6 +6977,7 @@ desired = "disabled"
                     all: false,
                     compare: None,
                     save_baseline: Some(dir.0.clone()),
+                    capture: None,
                     since_baseline: None,
                 }),
             },

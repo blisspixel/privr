@@ -1,0 +1,250 @@
+{
+  "schema": 1,
+  "definition_files": "https://download.microsoft.com/download/015bd9f5-9cca-4821-8a85-a4c5f9a5d0f2/DDFv2Feb2026.zip",
+  "definition_sha256": "bf667d895af4a8c8ab5a31065ce0e28ea2f8b649c4dc416f452f62fd1c42ff14",
+  "policies": [
+    {
+      "control": "windows.advertising.id",
+      "policy": "DisableAdvertisingId",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-privacy",
+      "registry_key": "Software\\Policies\\Microsoft\\Windows\\AdvertisingInfo",
+      "registry_value": "DisabledByGroupPolicy",
+      "definition_lists_home": true,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.14393"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    },
+    {
+      "control": "windows.ai.copilot-shell",
+      "policy": "TurnOffWindowsCopilot",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-windowsai",
+      "registry_key": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsCopilot",
+      "registry_value": "TurnOffWindowsCopilot",
+      "definition_lists_home": false,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.19044.3758",
+        "10.0.19045.3758",
+        "10.0.22621.2361",
+        "10.0.22631"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    },
+    {
+      "control": "windows.ai.recall-snapshot",
+      "policy": "DisableAIDataAnalysis",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-windowsai",
+      "registry_key": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI",
+      "registry_value": "DisableAIDataAnalysis",
+      "definition_lists_home": false,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.26100.3915"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    },
+    {
+      "control": "windows.capability.account-info",
+      "policy": "LetAppsAccessAccountInfo",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-privacy",
+      "registry_key": "Software\\Policies\\Microsoft\\Windows\\AppPrivacy",
+      "registry_value": "LetAppsAccessAccountInfo",
+      "definition_lists_home": true,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.14393"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    },
+    {
+      "control": "windows.capability.activity",
+      "policy": "LetAppsAccessMotion",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-privacy",
+      "registry_key": "Software\\Policies\\Microsoft\\Windows\\AppPrivacy",
+      "registry_value": "LetAppsAccessMotion",
+      "definition_lists_home": true,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.14393"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    },
+    {
+      "control": "windows.clipboard.history",
+      "policy": "AllowClipboardHistory",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience",
+      "registry_key": "Software\\Policies\\Microsoft\\Windows\\System",
+      "registry_value": "AllowClipboardHistory",
+      "definition_lists_home": false,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.17763"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    },
+    {
+      "control": "windows.delivery-optimization.mode",
+      "policy": "DODownloadMode",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-deliveryoptimization",
+      "registry_key": "SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+      "registry_value": "DODownloadMode",
+      "definition_lists_home": false,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.10240"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    },
+    {
+      "control": "windows.diagnostics.error-reporting",
+      "policy": "DisableWindowsErrorReporting",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-errorreporting",
+      "registry_key": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Error Reporting",
+      "registry_value": "Disabled",
+      "definition_lists_home": false,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.15063"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    },
+    {
+      "control": "windows.diagnostics.inventory-collector",
+      "policy": "AppCompatTurnOffProgramInventory",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-appcompat",
+      "registry_key": "Software\\Policies\\Microsoft\\Windows\\AppCompat",
+      "registry_value": "DisableInventory",
+      "definition_lists_home": false,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.22000",
+        "10.0.19043.1202",
+        "10.0.19042.1202",
+        "10.0.19041.1202"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    },
+    {
+      "control": "windows.diagnostics.level",
+      "policy": "AllowTelemetry",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-system",
+      "registry_key": "Software\\Policies\\Microsoft\\Windows\\DataCollection",
+      "registry_value": "AllowTelemetry",
+      "definition_lists_home": false,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.10240"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    },
+    {
+      "control": "windows.security.llmnr",
+      "policy": "Turn_Off_Multicast",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-dnsclient",
+      "registry_key": "Software\\Policies\\Microsoft\\Windows NT\\DNSClient",
+      "registry_value": "EnableMulticast",
+      "definition_lists_home": false,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.22000",
+        "10.0.19043.1202",
+        "10.0.19042.1202",
+        "10.0.19041.1202"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    },
+    {
+      "control": "windows.security.ncsi-probing",
+      "policy": "DisallowNetworkConnectivityActiveTests",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-connectivity",
+      "registry_key": "Software\\Policies\\Microsoft\\Windows\\NetworkConnectivityStatusIndicator",
+      "registry_value": "NoActiveProbe",
+      "definition_lists_home": false,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.15063"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    },
+    {
+      "control": "windows.storage.dma-protection",
+      "policy": "DeviceEnumerationPolicy",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-dmaguard",
+      "registry_key": "Software\\Policies\\Microsoft\\Windows\\Kernel DMA Protection",
+      "registry_value": "DeviceEnumerationPolicy",
+      "definition_lists_home": false,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.17763"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    }
+  ]
+}

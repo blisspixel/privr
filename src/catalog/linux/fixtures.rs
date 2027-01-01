@@ -60,6 +60,8 @@ enum FixtureExposure {
     KdeFeedback {
         user: FixtureLayer,
         system_kiosk: FixtureLayer,
+        #[serde(default)]
+        user_force_off: Option<FixtureLayer>,
         admin_force_off: FixtureLayer,
     },
     NetworkManager {
@@ -264,12 +266,15 @@ fn into_exposure_records(exposure: FixtureExposure) -> ExposureRecords {
         FixtureExposure::KdeFeedback {
             user,
             system_kiosk,
+            user_force_off,
             admin_force_off,
         } => ExposureRecords {
             kde_feedback: Some(KdeFeedbackFiles {
                 user: user.into(),
                 system_kiosk: system_kiosk.into(),
+                user_force_off: user_force_off.map_or(LayerBody::Absent, Into::into),
                 admin_force_off: admin_force_off.into(),
+                other_config_dir: false,
             }),
             ..ExposureRecords::default()
         },
@@ -405,6 +410,24 @@ const KDE_USER_FEEDBACK: &[(&str, &str)] = &[
         "kiosk-immutable-locked",
         include_str!(
             "../../../tests/fixtures/kde.user-feedback.global/kiosk-immutable-locked.json"
+        ),
+    ),
+    (
+        "force-off-wrong-group-drift",
+        include_str!(
+            "../../../tests/fixtures/kde.user-feedback.global/force-off-wrong-group-drift.json"
+        ),
+    ),
+    (
+        "force-off-user-override-drift",
+        include_str!(
+            "../../../tests/fixtures/kde.user-feedback.global/force-off-user-override-drift.json"
+        ),
+    ),
+    (
+        "kiosk-immutable-file-drift",
+        include_str!(
+            "../../../tests/fixtures/kde.user-feedback.global/kiosk-immutable-file-drift.json"
         ),
     ),
 ];
@@ -562,6 +585,12 @@ const GNOME_TECHNICAL_PROBLEMS: &[(&str, &str)] = &[
         "disabled-pass",
         include_str!(
             "../../../tests/fixtures/gnome.crash-reporting.technical-problems/disabled-pass.json"
+        ),
+    ),
+    (
+        "ubuntu-unknown",
+        include_str!(
+            "../../../tests/fixtures/gnome.crash-reporting.technical-problems/ubuntu-unknown.json"
         ),
     ),
 ];

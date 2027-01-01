@@ -1911,8 +1911,7 @@ const WINDOWS_AI_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai";
 const DELIVERY_OPTIMIZATION_DOCS: &str =
     "https://learn.microsoft.com/windows/deployment/do/waas-delivery-optimization-reference";
-const WINHTTP_DOCS: &str =
-    "https://learn.microsoft.com/windows/win32/winhttp/winhttp-autoproxy-support";
+const WINHTTP_DOCS: &str = "https://learn.microsoft.com/troubleshoot/windows-server/networking/disable-http-proxy-auth-features";
 
 const COPILOT_SHELL: Toggle = Toggle {
     target: Target::new(
@@ -1996,8 +1995,25 @@ const WPAD: Toggle = Toggle {
     desired_state: "disabled",
 };
 
+/// The value works from Windows 10 1809 and Server 2019 on. An older build
+/// ignores it and keeps discovering proxies.
 fn probe_wpad(ctx: &Context) -> Resolution {
-    WPAD.probe(ctx)
+    let resolution = WPAD.probe(ctx);
+    let predates_value = ctx
+        .host
+        .version
+        .known()
+        .is_some_and(|ver| !ver.at_least(&OsVersion::new(vec![10, 0, 17763], "10.0.17763")));
+    if predates_value && resolution.state == Some(disabled()) {
+        let mut unsupported =
+            Resolution::uncertain(Uncertainty::Unsupported, ManagementSource::LocalPolicy);
+        unsupported.note = Some(
+            "DisableWpad is set, but it works only from Windows build 17763 on. This build still looks for a proxy automatically."
+                .to_owned(),
+        );
+        return unsupported;
+    }
+    resolution
 }
 
 const CRASH_DUMP_POLICY: Target = Target::new(
@@ -3083,8 +3099,8 @@ pub fn controls() -> Vec<Control> {
             ),
             &[Source {
                 url: WINHTTP_DOCS,
-                claim: "Documents Web Proxy Auto-Discovery client configuration.",
-                reviewed: "2026-09-22",
+                claim: "Documents DisableWpad from build 17763 for WinHTTP. Apps and browsers can also follow the automatic detection switch in Settings.",
+                reviewed: "2027-01-01",
             }],
             probe_wpad,
             Some(|ctx, prepare| WPAD.apply(ctx, prepare)),

@@ -5,8 +5,8 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use super::exposure::{
-    self, AvahiFiles, ExposureRecords, GSettingsKey, GSettingsRecord, KdeFeedbackFiles, NmFiles,
-    NmRuntimeRecord, PopconFiles, ResolvedRecord, ThumbnailRecord,
+    self, Activity, AvahiFiles, ExposureRecords, GSettingsKey, GSettingsRecord, KdeFeedbackFiles,
+    NmFiles, NmRuntimeRecord, PopconFiles, ResolvedRecord, ThumbnailRecord,
 };
 use super::systemd::{self, ConfigurationEvidence, ConfigurationFamily};
 use crate::engine::evaluate::Uncertainty;
@@ -46,18 +46,19 @@ pub enum Target {
     FstrimServiceUsr,
     /// `/lib/systemd/system/fstrim.service`.
     FstrimServiceLib,
-    /// `/run/systemd/system`, present only when systemd is the running init
-    /// system (sd_booted).
+    /// Whether the running systemd has `fstrim.timer` active. Absent when
+    /// `/run/systemd/system` is missing, so systemd is not the running init
+    /// system (sd_booted). Off when systemd runs without the timer.
     SystemdRuntime,
-    /// `/etc/systemd/system/fstrim.timer.d`, a unit drop-in directory for the timer.
+    /// `/etc/systemd/system/fstrim.timer.d`, or `fstrim.service.d` beside it.
     FstrimDropinEtc,
-    /// `/run/systemd/system/fstrim.timer.d`, a unit drop-in directory for the timer.
+    /// `/run/systemd/system/fstrim.timer.d`, or `fstrim.service.d` beside it.
     FstrimDropinRun,
-    /// `/usr/local/lib/systemd/system/fstrim.timer.d`, a unit drop-in directory for the timer.
+    /// `/usr/local/lib/systemd/system/fstrim.timer.d`, or `fstrim.service.d` beside it.
     FstrimDropinLocal,
-    /// `/usr/lib/systemd/system/fstrim.timer.d`, a unit drop-in directory for the timer.
+    /// `/usr/lib/systemd/system/fstrim.timer.d`, or `fstrim.service.d` beside it.
     FstrimDropinUsr,
-    /// `/lib/systemd/system/fstrim.timer.d`, a unit drop-in directory for the timer.
+    /// `/lib/systemd/system/fstrim.timer.d`, or `fstrim.service.d` beside it.
     FstrimDropinLib,
     /// `/etc/systemd/system/timer.d`, a type drop-in directory for the timer.
     TimerDropinEtc,
@@ -72,8 +73,8 @@ pub enum Target {
 }
 
 impl Target {
-    /// The timer drop-in directories in the unit search path: the per-unit
-    /// `fstrim.timer.d` and the type-wide `timer.d`.
+    /// The drop-in directories in the unit search path: the per-unit
+    /// `fstrim.timer.d` and `fstrim.service.d`, and the type-wide `timer.d`.
     pub const TIMER_DROPINS: [Self; 10] = [
         Self::FstrimDropinEtc,
         Self::FstrimDropinRun,
@@ -130,10 +131,6 @@ impl Target {
             self,
             Self::UbuntuInsights
                 | Self::UbuntuReport
-                | Self::FstrimAdmin
-                | Self::FstrimLib
-                | Self::FstrimVendor
-                | Self::SystemdRuntime
                 | Self::FstrimDropinEtc
                 | Self::FstrimDropinRun
                 | Self::FstrimDropinLocal
@@ -145,6 +142,33 @@ impl Target {
                 | Self::TimerDropinUsr
                 | Self::TimerDropinLib
         )
+    }
+
+    /// The `timers.target.wants` entries for the timer.
+    fn wants_entry(self) -> bool {
+        matches!(
+            self,
+            Self::FstrimAdmin | Self::FstrimLib | Self::FstrimVendor
+        )
+    }
+
+    /// A second compiled path that counts as the same target. A service
+    /// drop-in can clear `ExecStart` or add a condition, so an active timer
+    /// would trim nothing.
+    fn alternate_path(self) -> Option<PathBuf> {
+        matches!(
+            self,
+            Self::FstrimDropinEtc
+                | Self::FstrimDropinRun
+                | Self::FstrimDropinLocal
+                | Self::FstrimDropinUsr
+                | Self::FstrimDropinLib
+        )
+        .then(|| {
+            self.path()
+                .map(|path| path.with_file_name("fstrim.service.d"))
+        })
+        .flatten()
     }
 }
 
@@ -358,6 +382,19 @@ impl Reader {
         }
     }
 
+    /// A target that can be absent, on, or present and off.
+    pub fn switch(&self, target: Target) -> Result<Option<bool>, Uncertainty> {
+        match self.read(target) {
+            Evidence::Absent { .. } => Ok(None),
+            Evidence::Present { value, .. }
+                if value.kind == ValueKind::Bool && matches!(value.bytes[..], [0 | 1]) =>
+            {
+                Ok(Some(value.bytes == [1]))
+            }
+            other => Err(uncertainty(&other)),
+        }
+    }
+
     pub fn exists(&self, target: Target) -> Result<bool, Uncertainty> {
         match self.read(target) {
             Evidence::Absent { .. } => Ok(false),
@@ -380,6 +417,33 @@ fn uncertainty(evidence: &Evidence) -> Uncertainty {
     }
 }
 
+fn flag(on: bool) -> RawValue {
+    RawValue::new(ValueKind::Bool, vec![u8::from(on)])
+}
+
+/// Whether a `.wants` entry pulls its unit in. systemd matches the entry by
+/// name, so a link whose unit file moved still counts. An empty entry, or one
+/// linked to the null device, masks the dependency. Anything that is not a
+/// link is not a supported entry, so nothing is concluded from it.
+fn read_wants_entry(path: &std::path::Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::FileTypeExt as _;
+    let entry = std::fs::symlink_metadata(path)?;
+    let masked = match std::fs::metadata(path) {
+        Ok(target) => {
+            target.file_type().is_char_device() || (target.is_file() && target.len() == 0)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    if masked {
+        return Ok(false);
+    }
+    if !entry.file_type().is_symlink() {
+        return Err(std::io::Error::other("wants entry is not a link"));
+    }
+    Ok(true)
+}
+
 fn read_live(target: Target) -> Evidence {
     let source = ManagementSource::Unknown;
     let Some(path) = target.path() else {
@@ -388,8 +452,23 @@ fn read_live(target: Target) -> Evidence {
             reason: UndeterminedReason::HostFactUnknown,
         };
     };
-    let read = if target.presence_only() {
-        std::fs::metadata(path).map(|_| RawValue::new(ValueKind::Bool, vec![1]))
+    let read = if target == Target::SystemdRuntime {
+        std::fs::metadata(path).and_then(|_| match exposure::systemctl_active("fstrim.timer") {
+            Activity::Active => Ok(flag(true)),
+            Activity::Inactive => Ok(flag(false)),
+            Activity::Unknown(_) => Err(std::io::Error::other("unit state not established")),
+        })
+    } else if target.wants_entry() {
+        read_wants_entry(&path).map(flag)
+    } else if target.presence_only() {
+        std::fs::metadata(path)
+            .or_else(|error| match target.alternate_path() {
+                Some(other) if error.kind() == std::io::ErrorKind::NotFound => {
+                    std::fs::metadata(other)
+                }
+                _ => Err(error),
+            })
+            .map(|_| flag(true))
     } else {
         std::fs::File::open(path).and_then(|file| {
             let mut bytes = Vec::new();
@@ -411,5 +490,46 @@ fn read_live(target: Target) -> Evidence {
                 reason: UndeterminedReason::ProbeFailed,
             },
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wants_entries_are_read_as_systemd_reads_them() {
+        let root =
+            std::env::temp_dir().join(format!("privr-wants-entry-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("directory");
+        let unit = root.join("unit");
+        std::fs::write(&unit, "[Timer]\nOnCalendar=weekly\n").expect("unit");
+        let empty = root.join("empty");
+        std::fs::write(&empty, "").expect("empty");
+        let link = |name: &str, target: &std::path::Path| {
+            let path = root.join(name);
+            std::os::unix::fs::symlink(target, &path).expect("link");
+            path
+        };
+        assert!(read_wants_entry(&link("good", &unit)).unwrap());
+        assert!(read_wants_entry(&link("moved", &root.join("gone"))).unwrap());
+        assert!(!read_wants_entry(&link("null", std::path::Path::new("/dev/null"))).unwrap());
+        assert!(!read_wants_entry(&link("to-empty", &empty)).unwrap());
+        assert!(read_wants_entry(&unit).is_err());
+        assert_eq!(
+            read_wants_entry(&root.join("none")).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        std::fs::remove_dir_all(&root).expect("clean up");
+    }
+
+    #[test]
+    fn service_drop_ins_share_the_timer_drop_in_targets() {
+        assert_eq!(
+            Target::FstrimDropinEtc.alternate_path(),
+            Some("/etc/systemd/system/fstrim.service.d".into())
+        );
+        // Fedora ships a type-wide service.d that does not affect fstrim.
+        assert_eq!(Target::TimerDropinUsr.alternate_path(), None);
     }
 }

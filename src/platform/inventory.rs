@@ -7,6 +7,8 @@ use std::path::{Component, Path, PathBuf};
 use crate::Inspection;
 use crate::model::inventory::{Inventory, Location, State};
 
+pub(crate) mod scratch;
+
 type Check<T> = Result<T, State>;
 const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 const MAX_ENTRIES: u64 = 250_000;
@@ -476,6 +478,11 @@ pub(crate) fn inspect(scope: Inspection) -> Inventory {
         Inspection::Flatpak => (
             flatpak_locations(),
             "Read-only estimates of sandboxed Flatpak app caches (~/.var/app/*/cache) and user Flatpak cache. App config and data directories are not measured or touched. No flatpak command was run and nothing was deleted.",
+        ),
+        // A scratch root is never guessed. Without one there is nothing to measure.
+        Inspection::Scratch => (
+            vec![location("Job scratch", Err(State::Unknown))],
+            "Name one harness-owned scratch root.",
         ),
     };
     Inventory {

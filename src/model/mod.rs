@@ -19,6 +19,7 @@ pub mod outcome;
 pub mod posture;
 pub mod profile;
 pub mod residue;
+pub(crate) mod scratch;
 
 pub use outcome::Reversibility;
 pub use posture::{

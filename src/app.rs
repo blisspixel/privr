@@ -3582,9 +3582,22 @@ fn dispatch(
                 }
             }
         }
-        Command::Inspect { scope } => {
-            let inventory = crate::platform::inventory::inspect(scope);
-            match crate::report::render_inventory(&inventory, format, out) {
+        Command::Inspect { scope, root } => {
+            let rendered = match (scope, root) {
+                (crate::Inspection::Scratch, Some(root)) => {
+                    let inventory = crate::platform::inventory::scratch::inspect(&root);
+                    crate::report::render_scratch(&inventory, format, out)
+                }
+                (_, Some(_)) => {
+                    let _ = writeln!(err, "privr: only 'privr inspect scratch' takes a root.");
+                    return 2;
+                }
+                (scope, None) => {
+                    let inventory = crate::platform::inventory::inspect(scope);
+                    crate::report::render_inventory(&inventory, format, out)
+                }
+            };
+            match rendered {
                 Ok(()) => 0,
                 Err(_) => 2,
             }

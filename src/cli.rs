@@ -475,9 +475,12 @@ pub enum Command {
     },
     /// Read-only storage inventory. No file names, commands or deletion.
     Inspect {
-        /// Firefox, all supported browser caches, the current Cargo workspace, Homebrew (macOS), Linux package caches, or Linux Flatpak caches.
+        /// Firefox, all supported browser caches, the current Cargo workspace, Homebrew (macOS), Linux package caches, Linux Flatpak caches, or one job scratch root.
         #[arg(value_enum)]
         scope: Inspection,
+        /// Job scratch root owned by your harness. Required by, and only valid with, scratch.
+        #[arg(value_name = "ROOT", required_if_eq("scope", "scratch"))]
+        root: Option<PathBuf>,
     },
     /// Review quick cleanup and reversible privacy fixes in one step.
     ///
@@ -711,6 +714,7 @@ pub enum Inspection {
     Homebrew,
     Packages,
     Flatpak,
+    Scratch,
 }
 
 #[cfg(test)]

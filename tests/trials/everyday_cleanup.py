@@ -28,6 +28,8 @@ def layout(home):
         edge = local / "Microsoft/Edge/User Data/Default"
         remove = {
             local / "Temp/old-installer/setup.tmp": MIB,
+            local / "CrashDumps/app.exe.100.dmp": 3 * MIB,
+            local / "Microsoft/Windows/WER/ReportArchive/AppCrash_old/Report.wer": MIB,
             local / "D3DSCache/shader.bin": 2 * MIB,
             edge / "Cache/Cache_Data/f_000001": 8 * MIB,
             home / ".cargo/registry/cache/index/example.crate": 4 * MIB,
@@ -35,6 +37,8 @@ def layout(home):
         }
         keep = [
             local / "Temp/fresh.tmp",
+            local / "CrashDumps/app.exe.200.dmp",
+            local / "Microsoft/Windows/WER/ReportArchive/AppCrash_new/Report.wer",
             edge / "History",
             edge / "Login Data",
             edge / "Network/Cookies",
@@ -46,6 +50,7 @@ def layout(home):
         remove = {
             caches / "Google/Chrome/Default/Cache/Cache_Data/f_000001": 8 * MIB,
             caches / "Firefox/Profiles/a.default/cache2/entries/A": 2 * MIB,
+            home / "Library/Logs/DiagnosticReports/old.ips": MIB,
             home / ".cargo/registry/cache/index/example.crate": 4 * MIB,
         }
         keep = [

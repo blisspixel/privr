@@ -4,6 +4,30 @@ All notable changes to privr. Versions follow [Semantic Versioning](https://semv
 while the major version is 0, a minor bump may change defaults or contracts.
 What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shipped.
 
+## 0.19.0 - 2027-01-01
+
+### Changes that can affect you
+
+- **Everyday cleanup now removes old crash dumps.** `privr clean --quick` and
+  `privr tidy` include your crash dumps and reports on Windows and macOS once they
+  are a week old. `privr tidy --exclude crash` skips them.
+- Crash dumps and reports from the last week now stay in every mode, including
+  `-c crash` and thorough cleanup. Before, those removed recent ones too.
+
+### Added
+
+- The Windows desktop preview is a download with each release (#153). It is not
+  code-signed and needs the .NET 11 Desktop Runtime.
+- On Windows 11, recent files in Explorer are shown as already off when the
+  Start setting that controls them is off (#142).
+
+### Fixed
+
+- The Windows desktop preview showed unreadable labels when Windows was in dark
+  mode.
+- Automatic dependency updates never ran, because GitHub rejected their
+  configuration (#204).
+
 ## 0.18.0 - 2027-01-01
 
 ### Changes that can affect you

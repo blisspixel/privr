@@ -470,9 +470,10 @@ refused root. Read `state`.
 
 See [platform status](../ROADMAP.md#current-state). For everyday cleanup,
 `privr clean --quick` selects the `quick` category. It covers browser, app,
-thumbnail, shader and package caches plus supported user temporary files.
-`-c caches` omits temporary files. Neither preset selects agent traces,
-crash dumps, command history, recent lists or elevated system maintenance.
+thumbnail, shader and package caches, plus your temporary files on Windows and
+your crash dumps and reports on Windows and macOS once they are a week old.
+`-c caches` omits both. Neither preset selects agent traces, command history,
+recent lists or elevated system maintenance.
 `--quick` conflicts with `--category`, `--trim` and `--elevate`. Narrow it with
 `--target` (alias for `--control`) or `--polite`. The default entry menu
 lists everyday cleanup and, labeled advanced, thorough cleanup. Both still
@@ -497,6 +498,13 @@ Windows user temp cleanup only considers files last modified at least seven
 days ago under `%LOCALAPPDATA%\Temp`. It ignores `TEMP` and `TMP` overrides.
 Files with unreadable or future timestamps stay in place. Windows npm cleanup
 targets `_cacache` only. VS Code service worker data is excluded.
+
+Crash dump cleanup uses the same seven-day rule in every mode, including
+`-c crash` and thorough cleanup, so a recent crash can still be looked into. On
+Windows it covers `*.dmp` in `%LOCALAPPDATA%\CrashDumps` and your own Windows
+Error Reporting files. On macOS it covers reports in
+`~/Library/Logs/DiagnosticReports`. On Linux, systemd already removes its core
+dumps on a schedule. Skip them with `--exclude crash` in `tidy`.
 
 `clean` removes supported local privacy residue. The default includes compiled
 cache and temporary-file targets, recent-file lists, and the default PowerShell

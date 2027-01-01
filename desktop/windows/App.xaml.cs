@@ -114,7 +114,8 @@ internal static partial class Engine
         }
         return review.Clone();
 
-        static bool IsTemp(string id) => id is "windows.residue.temp" or "windows.residue.delivery-optimization";
+        static bool IsTemp(string id) => id is "windows.residue.temp" or
+            "windows.residue.delivery-optimization" or "windows.residue.crash-dumps" or "windows.residue.wer-reports";
     }
 
     internal static async Task<JsonElement> Read(Section section, CancellationToken token, string? fixture = null)
@@ -133,6 +134,12 @@ internal static partial class Engine
         {
             start.ArgumentList.Add("--exclude");
             start.ArgumentList.Add(section == Section.Temp ? "caches" : "temp");
+            if (section == Section.Caches)
+            {
+                // Old crash dumps are offered with old temporary files.
+                start.ArgumentList.Add("--exclude");
+                start.ArgumentList.Add("crash");
+            }
         }
         if (fixture != null) Isolate(start, fixture);
         token.ThrowIfCancellationRequested();
@@ -195,15 +202,19 @@ internal static partial class Engine
             var old = Path.Combine(root.CreateSubdirectory("Temp").FullName, "old.tmp");
             File.WriteAllBytes(old, [1, 2]);
             File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-10));
+            var dump = Path.Combine(root.CreateSubdirectory("CrashDumps").FullName, "app.exe.1.dmp");
+            File.WriteAllBytes(dump, [1, 2, 3, 4]);
+            File.SetLastWriteTimeUtc(dump, DateTime.UtcNow.AddDays(-10));
             using var stopped = new CancellationTokenSource();
             stopped.Cancel();
             try { await Read(Section.Caches, stopped.Token, root.FullName); throw new InvalidOperationException(); }
             catch (OperationCanceledException) { }
             var temp = Read(Section.Temp, CancellationToken.None, root.FullName);
             var data = await Read(Section.Caches, CancellationToken.None, root.FullName);
-            var temporary = (await temp).GetProperty("files").EnumerateArray().Single();
-            if (temporary.GetProperty("id").GetString() != "windows.residue.temp" ||
-                temporary.GetProperty("bytes").GetInt64() != 2 || !File.Exists(old)) throw new InvalidDataException();
+            var older = (await temp).GetProperty("files").EnumerateArray()
+                .ToDictionary(file => file.GetProperty("id").GetString()!, file => file.GetProperty("bytes").GetInt64());
+            if (older.Count != 2 || older["windows.residue.temp"] != 2 || older["windows.residue.crash-dumps"] != 4 ||
+                !File.Exists(old) || !File.Exists(dump)) throw new InvalidDataException();
             var item = data.GetProperty("files").EnumerateArray().Single();
             if (item.GetProperty("id").GetString() != "dev.residue.cargo-cache" ||
                 item.GetProperty("bytes").GetInt64() != 3 || item.GetProperty("skipped").GetBoolean() ||
@@ -262,7 +273,7 @@ public partial class ReviewWindow : Window
         var status = section == Section.Temp ? TempStatus : files ? FileStatus : PrivacyStatus;
         var list = section == Section.Temp ? TempFiles : files ? Files : Fixes;
         list.Items.Clear();
-        Update(status, section == Section.Temp ? "Checking older temporary files separately..." :
+        Update(status, section == Section.Temp ? "Checking older temporary files and crash dumps separately..." :
             files ? "Measuring caches..." : "Checking settings...");
         try
         {

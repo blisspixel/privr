@@ -127,7 +127,7 @@
             <Expander Header="Choose caches" Margin="16,4,0,0" x:Name="CacheDetails">
               <ItemsControl x:Name="Files" AutomationProperties.Name="Quick cleanup targets"/>
             </Expander>
-            <CheckBox x:Name="IncludeTemp" Content="Include older _temporary files" Margin="0,10,0,0"
+            <CheckBox x:Name="IncludeTemp" Content="Include older _temporary files and crash dumps" Margin="0,10,0,0"
                       IsEnabled="False" Checked="SelectionChanged" Unchecked="SelectionChanged"/>
             <TextBlock x:Name="TempStatus" AutomationProperties.LiveSetting="Polite" FontSize="13" Margin="32,0,0,0"
                        Foreground="{DynamicResource Soft}" Text="Checking separately..."/>

@@ -14,7 +14,7 @@ if [ -z "${RELEASE_TAG:-}" ]; then
 fi
 mkdir trial/download
 cd trial/download
-gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -p "*$target*" -p SHA256SUMS
+gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -p "privr-${RELEASE_TAG#v}-$target.*" -p SHA256SUMS
 archive=$(ls ./*"$target"*)
 archive=${archive#./}
 grep -F "$archive" SHA256SUMS > wanted

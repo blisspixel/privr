@@ -154,6 +154,8 @@ Local privacy residue presents four distinct threat vectors:
 - **Prevention policy:** `Disabled = 1` under
   `HKLM\SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting` or Policy CSP
   `ErrorReporting/DisableWindowsErrorReporting`.
+- **Clearing:** Quick cleanup and `tidy` remove your own dumps and reports that
+  are at least a week old. System-wide ones need thorough cleanup.
 - **Primary source:** [Microsoft Policy CSP - ErrorReporting](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-errorreporting).
 
 ---
@@ -198,8 +200,9 @@ Local privacy residue presents four distinct threat vectors:
 - **Privacy risk:** Crash logs record thread memory, environment variables,
   and loaded shared libraries.
 - **Prevention policy:** `DiagnosticMessagesHistory.plist` `AutoSubmit = false`.
-- **Clearing status:** Crash-data erasure is excluded. Folder deletion is not a
-  supported vendor erasure interface.
+- **Clearing status:** Quick cleanup removes report files at least a week old.
+  Apple documents no supported erasure interface, so this removes the files only
+  and does not recall anything already sent.
 
 ---
 

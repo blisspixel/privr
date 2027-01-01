@@ -105,7 +105,7 @@ handler requests cancellation only; ordinary execution saves progress and
 prints results. On Windows, a manual Ctrl+Break sent to an isolated process
 group during synthetic shader-cache cleanup returned exit 4. The report,
 journal and remaining file count agreed. Automated Windows console-event
-tests and native macOS signal tests remain open.
+tests remain open. The platform trials interrupt a real cleanup on macOS.
 
 ### Evaluator and probe tests
 
@@ -232,7 +232,12 @@ synthetic data, so they also run locally:
 ```bash
 python3 tests/trials/everyday_cleanup.py target/debug/privr
 python3 tests/trials/browser_cache.py target/debug/privr chromium chromium
+python3 tests/trials/interrupted_cleanup.py target/debug/privr
 ```
+
+`mcp_client.py` approves and declines changes through the official MCP client
+library. `desktop_window.ps1` opens the packaged Windows preview as a standard
+user in light and dark mode, and checks spoken names, Tab order and colors.
 
 ## Native VM sequence
 

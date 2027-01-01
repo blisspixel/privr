@@ -260,6 +260,17 @@ pub struct ResiduePurgeItem {
     pub native_handoff: Option<String>,
 }
 
+/// Crash targets that leave files from the last week alone, so finding nothing
+/// eligible does not mean the location is empty.
+pub(crate) fn keeps_recent_crash_files(id: &str) -> bool {
+    matches!(
+        id,
+        "windows.residue.crash-dumps"
+            | "windows.residue.wer-reports"
+            | "macos.residue.diagnostic-reports"
+    )
+}
+
 /// Reason given, in previews and results, for a target location reached
 /// through a symlink or junction. Cleanup never follows links, so such a
 /// location is not counted or cleaned, and the person is told so instead of

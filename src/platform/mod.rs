@@ -231,6 +231,16 @@ pub fn inspect_residue_target(
     }
 }
 
+/// Whether a file was last modified at least a week ago, the age Microsoft's
+/// cleanmgr guidance uses for temporary files. An unreadable or future time is
+/// never old.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn settled(modified: Option<std::time::SystemTime>) -> bool {
+    modified
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|age| age >= std::time::Duration::from_hours(7 * 24))
+}
+
 /// Execute purge for a residue target and return its result item.
 pub fn purge_residue_target(
     spec: &ResidueSpec,

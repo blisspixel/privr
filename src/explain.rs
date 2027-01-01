@@ -615,7 +615,7 @@ pub fn privacy_steps(platform: crate::model::host::Platform) -> Vec<&'static str
         ]),
     }
     steps.extend([
-        "Close affected apps. Run 'privr clean --quick --preview' for caches and eligible user temp files. Run 'privr clean --quick' to review and confirm. Caches rebuild and may need downloads.",
+        "Close affected apps. Run 'privr clean --quick --preview' for caches, plus user temp files and crash dumps at least a week old where supported. Run 'privr clean --quick' to review and confirm. Caches rebuild and may need downloads.",
         "Review browser sync before touching history or site data. Firefox can clear only temporary cached files and pages on exit. Keep cookies for sites where you want to stay signed in.",
         "Reopen settings and run 'privr check --all' after changes or system upgrades. Review and Unknown still require your attention.",
     ]);
@@ -626,7 +626,7 @@ pub fn privacy_steps(platform: crate::model::host::Platform) -> Vec<&'static str
 pub fn render_residue_explanation(ui: &Ui) -> String {
     let mut out = String::new();
     out.push_str(&ui.paint(style::HEADING, "Cleanup targets on this platform"));
-    out.push_str("\n  privr clean --quick --preview    Caches and eligible user temp files\n");
+    out.push_str("\n  privr clean --quick --preview    Everyday cleanup, without deleting\n");
     out.push_str("  privr explain <id>               Scope and tradeoffs\n");
     out.push_str("  privr clean --target <id>        Preview and confirm one target\n");
     out.push_str("\nAll supported targets, including empty ones. No files inspected.\n");

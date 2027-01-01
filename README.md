@@ -20,7 +20,8 @@ use the network.
 </picture>
 
 [Windows desktop preview](docs/DESKTOP.md#windows-experiment) with sample
-data. Build it from source. The downloads below install the CLI.
+data. Download it from the [latest release](https://github.com/blisspixel/privr/releases/latest).
+The commands below install the CLI.
 
 <img src="docs/assets/cli.png" width="820" alt="privr tidy --preview --files-only ranks five sample files by size and changes nothing.">
 
@@ -54,7 +55,7 @@ privr tidy                    Review quick cleanup and reversible fixes together
 privr tidy --yes              Approve that same review without a prompt
 privr check clipboard         Check history and sharing on Windows
 privr check --details         See evidence for findings and review items
-privr clean --quick           Review caches and eligible user temp files, then confirm
+privr clean --quick           Review caches, and old temp files and crash dumps, then confirm
 privr explain privacy         Get the setup checklist for this platform
 privr plan                    Review supported privacy changes
 privr apply                   Confirm changes, journal them, and check the result
@@ -96,7 +97,7 @@ anything. Run `privr explain residue` for all target IDs without a scan.
 
 | Command | Scope |
 |---|---|
-| `privr clean --quick` | Browser, app, thumbnail, shader and developer caches, plus eligible user temp files where supported. Skips command history, recent lists and system cleanup. |
+| `privr clean --quick` | Browser, app, thumbnail, shader and developer caches, plus your temp files and crash dumps untouched for a week where supported. Skips command history, recent lists and system cleanup. |
 | `privr clean -c browser` | Browser caches only (alias `-c browser-cache`). Keeps cookies, logins, site data, and browsing history byte-identical. |
 | `privr clean -c browser-history --preview` | Explicit-only browsing and download history review with cloud/iCloud sync warnings and native browser UI handoff. Never edits browser DBs directly. |
 | `privr clean -c browser-site-data --preview` | Explicit-only cookies, sessions, localStorage, and IndexedDB review with sign-out risk labeling and native browser UI handoff. |
@@ -126,8 +127,8 @@ incomplete checks, including successful tool calls with missing evidence.
 
 Windows is the most complete. privr checks clipboard history and sync without
 reading copied items. When sync is off, both `check` and `explain` show
-that automatic upload is inactive. The Windows desktop preview is a source
-build. It checks on open, adapts to narrow windows and offers manual CLI updates.
+that automatic upload is inactive. The Windows desktop preview is a separate,
+unsigned download. It checks on open, adapts to narrow windows and offers manual CLI updates.
 Cleanup reports locked files and denied access separately. `privr tidy`
 deletes without a second scan after approval and says plainly when a run
 stopped before changing anything. Explorer visibility is a guided review. Linux and macOS checks and cleanup are

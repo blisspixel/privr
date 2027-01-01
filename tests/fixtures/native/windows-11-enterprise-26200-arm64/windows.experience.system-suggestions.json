@@ -80,6 +80,9 @@
       }
     }
   },
+  "text": {
+    "HKCU|Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager|SystemPaneSuggestionsEnabled#native": "\u0001"
+  },
   "recorded": {
     "state": "enabled",
     "source": "user",

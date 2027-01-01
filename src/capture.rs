@@ -59,6 +59,9 @@ mod windows {
         host: HostFacts,
         /// Every registry value the probe asked for, by compiled target.
         registry: BTreeMap<String, Evidence>,
+        /// The text values above, readable, so a reviewer can check them.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        text: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clipboard: Option<Clipboard>,
         recorded: Reading,
@@ -116,7 +119,7 @@ mod windows {
 
     /// Keep numbers and the fixed words controls compare. Replace everything
     /// else, which can name installed applications, people or places.
-    fn redact(evidence: Evidence) -> Evidence {
+    fn redact(target: &str, evidence: Evidence) -> Evidence {
         let Evidence::Present { source, value } = evidence else {
             return evidence;
         };
@@ -124,7 +127,8 @@ mod windows {
             ValueKind::U32 | ValueKind::U64 | ValueKind::Bool => value.bytes.len() <= 8,
             ValueKind::String => value.as_str_lossy().is_some_and(|text| {
                 KNOWN_TEXT.iter().any(|known| text == *known)
-                    || (!text.is_empty()
+                    || (target.ends_with("|pv#wow6432")
+                        && !text.is_empty()
                         && text.len() <= 24
                         && text.split('.').count() >= 2
                         && text.chars().all(|c| c.is_ascii_digit() || c == '.'))
@@ -138,6 +142,30 @@ mod windows {
             RawValue::new(kind, RawValue::string_utf16(PLACEHOLDER).bytes)
         };
         Evidence::Present { source, value }
+    }
+
+    /// Every stored byte sequence that is not a plain number, as text.
+    fn readable(registry: &BTreeMap<String, Evidence>) -> BTreeMap<String, String> {
+        registry
+            .iter()
+            .filter_map(|(key, evidence)| match evidence {
+                Evidence::Present { value, .. }
+                    if !matches!(
+                        value.kind,
+                        ValueKind::U32 | ValueKind::U64 | ValueKind::Bool
+                    ) || value.bytes.len() > 8 =>
+                {
+                    let units: Vec<u16> = value
+                        .bytes
+                        .chunks(2)
+                        .map(|pair| u16::from_le_bytes([pair[0], *pair.get(1).unwrap_or(&0)]))
+                        .collect();
+                    let text = String::from_utf16_lossy(&units);
+                    Some((key.clone(), text.trim_end_matches('\0').to_owned()))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     fn replay(capture: &Capture, control: &Control) -> Reading {
@@ -181,6 +209,14 @@ mod windows {
             },
         };
         let recorded = Reading::of(control, &control.observe(&context), host);
+        let seen: BTreeMap<String, Evidence> = registry
+            .traced()
+            .into_iter()
+            .map(|(key, evidence)| {
+                let evidence = redact(&key, evidence);
+                (key, evidence)
+            })
+            .collect();
         let capture = Capture {
             kind: KIND.to_owned(),
             schema: SCHEMA,
@@ -191,11 +227,8 @@ mod windows {
                 tool_version: env!("CARGO_PKG_VERSION").to_owned(),
             },
             host: host.clone(),
-            registry: registry
-                .traced()
-                .into_iter()
-                .map(|(key, evidence)| (key, redact(evidence)))
-                .collect(),
+            text: readable(&seen),
+            registry: seen,
             clipboard: flags,
             recorded,
             expected: None,
@@ -227,16 +260,24 @@ mod windows {
             files.push((format!("{}.json", control.spec.id), text));
         }
         // Everything is read and verified before the first file is created.
-        std::fs::create_dir(directory)
-            .map_err(|e| format!("the directory must be new and its parent must exist: {e}"))?;
+        if directory.symlink_metadata().is_ok() {
+            return Err("the directory must be new".to_owned());
+        }
+        let mut partial = directory.as_os_str().to_owned();
+        partial.push(".partial");
+        let partial = Path::new(&partial);
+        std::fs::create_dir(partial)
+            .map_err(|e| format!("could not create {}: {e}", partial.display()))?;
         for (name, text) in &files {
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(directory.join(name))
+                .open(partial.join(name))
                 .and_then(|mut file| file.write_all(text.as_bytes()))
                 .map_err(|e| format!("{name}: {e}"))?;
         }
+        // The named directory appears only once it is complete.
+        std::fs::rename(partial, directory).map_err(|e| format!("could not finish: {e}"))?;
         Ok(files.len())
     }
 
@@ -276,6 +317,8 @@ mod windows {
             }
         }
 
+        const VERSION: &str = "HKLM|Edge|pv#wow6432";
+
         #[test]
         fn identifying_text_never_reaches_a_capture_and_numbers_do() {
             let canary = "CANARY-S-1-5-21-user";
@@ -287,7 +330,8 @@ mod windows {
                 RawValue::new(ValueKind::Other(99), canary.as_bytes().to_vec()),
                 RawValue::new(ValueKind::U32, canary.as_bytes().to_vec()),
             ] {
-                let Evidence::Present { value: kept, .. } = redact(present(value.clone())) else {
+                let Evidence::Present { value: kept, .. } = redact(VERSION, present(value.clone()))
+                else {
                     panic!("presence is evidence and must survive");
                 };
                 assert_eq!(kept.kind, value.kind, "the type is evidence too");
@@ -298,8 +342,11 @@ mod windows {
                 RawValue::string_utf16("Deny"),
                 RawValue::string_utf16("158.0.1.2"),
             ] {
-                assert_eq!(redact(present(value.clone())), present(value));
+                assert_eq!(redact(VERSION, present(value.clone())), present(value));
             }
+            // Dotted numbers are kept only where a version is expected.
+            let address = present(RawValue::string_utf16("192.0.2.7"));
+            assert_ne!(redact("HKCU|Other|Name#native", address.clone()), address);
         }
 
         #[test]
@@ -353,6 +400,14 @@ mod windows {
                     let expected = capture.expected.unwrap_or_else(|| {
                         panic!("{name}: a reviewer must state the expected outcome")
                     });
+                    assert_eq!(capture.text, readable(&capture.registry), "{name}");
+                    for (key, evidence) in &capture.registry {
+                        // Redacting again changes nothing, so every value left
+                        // is a number, a fixed word, a version or the placeholder.
+                        let clean = redact(key, evidence.clone()) == *evidence
+                            || capture.text.get(key).is_some_and(|t| t == PLACEHOLDER);
+                        assert!(clean, "{name}: unredacted text at {key}");
+                    }
                     let reading = replay(&capture, &control(&capture.control));
                     assert_eq!(reading.outcome, expected, "{name}");
                     assert_eq!(reading, capture.recorded, "{name}");

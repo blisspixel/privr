@@ -52,8 +52,9 @@ deterministic portion runs on every change; the time-dependent portion runs on a
 schedule and as a release gate, never on the per-change path, so a pull request
 does not fail because the calendar advanced.
 
-The `Vendor watch` workflow runs weekly. It compares Microsoft's current policy
-data with the checked-in extract and looks for dead citations. It only reports;
+The `Vendor watch` workflow runs weekly. It compares Microsoft's newest policy
+data with the checked-in extract and checks that cited pages still load. It does
+not notice changed wording on a page. It only reports;
 a person reviews the change, then runs
 `python3 tests/vendor/windows_policies.py --write`.
 

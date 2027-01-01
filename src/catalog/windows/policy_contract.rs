@@ -67,6 +67,7 @@ fn compiled(control: &str) -> (Target, u32, bool) {
         "windows.diagnostics.level" => (DIAGNOSTICS_POLICY, 1, true),
         "windows.security.llmnr" => (LLMNR_MULTICAST, 0, true),
         "windows.security.ncsi-probing" => (NCSI_POLICY_OVERRIDE, 1, true),
+        "windows.storage.thumbnail-cache" => (THUMBNAIL_CACHE.target, 1, true),
         // Never a pass without evidence from the firmware.
         "windows.storage.dma-protection" => (DMA_PROTECTION_POLICY, 0, false),
         other => panic!("{other}: state the compiled target this vendor row describes"),
@@ -156,6 +157,78 @@ fn observe(
     }
 }
 
+/// What a probe asks for once Edge is installed.
+fn observe_edge(control: &Control, host: &HostFacts) -> BTreeSet<String> {
+    let absent = Evidence::Absent {
+        source: ManagementSource::Unknown,
+    };
+    let mut known = BTreeMap::new();
+    loop {
+        let registry = Registry::tracing(Registry::Recorded(known.clone()));
+        control.observe(&context(host, &registry));
+        let asked: BTreeSet<String> = registry.traced().into_keys().collect();
+        let before = known.len();
+        for target in &asked {
+            let evidence = if target.ends_with("|pv#wow6432") {
+                Evidence::Present {
+                    source: ManagementSource::Unknown,
+                    value: RawValue::string_utf16("158.0.4370.61"),
+                }
+            } else {
+                absent.clone()
+            };
+            known.entry(target.clone()).or_insert(evidence);
+        }
+        if known.len() == before {
+            return asked;
+        }
+    }
+}
+
+#[test]
+fn the_edge_policies_are_reached_by_this_test() {
+    let asked = observe_edge(&control("windows.browser.edge.telemetry"), &home());
+    for target in [EDGE_DIAGNOSTIC_MACHINE, EDGE_DIAGNOSTIC_USER] {
+        assert!(asked.contains(&key(&target)), "{target:?}");
+    }
+}
+
+#[test]
+fn a_clipboard_policy_never_outweighs_live_history_on_home() {
+    let host = home();
+    let registry = Registry::Recorded(
+        [(
+            key(&HISTORY_POLICY),
+            Evidence::Present {
+                source: ManagementSource::Unknown,
+                value: RawValue::u32(0),
+            },
+        )]
+        .into(),
+    );
+    let control = control("windows.clipboard.history");
+    let outcome = |history| {
+        let context = Context {
+            host: &host,
+            registry: &registry,
+            clipboard: Reader::Recorded {
+                history,
+                roaming: Ok(false),
+            },
+        };
+        evaluate(
+            &control.spec,
+            Mode::Enforce,
+            &control.observe(&context),
+            &host,
+            Exception::None,
+        )
+        .outcome
+    };
+    assert_ne!(outcome(Ok(true)), Outcome::Pass);
+    assert_ne!(outcome(Err(Uncertainty::Denied)), Outcome::Pass);
+}
+
 #[test]
 fn every_vendor_row_describes_the_value_privr_reads() {
     for row in vendor().policies {
@@ -240,8 +313,6 @@ fn every_policy_store_value_a_probe_reads_has_vendor_data_or_a_reason() {
         EDGE_DIAGNOSTIC_MACHINE,
         EDGE_DIAGNOSTIC_USER,
         EDGE_METRICS_OBSOLETE,
-        // Explorer's own restriction value, not a policy service setting.
-        THUMBNAIL_CACHE.target,
         // Never a pass on the policy alone, and gated to Pro and higher.
         BITLOCKER_CIPHER_POLICY,
         // The per-app lists that belong to the rows for their parent policy.
@@ -258,7 +329,13 @@ fn every_policy_store_value_a_probe_reads_has_vendor_data_or_a_reason() {
             home(),
             host(Fact::Known("Professional".to_owned()), CURRENT),
         ] {
-            for target in observe(&control, &host, &[]).1 {
+            // Some reads happen only once another value is set.
+            let mut asked = observe(&control, &host, &[]).1;
+            for name in ["LetAppsAccessAccountInfo", "LetAppsAccessMotion"] {
+                asked.extend(observe(&control, &host, &[(app_privacy_value(name), 2)]).1);
+            }
+            asked.extend(observe_edge(&control, &host));
+            for target in asked {
                 let lower = target.to_ascii_lowercase();
                 let store = lower.contains(r"|software\policies\")
                     || lower.contains(r"\currentversion\policies\");
@@ -277,33 +354,39 @@ fn a_control_never_applies_below_the_build_its_policy_starts_at() {
     // The oldest client release this catalogue considers.
     const OLDEST: [u32; 3] = [10, 0, 19044];
     for row in vendor().policies {
-        let first = row
+        let builds: Vec<Vec<u32>> = row
             .definition_builds
             .iter()
             .map(|build| {
                 build
                     .split('.')
                     .map(|part| part.parse::<u32>().expect("numeric build"))
-                    .collect::<Vec<_>>()
+                    .collect()
             })
+            .collect();
+        let first = builds
+            .iter()
             .min()
             .expect("a policy states where it starts");
-        if first[..] < OLDEST[..] {
-            continue;
+        // Each serviced release got the policy at its own revision.
+        for build in builds.iter().filter(|b| *b == first || b.len() == 4) {
+            if build[..] < OLDEST[..] || build.last() == Some(&0) {
+                continue;
+            }
+            let mut below = build.clone();
+            *below.last_mut().expect("build") -= 1;
+            let host = host(Fact::Known("Professional".to_owned()), &below);
+            assert_eq!(
+                control(&row.control)
+                    .spec
+                    .applicability
+                    .resolve(&host)
+                    .applies,
+                crate::model::applicability::Applies::No,
+                "{}: applies at {below:?}, before the policy exists",
+                row.control
+            );
         }
-        let mut below = first.clone();
-        *below.last_mut().expect("build") -= 1;
-        let host = host(Fact::Known("Professional".to_owned()), &below);
-        assert_eq!(
-            control(&row.control)
-                .spec
-                .applicability
-                .resolve(&host)
-                .applies,
-            crate::model::applicability::Applies::No,
-            "{}: applies at {below:?}, before the policy exists",
-            row.control
-        );
     }
 }
 
@@ -318,6 +401,7 @@ fn pro_only_policies_are_never_offered_or_written_on_home() {
         "windows.security.ncsi-probing",
         "windows.delivery-optimization.mode",
         "windows.diagnostics.inventory-collector",
+        "windows.storage.thumbnail-cache",
     ] {
         let control = control(id);
         let (result, asked) = observe(&control, &host, &[]);
@@ -390,6 +474,19 @@ fn error_reporting_on_home_uses_the_documented_setting_and_undoes_it_exactly() {
         registry.read(&ERROR_REPORTING_SETTING.target, ManagementSource::User),
         Evidence::Absent { .. }
     ));
+}
+
+#[test]
+fn error_reporting_on_home_offers_no_change_it_could_not_confirm() {
+    let control = control("windows.diagnostics.error-reporting");
+    for conflict in [ERROR_REPORTING_POLICY, ERROR_REPORTING_USER] {
+        let (result, _) = observe(&control, &home(), &[(conflict, 0)]);
+        assert_eq!(result.outcome, Outcome::Drift, "{conflict:?}");
+        assert_eq!(result.remediation, Remediation::None, "{conflict:?}");
+        assert!(result.note.is_some(), "{conflict:?}");
+    }
+    let (result, _) = observe(&control, &home(), &[(ERROR_REPORTING_USER, 1)]);
+    assert_eq!(result.remediation, Remediation::Automatic);
 }
 
 #[test]

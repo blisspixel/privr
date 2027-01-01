@@ -229,6 +229,27 @@
       ]
     },
     {
+      "control": "windows.storage.thumbnail-cache",
+      "policy": "NoCacheThumbNailPictures",
+      "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-windowsexplorer",
+      "registry_key": "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+      "registry_value": "NoThumbnailCache",
+      "definition_lists_home": false,
+      "definition_lists_pro": true,
+      "definition_builds": [
+        "10.0.22000",
+        "10.0.19043.1202",
+        "10.0.19042.1202",
+        "10.0.19041.1202"
+      ],
+      "reference_editions": [
+        "Education",
+        "Enterprise",
+        "IoT Enterprise / IoT Enterprise LTSC",
+        "Pro"
+      ]
+    },
+    {
       "control": "windows.storage.dma-protection",
       "policy": "DeviceEnumerationPolicy",
       "page": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-dmaguard",

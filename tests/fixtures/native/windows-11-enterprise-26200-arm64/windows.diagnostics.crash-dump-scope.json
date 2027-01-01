@@ -80,6 +80,9 @@
       }
     }
   },
+  "text": {
+    "HKLM|SYSTEM\\CurrentControlSet\\Control\\CrashControl|CrashDumpEnabled#native": "\u0007"
+  },
   "recorded": {
     "state": "enabled",
     "source": "local_policy",

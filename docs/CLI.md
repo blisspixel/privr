@@ -115,8 +115,9 @@ It never reads clipboard contents or assumes which mode was saved.
   count, and baseline age.
 - `--capture <dir>` (Windows only) also writes what each compiled probe read,
   one JSON file per control, into a new directory. Nothing else is collected.
-  Free text becomes `PRIVR-REDACTED`, and a file is written only if replaying
-  it gives the same result. Read the files before sharing them. The check keeps
+  Free text becomes `PRIVR-REDACTED`, decoded text is shown, and a file is written only if replaying
+  it gives the same result. It reads the settings a second time and judges them
+  by the catalogue's own desired values, not by a policy file. Read the files before sharing them. The check keeps
   its usual exit code; a failed capture exits `2`.
 
 ## `explain`

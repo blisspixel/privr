@@ -84,6 +84,9 @@
       "source": "group_policy"
     }
   },
+  "text": {
+    "HKCU|Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo|Enabled#native": ""
+  },
   "recorded": {
     "state": "disabled",
     "source": "user",

@@ -116,6 +116,9 @@
       "source": "local_policy"
     }
   },
+  "text": {
+    "HKLM|SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}|pv#wow6432": "159.0.4402.55"
+  },
   "recorded": {
     "state": "user-choice",
     "source": "default",

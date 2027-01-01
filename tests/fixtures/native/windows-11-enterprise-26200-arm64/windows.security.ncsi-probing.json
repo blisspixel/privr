@@ -84,6 +84,9 @@
       }
     }
   },
+  "text": {
+    "HKLM|SYSTEM\\CurrentControlSet\\Services\\NlaSvc\\Parameters\\Internet|EnableActiveProbing#native": "\u0001"
+  },
   "recorded": {
     "state": "enabled",
     "source": "local_policy",

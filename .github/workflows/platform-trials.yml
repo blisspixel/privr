@@ -8,6 +8,10 @@ name: Platform trials
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Published release to try, such as v0.18.0. Empty builds this commit."
+        default: ""
   push:
     paths:
       - "tests/trials/**"
@@ -15,6 +19,10 @@ on:
 
 permissions:
   contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  GH_TOKEN: ${{ github.token }}
 
 jobs:
   windows-standard-user:
@@ -25,16 +33,19 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        if: env.RELEASE_TAG == ''
         with:
           toolchain: stable
-      - run: cargo build --locked --bin privr
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh aarch64-pc-windows-msvc
       - name: Run as a user outside the Administrators group
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $root = 'C:\privr-trial'
           New-Item -ItemType Directory "$root\tmp" -Force | Out-Null
-          Copy-Item target/debug/privr.exe, tests/trials/everyday_cleanup.py $root
+          Copy-Item trial/privr.exe, tests/trials/everyday_cleanup.py $root
           $secret = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
           New-LocalUser -Name trial -Password $secret | Out-Null
           Add-LocalGroupMember -SID S-1-5-32-545 -Member trial
@@ -76,11 +87,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        if: env.RELEASE_TAG == ''
         with:
           toolchain: stable
-      - run: cargo build --locked --release --bin privr
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh x86_64-pc-windows-msvc --release
       - shell: bash
-        run: python tests/trials/temp_scan.py target/release/privr.exe | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python tests/trials/temp_scan.py trial/privr.exe | tee -a "$GITHUB_STEP_SUMMARY"
 
   macos:
     name: Everyday cleanup (macOS)
@@ -90,10 +104,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        if: env.RELEASE_TAG == ''
         with:
           toolchain: stable
-      - run: cargo build --locked --bin privr
-      - run: python3 tests/trials/everyday_cleanup.py target/debug/privr
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh aarch64-apple-darwin
+      - run: python3 tests/trials/everyday_cleanup.py trial/privr
 
   linux-firefox:
     name: Firefox cache (package and Flatpak)
@@ -103,18 +120,21 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        if: env.RELEASE_TAG == ''
         with:
           toolchain: stable
-      - run: cargo build --locked --bin privr
-      - run: python3 tests/trials/everyday_cleanup.py target/debug/privr
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh x86_64-unknown-linux-musl
+      - run: python3 tests/trials/everyday_cleanup.py trial/privr
       - name: Firefox from a package
         run: |
           command -v firefox && firefox --version
-          python3 tests/trials/browser_cache.py target/debug/privr firefox firefox
+          python3 tests/trials/browser_cache.py trial/privr firefox firefox
       - name: Firefox from Flatpak
         run: |
           sudo apt-get update -q && sudo apt-get install -qy flatpak
           sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           sudo flatpak install -y --noninteractive flathub org.mozilla.firefox > /dev/null
-          dbus-run-session -- python3 tests/trials/browser_cache.py target/debug/privr \
+          dbus-run-session -- python3 tests/trials/browser_cache.py trial/privr \
             firefox-flatpak flatpak run org.mozilla.firefox

@@ -1,8 +1,8 @@
 name: Vendor watch
 
-# Compares Microsoft's published policy data and every cited page with what the
-# catalogue was reviewed against. It only reports: a red run asks a person to
-# review the change. It never edits, opens or merges anything.
+# Compares Microsoft's newest policy data with the reviewed extract, and checks
+# that every cited page still loads. It does not notice edited wording. It only
+# reports: a red run asks a person to look. It never edits, opens or merges anything.
 
 on:
   schedule:

@@ -96,6 +96,9 @@
       "source": "local_policy"
     }
   },
+  "text": {
+    "HKCU|Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\activity|Value#native": "Allow"
+  },
   "recorded": {
     "state": "enabled",
     "source": "user",

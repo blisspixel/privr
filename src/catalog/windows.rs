@@ -440,7 +440,7 @@ fn guard_for(host: &HostFacts, resolution: Resolution, target: &Target) -> Resol
     }
 }
 
-/// Machine policies Microsoft documents for Pro and higher editions only.
+/// Policies Microsoft documents for Pro and higher editions only.
 ///
 /// `tests/vendor/windows-policies.json` holds the vendor data behind this
 /// list, and `policy_contract` fails when the two disagree.
@@ -451,6 +451,7 @@ const PRO_ONLY_POLICIES: &[&Target] = &[
     &DELIVERY_OPTIMIZATION_POLICY,
     &LLMNR_MULTICAST,
     &NCSI_POLICY_OVERRIDE,
+    &THUMBNAIL_CACHE.target,
 ];
 
 /// Whether a value at `target` can be credited, or written, on this edition.
@@ -2027,12 +2028,9 @@ fn probe_crash_dump_scope(ctx: &Context) -> Resolution {
         }
         _ => Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::LocalPolicy),
     };
-    // Windows reads this value at startup, and nothing here shows whether it
-    // changed since.
-    if let Evidence::Present { .. } = ctx
-        .registry
-        .read(&CRASH_DUMP_POLICY, ManagementSource::LocalPolicy)
-    {
+    // Windows reads this value at startup, and no safe interface here shows
+    // whether it changed since. Only a good reading needs the warning.
+    if resolution.source == ManagementSource::LocalPolicy && resolution.state == Some(disabled()) {
         resolution.effect = crate::model::outcome::Effect::PendingReboot;
         return resolution.with_note(CRASH_DUMP_RESTART);
     }
@@ -2173,7 +2171,7 @@ const SYSTEM_CSP: &str =
 const DNS_CLIENT_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-dnsclient";
 const FILE_EXPLORER_CSP: &str =
-    "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-fileexplorer";
+    "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-windowsexplorer";
 const EDGE_POLICY_DOCS: &str =
     "https://learn.microsoft.com/deployedge/microsoft-edge-browser-policies/diagnosticdata";
 const EDGE_OBSOLETE_POLICY_DOCS: &str =
@@ -2256,15 +2254,30 @@ fn probe_error_reporting(ctx: &Context) -> Resolution {
                 .guarded(WriteGuard::UndocumentedForEdition);
         }
     }
-    if machine.state != Some(disabled()) {
-        return machine;
-    }
     // Microsoft lists the same value under both hives without saying which
     // wins, so a per-user value that turns reporting back on leaves it open.
-    match ctx
+    let user = ctx
         .registry
-        .read(&ERROR_REPORTING_USER, ManagementSource::User)
-    {
+        .read(&ERROR_REPORTING_USER, ManagementSource::User);
+    if machine.state != Some(disabled()) {
+        // A write whose result could not be confirmed must not be offered.
+        let confirmable = [&policy, &user].into_iter().all(|evidence| match evidence {
+            Evidence::Absent { .. } => true,
+            Evidence::Present { value, .. } => value.as_u32() == Some(1),
+            _ => false,
+        });
+        return if confirmable || machine.uncertainty.is_some() {
+            machine
+        } else {
+            machine
+                .with_note(
+                    "Another error reporting value on this machine conflicts with the setting \
+                     privr would change, so privr offers no change.",
+                )
+                .guarded(WriteGuard::UndocumentedForEdition)
+        };
+    }
+    match user {
         Evidence::Absent { .. } => machine,
         Evidence::Present { value, .. } if value.as_u32() == Some(1) => machine,
         Evidence::Present { .. } => {
@@ -4663,14 +4676,17 @@ mod tests {
     fn a_stored_crash_dump_setting_says_it_needs_a_restart() {
         let host = windows_host();
         let check = |row| run("windows.diagnostics.crash-dump-scope", &host, vec![row]);
-        for (value, outcome) in [(0, Outcome::Pass), (3, Outcome::Pass), (7, Outcome::Drift)] {
+        for value in [0, 3] {
             let result = check(u32_at(CRASH_DUMP_POLICY, value));
-            assert_eq!(result.outcome, outcome);
+            assert_eq!(result.outcome, Outcome::Pass);
             assert_eq!(result.effect, crate::model::outcome::Effect::PendingReboot);
             assert!(result.note.unwrap().contains("after a restart"));
         }
-        let unset = check(absent_at(CRASH_DUMP_POLICY));
-        assert_eq!(unset.effect, crate::model::outcome::Effect::Active);
+        for row in [u32_at(CRASH_DUMP_POLICY, 7), absent_at(CRASH_DUMP_POLICY)] {
+            let result = check(row);
+            assert_eq!(result.outcome, Outcome::Drift);
+            assert_eq!(result.effect, crate::model::outcome::Effect::Active);
+        }
     }
 
     #[test]

@@ -29,7 +29,8 @@ import zipfile
 HERE = pathlib.Path(__file__).resolve().parent
 OUTPUT = HERE / "windows-policies.json"
 SOURCES = HERE.parent.parent / "src"
-DDF = "https://download.microsoft.com/download/015bd9f5-9cca-4821-8a85-a4c5f9a5d0f2/DDFv2Feb2026.zip"
+# Lists every published archive, newest first.
+DDF_INDEX = "https://learn.microsoft.com/en-us/windows/client-management/mdm/configuration-service-provider-ddf"
 CSP = "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-"
 # GetProductInfo product types for Home N, Home China, Home Single Language
 # and Home.
@@ -51,6 +52,7 @@ POLICIES = [
     ("windows.diagnostics.level", "system", "AllowTelemetry", "System", "AllowTelemetry"),
     ("windows.security.llmnr", "admx-dnsclient", "Turn_Off_Multicast", "ADMX_DnsClient", None),
     ("windows.security.ncsi-probing", "connectivity", "DisallowNetworkConnectivityActiveTests", "Connectivity", None),
+    ("windows.storage.thumbnail-cache", "admx-windowsexplorer", "NoCacheThumbNailPictures", "ADMX_WindowsExplorer", None),
     ("windows.storage.dma-protection", "dmaguard", "DeviceEnumerationPolicy", "DmaGuard", "DeviceEnumerationPolicy"),
 ]
 
@@ -124,10 +126,19 @@ def reference(pages, page, policy):
     )
 
 
+def newest_definitions():
+    index = fetch(DDF_INDEX, "text/markdown").decode()
+    links = re.findall(r"https://download\.microsoft\.com/[^)\s]+/DDFv2\w+\.zip", index)
+    if not links:
+        raise SystemExit("No definition archive is listed on Microsoft's index page")
+    return links[0]
+
+
 def extract():
+    source = newest_definitions()
     pages = sorted({page for _, page, *_ in POLICIES})
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        archive_job = pool.submit(fetch, DDF)
+        archive_job = pool.submit(fetch, source)
         texts = pool.map(lambda p: fetch(CSP + p, "text/markdown").decode().replace("\r\n", "\n"), pages)
         pages = dict(zip(pages, texts))
         data = archive_job.result()
@@ -151,7 +162,7 @@ def extract():
         )
     return {
         "schema": 1,
-        "definition_files": DDF,
+        "definition_files": source,
         "definition_sha256": hashlib.sha256(data).hexdigest(),
         "policies": rows,
     }
@@ -202,6 +213,9 @@ def main():
     for control in before:
         changed = True
         print(f"CHANGED {control}: no longer extracted")
+    if recorded["definition_files"] != current["definition_files"]:
+        changed = True
+        print(f"CHANGED the newest definition archive: {current['definition_files']}")
     if recorded["definition_sha256"] != current["definition_sha256"]:
         changed = True
         print("CHANGED the definition archive's SHA-256")
@@ -209,12 +223,12 @@ def main():
     total, problems = dead_citations()
     for url, reason, dead in problems:
         print(f"{'DEAD' if dead else 'UNREACHABLE'} {url}: {reason}")
-    dead = any(is_dead for *_, is_dead in problems)
     print(
         f"Checked {len(current['policies'])} policies and {total} citations: "
-        f"{'review needed' if changed or dead else 'no change'}."
+        f"{'review needed' if changed or problems else 'no change'}."
     )
-    return 1 if changed or dead else 0
+    # A citation that could not be read was not checked, so it is not a pass.
+    return 1 if changed or problems else 0
 
 
 if __name__ == "__main__":

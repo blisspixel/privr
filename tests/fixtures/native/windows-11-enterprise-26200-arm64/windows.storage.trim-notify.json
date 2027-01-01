@@ -80,6 +80,9 @@
       }
     }
   },
+  "text": {
+    "HKLM|SYSTEM\\CurrentControlSet\\Control\\FileSystem|DisableDeleteNotification#native": ""
+  },
   "recorded": {
     "state": "enabled",
     "source": "local_policy",

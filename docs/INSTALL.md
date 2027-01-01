@@ -63,7 +63,8 @@ linked C runtime), macOS Intel and Apple silicon (`*-apple-darwin`), and Linux
 x64 and ARM64 (`*-unknown-linux-musl`, statically linked). On other platforms,
 build from source.
 
-Release binaries are not yet Authenticode-signed or notarized. Integrity rests
+Release binaries are not code-signed or notarized, and may never be. Your
+system can warn the first time you open one from a browser. Integrity rests
 on the published checksums and GitHub artifact attestations described below.
 
 ## Update

@@ -20,7 +20,8 @@ use the network.
 </picture>
 
 [Windows desktop preview](docs/DESKTOP.md#windows-experiment) with sample
-data. Build it from source. The downloads below install the CLI.
+data. Download it from the [latest release](https://github.com/blisspixel/privr/releases/latest).
+The commands below install the CLI.
 
 <img src="docs/assets/cli.png" width="820" alt="privr tidy --preview --files-only ranks five sample files by size and changes nothing.">
 
@@ -126,8 +127,8 @@ incomplete checks, including successful tool calls with missing evidence.
 
 Windows is the most complete. privr checks clipboard history and sync without
 reading copied items. When sync is off, both `check` and `explain` show
-that automatic upload is inactive. The Windows desktop preview is a source
-build. It checks on open, adapts to narrow windows and offers manual CLI updates.
+that automatic upload is inactive. The Windows desktop preview is a separate,
+unsigned download. It checks on open, adapts to narrow windows and offers manual CLI updates.
 Cleanup reports locked files and denied access separately. `privr tidy`
 deletes without a second scan after approval and says plainly when a run
 stopped before changing anything. Explorer visibility is a guided review. Linux and macOS checks and cleanup are

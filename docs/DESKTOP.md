@@ -2,13 +2,13 @@
 
 Design proposal for [#152](https://github.com/blisspixel/privr/issues/152),
 [#153](https://github.com/blisspixel/privr/issues/153) and
-[#154](https://github.com/blisspixel/privr/issues/154). No desktop product or
-toolkit has shipped. The CLI remains standalone. Keep the [release gates](../ROADMAP.md#later).
+[#154](https://github.com/blisspixel/privr/issues/154). The Windows window ships
+as an unsigned preview with each release. The CLI remains standalone.
 
 Open [the interactive review file](desktop-preview.html) locally. Its six
 screens use sample data, kept in memory. No files are inspected. The
 [Windows experiment](../desktop/windows) below uses real read-only CLI
-previews. Neither is bundled in a release.
+previews.
 
 The preview sets the outer window size from the viewport. Navigation stays
 in place while the middle pane scrolls. The action bar stays visible as
@@ -54,9 +54,17 @@ and [how reclaimed space differs from file size](https://web.daisydiskapp.com/gu
 
 ## Windows experiment
 
-The source-only WPF window uses [Windows desktop controls and the system theme](https://learn.microsoft.com/en-us/dotnet/framework/wpf/controls/control-styles-and-templates).
+Download `privr-desktop-<version>-x86_64-pc-windows-msvc.zip` from the
+[latest release](https://github.com/blisspixel/privr/releases/latest), unpack it
+and open `Privr.Preview.exe`. It needs the
+[.NET 11 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/11.0),
+which Windows offers to download if it is missing. The download is not
+code-signed, so Windows can warn on first open.
+[Verify it](INSTALL.md) like any other archive. The CLI is included.
+
+The WPF window uses [Windows desktop controls and the system theme](https://learn.microsoft.com/en-us/dotnet/framework/wpf/controls/control-styles-and-templates).
 It requires the .NET 11 Windows Desktop runtime. There is no webview, server,
-startup entry or installer. Build from a trusted checkout
+startup entry or installer. To build it yourself, use a trusted checkout
 with .NET SDK 11.0.101 or a later 11.0 SDK on Windows. Place the matching CLI
 in the same trusted directory. The window never searches PATH for it.
 
@@ -119,7 +127,7 @@ simulates a release with no network activity. In Windows, **Check for updates**
 runs the sibling CLI's explicit GitHub release check. A published update
 requires a separate click. Installation binds approval to the reviewed version,
 checks the archive checksum and binary version, and invalidates the old review.
-The desktop preview itself remains a source build.
+Updating the window itself means downloading the new archive.
 
 `--self-test` loads the window without displaying it, checks malformed and
 incompatible responses, tests pre-cancellation, and compares a disposable
@@ -159,32 +167,11 @@ buttons. Announce each stage change once, never each animation frame.
 Inspect actual roles, names, state, focus and live announcements with
 [Windows accessibility tools](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/accessibility-testing)
 and Narrator, then VoiceOver and Orca on their respective platforms.
-Screenshots alone cannot close this gate.
+A hosted Windows machine checks names, Tab order and both color modes on each
+trial run. No one has yet used it with a screen reader.
 
-## Qualification after the CLI gate
+## Scope
 
-Compare Windows platform controls with one compiled Rust candidate,
-[Slint](https://docs.slint.dev/latest/docs/slint/reference/common/), using the
-same synthetic flow. A custom renderer still needs a native-widget decision
-even if it exposes accessible roles. Check platform feasibility against
-[SwiftUI accessibility](https://developer.apple.com/videos/play/wwdc2021/10119/)
-and [GTK accessibility](https://docs.gtk.org/gtk4/section-accessibility.html).
-Record platform gaps explicitly. Do not add three separate implementations,
-a webview, local server, background agent or toolkit dependency to the CLI.
-
-Prefer a typed in-process library boundary. Use one catalog, selection,
-snapshot, approval, executor, cancellation mechanism and receipt. Keep the
-window unelevated. Only the existing narrowly scoped elevated helper can
-perform approved machine work. Compare CLI and shell outputs on identical
-fixtures for preview, decline, stale approval, confirmation, interruption,
-locked file, failed journal and UAC decline. Compare semantic results after
-excluding timestamps and transaction IDs. Verify the CLI JSON and exit codes
-remain unchanged.
-
-On the same Windows hardware record release artifact and installed sizes,
-cold and warm time to first keyboard action, idle working set and CPU after
-60 seconds, runtime redistribution, signing path and maintenance cost. Check
-open handles, unexpected network traffic and shutdown. Test a clean install
-through the first successful operation. Reject a candidate on missing keyboard
-or assistive access, hidden work, expanded privilege or divergent results.
-Retain CLI-only distribution if neither qualifies.
+Windows is the only desktop window planned. It stays a thin shell: one catalog,
+one plan, and approval in the terminal. It runs without administrator rights, and
+it adds no webview, local server, background agent or toolkit to the CLI.

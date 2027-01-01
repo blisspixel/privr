@@ -1,27 +1,42 @@
 # Cleanup and desktop validation plan
 
-Reviewed 2026-12-18. [Current support](../ROADMAP.md#current-state) stays separate
+Reviewed 2027-01-01. [Current support](../ROADMAP.md#current-state) stays separate
 from these acceptance tests. Each wave ends with an observable result. Use a
 disposable profile and synthetic data. Keep only the version, build, package
 type, counts, aggregate bytes, elapsed time and outcome in test records.
 
-## Remaining work in order
+## Known limits
 
-The first two waves can use separate disposable hosts. Finish each platform's
-own tests before extending its automatic fixes. Keep a failed or unavailable
-observation distinct from an empty result.
+These need a machine, account or person the project does not have. They are
+recorded here and hold neither a release nor an issue open
+([decision 26](DECISIONS.md#26-no-release-waits-for-a-certificate-or-hardware-we-do-not-have)).
+Reports from anyone who has one are welcome.
 
-| Wave | Open issues | Next evidence required |
-|---|---|---|
-| 1. Windows release | [#142](https://github.com/blisspixel/privr/issues/142), [#143](https://github.com/blisspixel/privr/issues/143) | Repeat the settings matrix on Home and Pro. |
-| 2. Profile isolation | [#149](https://github.com/blisspixel/privr/issues/149), [#148](https://github.com/blisspixel/privr/issues/148), [#150](https://github.com/blisspixel/privr/issues/150) | Establish one local Firefox profile, replay on GNOME native and Flatpak, then on a stock Mac. Verify through the reopened applications. |
-| 3. Build and job lifetimes | [#151](https://github.com/blisspixel/privr/issues/151) | Compare shared, split and redirected output across two projects. Demonstrate closure with a disposable harness before considering scratch removal. |
-| 4. Consent and desktop | [#88](https://github.com/blisspixel/privr/issues/88), [#154](https://github.com/blisspixel/privr/issues/154), [#152](https://github.com/blisspixel/privr/issues/152), [#153](https://github.com/blisspixel/privr/issues/153) | Check a real client form independently. Test the Windows workflow, accessibility tree and resource use before deciding on packaging or another toolkit. |
+- Windows Home and Pro: the settings matrix, Explorer toggles and clipboard
+  restart behavior. Policy rules are tested with recorded evidence.
+- A signed-in GNOME or Plasma desktop, and a Mac account without admin rights.
+- A cleanup of a large Temp folder on a cold disk.
+- An approval form filled in by a person in a shipping MCP application.
+- A screen reader session with the Windows preview.
 
 ## Current evidence
 
 **Hosted disposable machines, 2027-01-01.** Scripts and method:
 [platform trials](TESTING.md#platform-trials).
+- Chrome and Edge on Windows Server 2025 and macOS 26, headless
+  ([#149](https://github.com/blisspixel/privr/issues/149)): after cache cleanup
+  each browser reopened with its cookie, site storage, bookmark and history, and
+  downloaded the cached file again.
+- Official MCP Python client 2.4.1
+  ([#88](https://github.com/blisspixel/privr/issues/88)): declining, or leaving
+  the box unticked, changed nothing. Accepting removed only the reviewed file. A
+  history purge with `yes: true` still asked, and was refused without forms.
+- Interrupted cleanup on macOS 26 and Linux: SIGINT and SIGTERM left exit 4 and a
+  report that matched the files left on disk.
+- Packaged Windows preview
+  ([#152](https://github.com/blisspixel/privr/issues/152)): opened for a standard
+  user in light and dark mode. Every control had a spoken name and Tab reached
+  them in order. The first run showed unreadable labels in dark mode, now fixed.
 - Windows 11 ARM64, a new account outside the Administrators group
   ([#146](https://github.com/blisspixel/privr/issues/146)): quick preview found
   exactly 5 files and 16 MiB, refusal changed nothing, and confirmation removed
@@ -318,8 +333,7 @@ not with a second account or mount. The check that the root belongs to the
 person running the command exists on macOS
 and Linux only. Bind mounts within one
 filesystem are not detected, and reclaimable size is not available on Windows.
-A trial with a real harness that writes receipts is still open, and so is
-removal.
+No known harness writes receipts yet. Removal is not planned without one.
 
 Limit opt-in to one workspace or harness root. A folder called `target` is
 insufficient. [Cargo separates final and intermediate paths](https://doc.rust-lang.org/cargo/reference/build-cache.html).
@@ -347,7 +361,6 @@ explicit yes cannot qualify this trial.
 [#154](https://github.com/blisspixel/privr/issues/154) defines the first run,
 [#152](https://github.com/blisspixel/privr/issues/152) covers appearance and
 accessibility and [#153](https://github.com/blisspixel/privr/issues/153)
-requires an independently measured shell. See the [design and trial plan](DESKTOP.md).
-The Windows source experiment tests feasibility. Product distribution remains behind
-[decision 14](DECISIONS.md#14-no-webview-and-no-promise-of-three-native-applications)
-and the CLI 1.0 milestone.
+covers the shell. See the [design and trial plan](DESKTOP.md).
+The Windows preview ships unsigned with each release, within
+[decision 14](DECISIONS.md#14-no-webview-and-no-promise-of-three-native-applications).

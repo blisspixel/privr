@@ -116,9 +116,10 @@ GitHub documents signed provenance through
 Microsoft documents signing with
 [SignTool](https://learn.microsoft.com/windows/win32/seccrypto/signtool).
 
-macOS mutation releases must use Developer ID signing and notarization. A bare
-command-line binary cannot have a notarization ticket stapled to it, so the
-macOS distributable is an installer package rather than a loose executable.
+Code signing and notarization are optional
+([decision 26](DECISIONS.md#26-no-release-waits-for-a-certificate-or-hardware-we-do-not-have)).
+If macOS releases are ever notarized, a bare command-line binary cannot have a
+ticket stapled to it, so that would need an installer package.
 Linux release archives and packages must carry checksums and provenance.
 
 An Extended Validation certificate does not exempt a Windows binary from
@@ -137,7 +138,9 @@ Windows x64 and ARM64 (static C runtime), macOS x64 and ARM64, and Linux x64
 and ARM64 (static musl). All six targets are smoke-tested before attestation
 and publication: the four native builds run their smoke step in the build job,
 and the two cross-compiled archives (Windows ARM64 and macOS x64) are unpacked
-and smoke-tested on `windows-11-arm` and `macos-26-intel` in `smoke-cross`. A separate job with
+and smoke-tested on `windows-11-arm` and `macos-26-intel` in `smoke-cross`. The
+`desktop` job packages the Windows preview with the same x64 CLI and runs its
+self-test. A separate job with
 only `id-token` and `attestations` write writes `SHA256SUMS` and a GitHub
 artifact attestation for every archive; a final job with only `contents`
 write verifies the checksums again and uploads to the release. Actions are
@@ -158,11 +161,12 @@ itself: an environment without protection rules is created on first use and
 does not wait.
 
 Done from the list above: x64 and ARM64 builds in a dedicated workflow,
-SHA-256 checksums, and provenance attestations. Still open: Authenticode
-signing, macOS Developer ID signing and notarization, an SBOM, required
+SHA-256 checksums, and provenance attestations. Possible additions, none of
+which hold a release: Authenticode signing, macOS Developer ID signing and
+notarization, an SBOM, required
 reviewers on the `release` environment (the job already targets it; the
 repository setting is the owner's), and clean-VM verification before
-publication. Until those land, a release is integrity-checked and attested but
+publication. A release is integrity-checked and attested but
 not code-signed, and [INSTALL.md](INSTALL.md) says so.
 
 **No binary is published for a platform whose adapters are unimplemented.** A

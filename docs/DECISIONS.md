@@ -426,6 +426,10 @@ non-interactive commands lack. This keeps the human surface and the agent
 surface from diverging and bounds the accessibility cost, since a cell grid
 cannot be read by a screen reader.
 
+Amendment (2027-01-01): the Windows preview ships as a separate, unsigned
+download. It adds no capability the command line lacks, and every change is
+still confirmed in the terminal. No other desktop application is planned.
+
 ## 15. Result vocabulary distinguishes not-checked from not-applicable
 
 Status: decided.
@@ -628,8 +632,8 @@ artifact attestation (signed build provenance), the installers and
 states that the binaries are not yet code-signed. This replaces the "until
 signed release artifacts exist" rule above. Authenticode signing, macOS
 notarization, and the other open items in
-[SUPPLY_CHAIN.md](SUPPLY_CHAIN.md#current-release-pipeline) remain required
-before a stable release.
+[SUPPLY_CHAIN.md](SUPPLY_CHAIN.md#current-release-pipeline) are optional. See
+[decision 26](#26-no-release-waits-for-a-certificate-or-hardware-we-do-not-have).
 
 ## 20. Profiles are an ordered ladder, and tradeoffs are a separate axis
 
@@ -1019,3 +1023,20 @@ Defensive elevation handling enforces honest execution boundaries:
 - Machine-scope writes target protected system hives (HKEY_LOCAL_MACHINE) or system configuration (/etc/, sysctl).
 - When invoked in an unprivileged user context, batch profile or workload applications apply eligible user-scope controls without disruption, defensively defer machine-scope controls, honestly report requires_elevation_drift, and exit with code 0.
 - Explicit requests for machine-scope controls (--control <id>) in an unprivileged context fail closed with clear elevation guidance and exit code 4.
+
+## 26. No release waits for a certificate or hardware we do not have
+
+Status: decided. Replaces older wording that made these a condition.
+
+`privr` is open source and may never be code-signed. Code signing and
+notarization are welcome if a certificate ever exists, and block nothing.
+Checksums and build attestations remain required.
+
+Validation uses what is available: recorded evidence, tests, hosted Windows,
+macOS and Linux machines, and whatever machines contributors have. A missing
+machine, such as Windows Home or a signed-in desktop, is written down as a known
+limit. It does not hold a release, and an issue does not stay open only to wait
+for one.
+
+This relaxes when work is finished, not what a result may claim. A control that
+cannot confirm a setting still reports it as unknown or for review.

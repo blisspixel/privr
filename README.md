@@ -77,7 +77,8 @@ records. Regular `apply` and `clean` still keep their local journals.
 For read-only storage estimates, use `privr inspect firefox`, `privr inspect
 browsers`, `privr inspect workspace` from a Cargo project, `privr inspect
 packages` or `privr inspect flatpak` on Linux, or `privr inspect homebrew` on a
-Mac. These commands never invoke a browser, Flatpak, or package manager.
+Mac. `privr inspect scratch <ROOT>` measures finished job folders that an agent
+or build tool marked as its own. These commands never invoke a browser, Flatpak, or package manager.
 
 ### Choose what to clean
 
@@ -130,7 +131,8 @@ build. It checks on open, adapts to narrow windows and offers manual CLI updates
 Cleanup reports locked files and denied access separately. `privr tidy`
 deletes without a second scan after approval and says plainly when a run
 stopped before changing anything. Explorer visibility is a guided review. Linux and macOS checks and cleanup are
-experimental. See [current coverage and limits](ROADMAP.md#current-state)
+experimental. Over MCP, an agent cannot approve setting changes: the person
+answers in their own client. See [current coverage and limits](ROADMAP.md#current-state)
 and [release history](CHANGELOG.md).
 
 ## Use at your own risk

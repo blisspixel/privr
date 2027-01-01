@@ -167,7 +167,7 @@ pub enum Command {
                         privr check --section diagnostics  Check diagnostic data sharing\n  \
                         privr check --format json        Emit machine-readable JSON report\n  \
                         privr check --all --save-baseline baseline.json   Export an opt-in baseline\n  \
-                        privr check --all --since-baseline baseline.json  Alert only on new regressions or lost visibility"
+                        privr check --all --since-baseline baseline.json  Alert only on new drift or lost visibility"
     )]
     Check {
         /// Focus on one section, for example clipboard on Windows.
@@ -204,7 +204,7 @@ pub enum Command {
             conflicts_with_all = ["compare", "since_baseline"]
         )]
         save_baseline: Option<PathBuf>,
-        /// Compare against a saved baseline or report using change-only exit codes (0 if no regressions even with standing drift, 1 on regression, 3 if incomplete or visibility lost).
+        /// Compare against a saved baseline or report using change-only exit codes (0 if no new drift even with standing drift, 1 on new drift, 3 if incomplete or visibility lost).
         #[arg(
             long = "since-baseline",
             value_name = "FILE",

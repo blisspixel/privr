@@ -4,7 +4,8 @@ name: Platform trials
 # does not own: a standard Windows 11 account, macOS, the browsers
 # installed there, and the packaged Windows desktop preview. Every check compares files, or what a browser sends to a
 # local server, never privr's own summary. Hosted runners are discarded after
-# each job. This is evidence for review, not a required check.
+# each job. Settings are changed and undone there too, judged by the registry,
+# dconf, KConfig and the running services. This is evidence for review, not a required check.
 
 on:
   workflow_dispatch:
@@ -202,3 +203,80 @@ jobs:
           sudo flatpak install -y --noninteractive flathub org.mozilla.firefox > /dev/null
           dbus-run-session -- python3 tests/trials/browser_cache.py trial/privr \
             firefox-flatpak flatpak run org.mozilla.firefox
+
+  windows-settings:
+    name: Settings applied and undone (Windows 11)
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        if: env.RELEASE_TAG == ''
+        with:
+          toolchain: stable
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh aarch64-pc-windows-msvc
+      - name: Change and undo every setting, against winreg, reg.exe and a kernel trace
+        shell: bash
+        run: python tests/trials/settings_windows.py trial/privr.exe
+
+  linux-settings:
+    name: Settings applied and undone (GNOME and KDE)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        if: env.RELEASE_TAG == ''
+        with:
+          toolchain: stable
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh x86_64-unknown-linux-musl
+      - name: Install the real desktop settings tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            dbus-daemon dconf-cli dconf-gsettings-backend libglib2.0-bin gsettings-desktop-schemas libkf6config-bin
+      - run: python3 tests/trials/settings_linux.py trial/privr --machine
+
+  linux-services:
+    name: Running services (NetworkManager and Avahi)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        if: env.RELEASE_TAG == ''
+        with:
+          toolchain: stable
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh x86_64-unknown-linux-musl
+      - name: Install the services without handing them the network
+        run: |
+          sudo mkdir -p /etc/NetworkManager/conf.d
+          printf '[keyfile]\nunmanaged-devices=*\n' | sudo tee /etc/NetworkManager/conf.d/10-privr-unmanaged.conf
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends network-manager avahi-daemon avahi-utils libglib2.0-bin
+      - run: python3 tests/trials/running_services.py trial/privr
+
+  macos-check:
+    name: Read-only check (macOS)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        if: env.RELEASE_TAG == ''
+        with:
+          toolchain: stable
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh aarch64-apple-darwin
+      - run: python3 tests/trials/check_macos.py trial/privr

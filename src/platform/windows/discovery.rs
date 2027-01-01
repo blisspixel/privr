@@ -40,12 +40,12 @@ enum Readable {
 
 /// Decode a registry string, which is stored as null-terminated UTF-16.
 fn read_value_at(path: &'static str, value: &'static str) -> Readable {
-    use crate::model::evidence::{Evidence, ValueKind};
+    use crate::model::evidence::Evidence;
 
     let target = Target::new(Hive::LocalMachine, path, value, View::Native);
     match registry::Registry::Live.read(&target, crate::model::host::ManagementSource::Default) {
         Evidence::Present { value, .. } => {
-            if value.kind != ValueKind::String {
+            if !value.kind.is_text() {
                 return Readable::Unreadable;
             }
             // Registry strings are UTF-16 code units, null terminated. A
@@ -212,7 +212,7 @@ impl ManagementReader for LiveManagement {
 fn non_empty_string(evidence: &Evidence) -> Option<bool> {
     match evidence {
         Evidence::Present { value, .. } => {
-            if value.kind != crate::model::evidence::ValueKind::String {
+            if !value.kind.is_text() {
                 return None;
             }
             Some(

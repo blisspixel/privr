@@ -78,11 +78,25 @@ fn kind_of(ty: Type) -> ValueKind {
     match ty {
         Type::U32 => ValueKind::U32,
         Type::U64 => ValueKind::U64,
-        Type::String | Type::ExpandString => ValueKind::String,
+        Type::String => ValueKind::String,
+        Type::ExpandString => ValueKind::ExpandableString,
         Type::MultiString => ValueKind::StringList,
         Type::Bytes => ValueKind::Binary,
         Type::Other(code) => ValueKind::Other(code),
     }
+}
+
+/// The registry type that stores `kind`, for the kinds privr writes back.
+fn type_of(kind: &ValueKind) -> Option<Type> {
+    Some(match kind {
+        ValueKind::U32 => Type::U32,
+        ValueKind::U64 => Type::U64,
+        ValueKind::String => Type::String,
+        ValueKind::ExpandableString => Type::ExpandString,
+        ValueKind::Binary => Type::Bytes,
+        ValueKind::StringList => Type::MultiString,
+        _ => return None,
+    })
 }
 
 /// Map a Windows error into evidence.
@@ -385,14 +399,7 @@ pub fn write_raw(target: &Target, value: &RawValue) -> Result<(), u32> {
         }
     }
     let key = options.open(target.path).map_err(|e| win32_code(&e))?;
-    let ty = match value.kind {
-        ValueKind::U32 => Type::U32,
-        ValueKind::U64 => Type::U64,
-        ValueKind::String => Type::String,
-        ValueKind::Binary => Type::Bytes,
-        ValueKind::StringList => Type::MultiString,
-        _ => return Err(ERROR_ACCESS_DENIED),
-    };
+    let ty = type_of(&value.kind).ok_or(ERROR_ACCESS_DENIED)?;
     key.set_bytes(target.value, ty, &value.bytes)
         .map_err(|e| win32_code(&e))
 }
@@ -534,10 +541,26 @@ mod tests {
     fn unknown_registry_types_survive_translation() {
         assert_eq!(kind_of(Type::U32), ValueKind::U32);
         assert_eq!(kind_of(Type::MultiString), ValueKind::StringList);
-        // An expandable string is still a string to the model, but a type the
-        // crate does not know keeps its raw code so nothing is silently coerced.
-        assert_eq!(kind_of(Type::ExpandString), ValueKind::String);
+        // An expandable string still reads as text, but undo has to restore the
+        // type that was there. A type the crate does not know keeps its raw code
+        // so nothing is silently coerced.
+        assert_eq!(kind_of(Type::ExpandString), ValueKind::ExpandableString);
+        assert!(ValueKind::ExpandableString.is_text());
         assert_eq!(kind_of(Type::Other(11)), ValueKind::Other(11));
+    }
+
+    #[test]
+    fn every_type_read_from_the_registry_is_written_back_as_itself() {
+        for ty in [
+            Type::U32,
+            Type::U64,
+            Type::String,
+            Type::ExpandString,
+            Type::MultiString,
+            Type::Bytes,
+        ] {
+            assert_eq!(type_of(&kind_of(ty)), Some(ty));
+        }
     }
 
     #[test]

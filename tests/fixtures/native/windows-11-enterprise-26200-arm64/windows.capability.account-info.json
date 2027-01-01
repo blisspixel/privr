@@ -1,0 +1,89 @@
+{
+  "kind": "privr_capture",
+  "schema": 1,
+  "control": "windows.capability.account-info",
+  "provenance": {
+    "origin": "native",
+    "captured_on": "2027-01-01",
+    "tool_version": "0.17.0"
+  },
+  "host": {
+    "platform": "windows",
+    "version": {
+      "state": "known",
+      "value": {
+        "components": [
+          10,
+          0,
+          26200,
+          10251
+        ],
+        "display": "25H2 (10.0.26200.10251)"
+      }
+    },
+    "architecture": {
+      "state": "known",
+      "value": "aarch64"
+    },
+    "edition": {
+      "state": "known",
+      "value": "Enterprise"
+    },
+    "distribution": {
+      "state": "not_present"
+    },
+    "managed": {
+      "state": "known",
+      "value": "unmanaged"
+    },
+    "write_model": {
+      "state": "known",
+      "value": "mutable"
+    },
+    "container": {
+      "state": "known",
+      "value": "none"
+    },
+    "session": {
+      "live_session": {
+        "state": "not_present"
+      },
+      "desktop": {
+        "state": "not_present"
+      },
+      "session_type": {
+        "state": "not_present"
+      },
+      "can_act_as_user": {
+        "state": "not_present"
+      }
+    },
+    "elevated": {
+      "state": "known",
+      "value": true
+    }
+  },
+  "registry": {
+    "HKCU|Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\userAccountInformation|Value#native": {
+      "evidence": "absent",
+      "source": "user"
+    },
+    "HKLM|SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy|LetAppsAccessAccountInfo#native": {
+      "evidence": "absent",
+      "source": "local_policy"
+    },
+    "HKLM|SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy|LetAppsAccessAccountInfo_ForceAllowTheseApps#native": {
+      "evidence": "absent",
+      "source": "local_policy"
+    }
+  },
+  "recorded": {
+    "state": "enabled",
+    "source": "default",
+    "uncertainty": null,
+    "honored": true,
+    "ineffective": null,
+    "outcome": "drift"
+  },
+  "expected": "drift"
+}

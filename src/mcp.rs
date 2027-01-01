@@ -4386,6 +4386,7 @@ expires = "2029-01-01"
         let mut host = HostFacts::unknown(Platform::Windows);
         host.version = Fact::Known(OsVersion::new(vec![10, 0, 26100], "10.0.26100"));
         host.elevated = Fact::Known(false);
+        host.edition = Fact::Known("Professional".to_owned());
         // A machine policy store is only writable on a host known to be unmanaged.
         host.managed = Fact::Known(crate::model::host::Management::Unmanaged);
         let target = Target::new(
@@ -4460,6 +4461,7 @@ expires = "2029-01-01"
             host.version = Fact::Known(OsVersion::new(vec![10, 0, 26100], "10.0.26100"));
             host.elevated = Fact::Known(true);
             host.managed = managed;
+            host.edition = Fact::Known("Professional".to_owned());
             let context = crate::catalog::Context {
                 host: &host,
                 registry: &registry,

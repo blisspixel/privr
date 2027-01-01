@@ -59,7 +59,8 @@ fn compiled(control: &str) -> (Target, u32, bool) {
             (app_privacy_value("LetAppsAccessAccountInfo"), 2, true)
         }
         "windows.capability.activity" => (app_privacy_value("LetAppsAccessMotion"), 2, true),
-        "windows.clipboard.history" => (HISTORY_POLICY, 0, true),
+        // A pass also needs the live clipboard status, which is not a policy.
+        "windows.clipboard.history" => (HISTORY_POLICY, 0, false),
         "windows.delivery-optimization.mode" => (DELIVERY_OPTIMIZATION_POLICY, 0, true),
         "windows.diagnostics.error-reporting" => (ERROR_REPORTING_POLICY, 1, true),
         "windows.diagnostics.inventory-collector" => (INVENTORY_COLLECTOR_POLICY, 1, true),

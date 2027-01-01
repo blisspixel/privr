@@ -86,6 +86,14 @@ class Value:
     def __init__(self, path, name):
         self.path, self.name = path, name
         self.key = (path.lower(), name.lower())
+        self.had_key = self.key_exists()
+
+    def key_exists(self):
+        try:
+            opened(self.path).Close()
+            return True
+        except FileNotFoundError:
+            return False
 
     def read(self):
         """(type, data) or None. Raw enough to tell REG_SZ from REG_EXPAND_SZ."""
@@ -103,6 +111,10 @@ class Value:
                     winreg.DeleteValue(key, self.name)
             except FileNotFoundError:
                 pass
+            if not self.had_key and self.key_exists():
+                # As on a fresh machine, where privr has to create the key.
+                hive, _, rest = self.path.partition("\\")
+                winreg.DeleteKeyEx(HIVES[hive], rest, VIEW)
             return
         with opened(self.path, winreg.KEY_SET_VALUE, create=True) as key:
             winreg.SetValueEx(key, self.name, 0, *state)
@@ -341,8 +353,10 @@ def main():
     print(f"   {len(own)} writes were Windows notification state: {sorted({d['ValueName'] for _, d in own})}")
     strangers = [d for _, d in changes if d["ValueName"].lower() not in values]
     check(not strangers, f"privr wrote no value outside its plan, got {strangers[:5]}")
-    created = [d for n, d in events if d.get("Disposition") in ("1", "0x1")]
-    print(f"   {len(created)} keys created by privr: {sorted({d.get('RelativeName', '') for d in created})}")
+    made = {d.get("RelativeName", "").lower() for _, d in events if d.get("Disposition") in ("1", "0x1")}
+    missing = {t.path.partition("\\")[2].lower() for t in targets.values() if not t.had_key}
+    check(made and made <= missing,
+          f"privr created only the keys its values needed, which stay empty after undo: {sorted(made)}")
     if not failures:
         check(len(changes) == writes, f"privr made exactly {writes} registry value writes, traced {len(changes)}")
 

@@ -234,8 +234,8 @@ fn windows_targets() -> Vec<ResidueSpec> {
             "windows.residue.crash-dumps",
             "Application crash dumps",
             ResidueCategory::CrashDumps,
-            "Memory dump files (*.dmp) written by Windows Error Reporting when applications crash.",
-            "Removes diagnostic post-mortem information for recently crashed applications.",
+            "Memory dumps (*.dmp) of crashed applications, last modified at least seven days ago. A dump can hold whatever the application had in memory.",
+            "You can no longer look into those older crashes. Dumps from the last week stay.",
             false,
             false,
         ),
@@ -360,8 +360,8 @@ fn windows_targets() -> Vec<ResidueSpec> {
             "windows.residue.wer-reports",
             "Windows Error Reporting archives and queues",
             ResidueCategory::CrashDumps,
-            "Diagnostic error reports and crash metadata packages recording faulting binaries and memory offsets in WER.",
-            "Removes historical crash telemetry packages prepared for submission to Microsoft.",
+            "Your Windows Error Reporting files last modified at least seven days ago. They record which applications crashed and where.",
+            "Queued reports that old are no longer sent to Microsoft. Reports from the last week stay.",
             false,
             false,
         ),
@@ -811,8 +811,8 @@ fn macos_targets() -> Vec<ResidueSpec> {
             "macos.residue.diagnostic-reports",
             "Diagnostic crash and error reports",
             ResidueCategory::CrashDumps,
-            "Application crash logs and diagnostic reports in ~/Library/Logs/DiagnosticReports.",
-            "Removes historical crash telemetry and diagnostic traces for third-party applications.",
+            "Application crash logs and diagnostic reports in ~/Library/Logs/DiagnosticReports, last modified at least seven days ago.",
+            "You can no longer look into those older crashes. Reports from the last week stay.",
             false,
             false,
         ),
@@ -856,6 +856,7 @@ const CATEGORY_FILTERS: &[CategoryFilter] = {
             names: &["quick"],
             categories: Some(&[
                 TemporaryFiles,
+                CrashDumps,
                 ThumbnailCache,
                 ShaderCache,
                 BrowserCache,
@@ -1172,7 +1173,9 @@ mod tests {
                 );
                 assert_eq!(
                     selected,
-                    cache || (name == "quick" && spec.category == TemporaryFiles)
+                    cache
+                        || (name == "quick"
+                            && matches!(spec.category, TemporaryFiles | CrashDumps))
                 );
                 assert!(!selected || !spec.requires_elevation);
             }

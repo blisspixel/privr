@@ -41,7 +41,7 @@ Options:
 Examples:
   privr                     What does this machine share?
   privr check --details     See evidence for findings and review items
-  privr clean --quick       Review caches and eligible user temp files
+  privr clean --quick       Review caches, older temp files and crash dumps
   privr clean               Include history and system cleanup where supported
   privr apply               Fix low-friction settings, verified and reversible
   privr explain privacy     Steps to turn off optional sharing on this platform
@@ -613,7 +613,7 @@ fn clean_help() -> String {
          Browser history and site data are explicit-only native handoff categories.\n\
          Without a terminal or with --no-input, use --preview or --yes. Otherwise clean exits 2.\n\n\
          Examples:\n  \
-         privr clean --quick             Caches and eligible temp files where supported\n  \
+         privr clean --quick             Caches, older temp files and crash dumps\n  \
          privr clean -c caches           Caches only, skip temporary files\n  \
          privr clean -c browser          Browser caches only (keeps cookies and history)\n  \
          privr clean -c browser-history --preview  Review history sync risk and UI handoff\n  \

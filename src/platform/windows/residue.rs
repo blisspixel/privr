@@ -52,6 +52,8 @@ fn temp_paths() -> Vec<PathBuf> {
         .collect()
 }
 
+const ERROR_REPORTS_TARGET: &str = "windows.residue.wer-reports";
+
 type FileFilter = fn(&Path, &str, &fs::Metadata) -> bool;
 
 // Microsoft's cleanmgr guidance excludes files modified within the last
@@ -59,11 +61,39 @@ type FileFilter = fn(&Path, &str, &fs::Metadata) -> bool;
 fn old_user_temp(_: &Path, _: &str, metadata: &fs::Metadata) -> bool {
     metadata.is_file()
         && !metadata.permissions().readonly()
-        && metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.elapsed().ok())
-            .is_some_and(|age| age >= std::time::Duration::from_hours(7 * 24))
+        && crate::platform::settled(metadata.modified().ok())
+}
+
+/// A crash dump or report nobody has touched for a week. A recent one may
+/// still be wanted to find out why an application crashed.
+fn old_crash_file(_: &Path, _: &str, metadata: &fs::Metadata) -> bool {
+    metadata.is_file() && crate::platform::settled(metadata.modified().ok())
+}
+
+fn old_crash_dump(parent: &Path, name: &str, metadata: &fs::Metadata) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("dmp"))
+        && old_crash_file(parent, name, metadata)
+}
+
+/// Report folders untouched for a week. Their names identify the application
+/// that crashed, so they go once cleanup has emptied them.
+fn old_report_folders() -> Vec<PathBuf> {
+    wer_report_paths()
+        .into_iter()
+        .filter(|root| !path_has_reparse_component(root))
+        .filter_map(|root| fs::read_dir(root).ok())
+        .flat_map(|entries| entries.flatten())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            fs::symlink_metadata(path).is_ok_and(|meta| {
+                meta.is_dir()
+                    && !is_reparse_point_or_symlink(&meta)
+                    && crate::platform::settled(meta.modified().ok())
+            })
+        })
+        .collect()
 }
 
 fn crash_dump_paths() -> Vec<PathBuf> {
@@ -589,7 +619,7 @@ static TARGET_RULES: &[TargetPathRule] = &[
         target_id: "windows.residue.crash-dumps",
         path_display: "%LOCALAPPDATA%\\CrashDumps",
         resolve_paths: crash_dump_paths,
-        file_filter: None,
+        file_filter: Some(old_crash_dump),
         recurse_filter: None,
     },
     TargetPathRule {
@@ -684,11 +714,11 @@ static TARGET_RULES: &[TargetPathRule] = &[
         recurse_filter: None,
     },
     TargetPathRule {
-        target_id: "windows.residue.wer-reports",
+        target_id: ERROR_REPORTS_TARGET,
         path_display: "%LOCALAPPDATA%\\Microsoft\\Windows\\WER (ReportArchive, ReportQueue)",
         resolve_paths: wer_report_paths,
-        file_filter: None,
-        recurse_filter: None,
+        file_filter: Some(old_crash_file),
+        recurse_filter: Some(|_| true),
     },
     TargetPathRule {
         target_id: "browser.residue.firefox-cache",
@@ -1357,12 +1387,26 @@ pub fn purge_target(
     let rule = find_rule(&spec.id);
     match rule {
         Some(r) => {
+            let emptied = if spec.id == ERROR_REPORTS_TARGET {
+                old_report_folders()
+            } else {
+                Vec::new()
+            };
             let ((total_removed, total_bytes, total_retained, total_denied), linked) = purge_roots(
                 (r.resolve_paths)(),
                 r.file_filter,
                 r.recurse_filter,
                 cancellation,
             );
+            for folder in emptied {
+                if cancellation.requested() {
+                    break;
+                }
+                // Fails, as it should, on anything that is not empty.
+                if !path_has_reparse_component(&folder) {
+                    let _ = fs::remove_dir(folder);
+                }
+            }
 
             ResiduePurgeItem {
                 id: spec.id.clone(),

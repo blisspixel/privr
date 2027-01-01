@@ -6,15 +6,19 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::model::residue::{ResiduePreviewItem, ResiduePurgeItem, ResidueSpec, TrimStatus};
+
+/// Relative parent, file name and modification time.
+type FileFilter = fn(&Path, &str, Option<SystemTime>) -> bool;
 
 /// Internal target descriptor mapping a spec ID to filesystem locations and filters.
 struct TargetPathRule {
     target_id: &'static str,
     path_display: &'static str,
     resolve_paths: fn() -> Vec<PathBuf>,
-    file_filter: Option<fn(&Path, &str) -> bool>,
+    file_filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
 }
 
@@ -210,7 +214,7 @@ fn codex_recurse_filter(path: &Path) -> bool {
     is_in_disposable_codex_dir(path)
 }
 
-fn codex_log_filter(parent: &Path, name: &str) -> bool {
+fn codex_log_filter(parent: &Path, name: &str, _: Option<SystemTime>) -> bool {
     if is_in_disposable_codex_dir(parent) {
         return true;
     }
@@ -305,8 +309,9 @@ fn diagnostic_report_paths() -> Vec<PathBuf> {
     v
 }
 
-fn diagnostic_report_filter(_parent: &Path, name: &str) -> bool {
-    name.ends_with(".ips") || name.ends_with(".crash") || name.ends_with(".diag")
+fn diagnostic_report_filter(_: &Path, name: &str, modified: Option<SystemTime>) -> bool {
+    (name.ends_with(".ips") || name.ends_with(".crash") || name.ends_with(".diag"))
+        && crate::platform::settled(modified)
 }
 
 fn quicklook_cache_paths() -> Vec<PathBuf> {
@@ -445,7 +450,7 @@ fn find_rule(id: &str) -> Option<&'static TargetPathRule> {
 
 fn scan_path(
     path: &Path,
-    filter: Option<fn(&Path, &str) -> bool>,
+    filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
     is_root_dir: bool,
     max_depth: usize,
@@ -456,7 +461,7 @@ fn scan_path(
 fn scan_path_under(
     target_root: &Path,
     path: &Path,
-    filter: Option<fn(&Path, &str) -> bool>,
+    filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
     _is_root_dir: bool,
     max_depth: usize,
@@ -479,7 +484,7 @@ fn scan_path_under(
             let parent = path.parent().unwrap_or(path);
             let rel_parent = parent.strip_prefix(target_root).unwrap_or(Path::new(""));
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !f(rel_parent, name) {
+            if !f(rel_parent, name, meta.modified().ok()) {
                 return (0, 0);
             }
         }
@@ -511,7 +516,7 @@ fn scan_path_under(
                 if let Some(f) = filter {
                     let name = entry.file_name();
                     let name_str = name.to_str().unwrap_or("");
-                    if !f(rel_dir, name_str) {
+                    if !f(rel_dir, name_str, entry_meta.modified().ok()) {
                         continue;
                     }
                 }
@@ -546,7 +551,7 @@ fn scan_path_under(
 
 fn purge_path(
     path: &Path,
-    filter: Option<fn(&Path, &str) -> bool>,
+    filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
     is_target_root: bool,
     max_depth: usize,
@@ -566,7 +571,7 @@ fn purge_path(
 fn purge_path_under(
     target_root: &Path,
     path: &Path,
-    filter: Option<fn(&Path, &str) -> bool>,
+    filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
     is_target_root: bool,
     max_depth: usize,
@@ -595,7 +600,7 @@ fn purge_path_under(
             let parent = path.parent().unwrap_or(path);
             let rel_parent = parent.strip_prefix(target_root).unwrap_or(Path::new(""));
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !f(rel_parent, name) {
+            if !f(rel_parent, name, meta.modified().ok()) {
                 return (0, 0, 0, 0);
             }
         }
@@ -691,12 +696,18 @@ fn purge_pinned_file(path: &Path) -> (usize, u64, usize, usize) {
     }
 }
 
+/// Modification time of a file examined through a pinned directory.
+fn modified_at(stat: &nix::sys::stat::FileStat) -> Option<SystemTime> {
+    let seconds = u64::try_from(stat.st_mtime).ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
+}
+
 /// Purge the contents of a pinned directory using `fstatat(AT_SYMLINK_NOFOLLOW)`
 /// and `unlinkat` relative to the open descriptor.
 fn purge_pinned_dir(
     mut dir: nix::dir::Dir,
     rel_dir: &Path,
-    filter: Option<fn(&Path, &str) -> bool>,
+    filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
     max_depth: usize,
     cancellation: &crate::platform::cancellation::Cancellation,
@@ -759,7 +770,7 @@ fn purge_pinned_dir(
 
         if kind == SFlag::S_IFREG {
             if let Some(f) = filter
-                && !f(rel_dir, os_name.to_str().unwrap_or(""))
+                && !f(rel_dir, os_name.to_str().unwrap_or(""), modified_at(&stat))
             {
                 continue;
             }
@@ -974,11 +985,17 @@ mod tests {
 
     #[test]
     fn diagnostic_reports_filter_matches_expected_extensions() {
-        assert!(diagnostic_report_filter(Path::new("dummy"), "crash.ips"));
-        assert!(diagnostic_report_filter(Path::new("dummy"), "app.crash"));
-        assert!(diagnostic_report_filter(Path::new("dummy"), "trace.diag"));
-        assert!(!diagnostic_report_filter(Path::new("dummy"), "data.txt"));
-        assert!(!diagnostic_report_filter(Path::new("dummy"), "report.json"));
+        let day = std::time::Duration::from_hours(24);
+        let old = Some(SystemTime::now() - day * 8);
+        let matches = |name, modified| diagnostic_report_filter(Path::new(""), name, modified);
+        for name in ["crash.ips", "app.crash", "trace.diag"] {
+            assert!(matches(name, old), "{name}");
+            assert!(!matches(name, Some(SystemTime::now() - day * 6)), "{name}");
+            assert!(!matches(name, Some(SystemTime::now() + day)), "{name}");
+            assert!(!matches(name, None), "{name}");
+        }
+        assert!(!matches("data.txt", old));
+        assert!(!matches("report.json", old));
     }
 
     #[test]

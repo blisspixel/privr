@@ -2462,6 +2462,33 @@ const EXPLORER_OPTIONS: Source = Source {
     reviewed: "2026-12-17",
 };
 
+const RECENT_ITEMS_DOCS: Source = Source {
+    url: "https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common",
+    claim: "Start_TrackDocs under the current user's Explorer Advanced key specifies whether recommended files in Start, recent files in File Explorer, and items in Jump Lists are shown.",
+    reviewed: "2027-01-01",
+};
+
+const RECENT_ITEMS: Target = Target::new(
+    Hive::CurrentUser,
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+    "Start_TrackDocs",
+    View::Native,
+);
+
+/// One documented setting hides recent files everywhere. Only its off value
+/// settles the question: with it on or unset, Explorer's own option decides,
+/// and Microsoft documents no way to read that one.
+fn probe_recent_files(ctx: &Context) -> Resolution {
+    match ctx.registry.read(&RECENT_ITEMS, ManagementSource::User) {
+        Evidence::Present { value, .. } if value.as_u32() == Some(0) => {
+            Resolution::determined(disabled(), ManagementSource::User).with_note(
+                "Recently opened items are off in Settings > Personalization > Start, which also hides recent files in Explorer. This does not clear old entries.",
+            )
+        }
+        _ => explorer_review("Show recently used files"),
+    }
+}
+
 fn explorer_review(option: &str) -> Resolution {
     Resolution::uncertain(Uncertainty::Unsupported, ManagementSource::Unknown)
         .with_note(format!("File Explorer > See more > Options > General > Privacy. Review '{option}' and clear it if enabled. Reopen Explorer to verify. Leave managed options unchanged. This only changes visibility."))
@@ -2839,8 +2866,8 @@ pub fn controls() -> Vec<Control> {
             "Hiding this list does not prove recording stopped or clear old entries or taskbar Jump Lists.",
             Some("Recent documents are less convenient to reopen."),
             Some("Pin a folder you use often instead."),
-            &[EXPLORER_OPTIONS],
-            |_| explorer_review("Show recently used files"),
+            &[EXPLORER_OPTIONS, RECENT_ITEMS_DOCS],
+            probe_recent_files,
             None,
             None,
         )),
@@ -4451,6 +4478,38 @@ mod tests {
                 assert_eq!(run(id, &host, vec![]).outcome, Outcome::NotApplicable);
                 assert!(control(id).rollback.is_none());
             }
+        }
+    }
+
+    #[test]
+    fn recent_files_pass_only_when_the_documented_setting_is_off() {
+        let id = "windows.explorer.recent-files";
+        let read = |evidence| run(id, &windows_host(), vec![(RECENT_ITEMS, evidence)]);
+        let source = ManagementSource::User;
+        let off = read(Evidence::Present {
+            source,
+            value: RawValue::u32(0),
+        });
+        assert_eq!(off.outcome, Outcome::Pass);
+        assert!(off.note.unwrap().contains("does not clear old entries"));
+        for evidence in [
+            Evidence::Absent { source },
+            Evidence::Present {
+                source,
+                value: RawValue::u32(1),
+            },
+            Evidence::Present {
+                source,
+                value: RawValue::u32(2),
+            },
+            Evidence::Denied {
+                source,
+                reason: crate::model::evidence::DenialReason::Permission,
+            },
+        ] {
+            let result = read(evidence);
+            assert_eq!(result.outcome, Outcome::Review);
+            assert_eq!(result.observed, None);
         }
     }
 

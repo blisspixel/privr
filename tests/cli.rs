@@ -1108,12 +1108,17 @@ fn quick_cleanup_preserves_history_credentials_and_unrelated_data() {
     if cfg!(windows) {
         removed.extend([
             "Temp/nested/stale.tmp",
+            "CrashDumps/app.exe.1.dmp",
+            "Microsoft/Windows/WER/ReportArchive/AppCrash_old/Report.wer",
             "npm-cache/_cacache/package",
             "Code/Cache/resource",
         ]);
         protected.extend([
             "Temp/fresh.tmp",
             "Temp/future.tmp",
+            "CrashDumps/app.exe.2.dmp",
+            "CrashDumps/notes.txt",
+            "Microsoft/Windows/WER/ReportArchive/AppCrash_new/Report.wer",
             "npm-cache/_logs/log",
             "Code/Service Worker/CacheStorage/offline",
             "Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt",
@@ -1136,6 +1141,12 @@ fn quick_cleanup_preserves_history_credentials_and_unrelated_data() {
         let week = std::time::Duration::from_hours(7 * 24);
         for (path, time) in [
             ("Temp/nested/stale.tmp", now - week),
+            ("CrashDumps/app.exe.1.dmp", now - week),
+            ("CrashDumps/notes.txt", now - week),
+            (
+                "Microsoft/Windows/WER/ReportArchive/AppCrash_old/Report.wer",
+                now - week,
+            ),
             ("Temp/future.tmp", now + week),
         ] {
             std::fs::File::options()
@@ -1183,6 +1194,7 @@ fn quick_cleanup_preserves_history_credentials_and_unrelated_data() {
                     | "thumbnail_cache"
                     | "package_cache"
                     | "temporary_files"
+                    | "crash_dumps"
             ));
         }
         for file in &protected {

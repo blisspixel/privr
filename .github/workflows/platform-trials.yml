@@ -1,8 +1,8 @@
 name: Platform trials
 
 # Runs the real binary against disposable profiles on machines this project
-# does not own: a standard Windows 11 account, macOS, and Firefox as a package
-# and as a Flatpak. Every check compares files, or what a browser sends to a
+# does not own: a standard Windows 11 account, macOS, the browsers
+# installed there, and the packaged Windows desktop preview. Every check compares files, or what a browser sends to a
 # local server, never privr's own summary. Hosted runners are discarded after
 # each job. This is evidence for review, not a required check.
 
@@ -111,9 +111,68 @@ jobs:
         shell: bash
         run: tests/trials/get_privr.sh aarch64-apple-darwin
       - run: python3 tests/trials/everyday_cleanup.py trial/privr
+      - run: python3 tests/trials/interrupted_cleanup.py trial/privr
+      - name: Chrome and Edge
+        run: |
+          python3 tests/trials/browser_cache.py trial/privr chrome \
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+          python3 tests/trials/browser_cache.py trial/privr edge \
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+
+  windows-browsers:
+    name: Chrome and Edge caches (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        if: env.RELEASE_TAG == ''
+        with:
+          toolchain: stable
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh x86_64-pc-windows-msvc
+      - shell: bash
+        run: |
+          python tests/trials/browser_cache.py trial/privr.exe chrome \
+            "/c/Program Files/Google/Chrome/Application/chrome.exe"
+          python tests/trials/browser_cache.py trial/privr.exe edge \
+            "/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
+
+  windows-desktop:
+    name: Desktop preview window (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        if: env.RELEASE_TAG == ''
+        with:
+          toolchain: stable
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh x86_64-pc-windows-msvc
+      - name: Package, unpack and open it
+        shell: pwsh
+        run: |
+          $version = (trial/privr.exe --version).Split(' ')[1]
+          desktop/windows/package.ps1 -Cli trial/privr.exe -Version $version -Output out
+          New-Item -ItemType Directory C:\privr-desktop | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -x -f "out/privr-desktop-$version-x86_64-pc-windows-msvc.zip" -C C:\privr-desktop
+          $folder = (Get-ChildItem C:\privr-desktop -Directory).FullName
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/trials/desktop_window.ps1 -Folder $folder -Shots shots
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: desktop-window
+          path: shots
+          retention-days: 7
 
   linux-firefox:
-    name: Firefox cache (package and Flatpak)
+    name: Firefox, Flatpak and MCP client (Linux)
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,6 +186,11 @@ jobs:
         shell: bash
         run: tests/trials/get_privr.sh x86_64-unknown-linux-musl
       - run: python3 tests/trials/everyday_cleanup.py trial/privr
+      - run: python3 tests/trials/interrupted_cleanup.py trial/privr
+      - name: Approve and decline through the official MCP client
+        run: |
+          python3 -m venv client && client/bin/pip install -q mcp==2.4.1
+          client/bin/python tests/trials/mcp_client.py trial/privr
       - name: Firefox from a package
         run: |
           command -v firefox && firefox --version

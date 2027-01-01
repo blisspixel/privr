@@ -114,7 +114,8 @@ internal static partial class Engine
         }
         return review.Clone();
 
-        static bool IsTemp(string id) => id is "windows.residue.temp" or "windows.residue.delivery-optimization";
+        static bool IsTemp(string id) => id is "windows.residue.temp" or
+            "windows.residue.delivery-optimization" or "windows.residue.crash-dumps" or "windows.residue.wer-reports";
     }
 
     internal static async Task<JsonElement> Read(Section section, CancellationToken token, string? fixture = null)
@@ -133,6 +134,12 @@ internal static partial class Engine
         {
             start.ArgumentList.Add("--exclude");
             start.ArgumentList.Add(section == Section.Temp ? "caches" : "temp");
+            if (section == Section.Caches)
+            {
+                // Old crash dumps are offered with old temporary files.
+                start.ArgumentList.Add("--exclude");
+                start.ArgumentList.Add("crash");
+            }
         }
         if (fixture != null) Isolate(start, fixture);
         token.ThrowIfCancellationRequested();
@@ -262,7 +269,7 @@ public partial class ReviewWindow : Window
         var status = section == Section.Temp ? TempStatus : files ? FileStatus : PrivacyStatus;
         var list = section == Section.Temp ? TempFiles : files ? Files : Fixes;
         list.Items.Clear();
-        Update(status, section == Section.Temp ? "Checking older temporary files separately..." :
+        Update(status, section == Section.Temp ? "Checking older temporary files and crash dumps separately..." :
             files ? "Measuring caches..." : "Checking settings...");
         try
         {

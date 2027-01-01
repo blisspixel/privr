@@ -1063,7 +1063,7 @@ impl Report {
                     && r.remediation == crate::model::outcome::Remediation::Automatic
             });
             let next = if has_auto {
-                "Next: 'privr apply' shows the fixes and applies the ones you approve, with one admin prompt for those that need it (undo with 'privr undo'). 'privr clean --quick' previews caches and user temp files. For manual settings, run 'privr explain privacy'."
+                "Next: 'privr apply' shows the fixes and applies the ones you approve, with one admin prompt for those that need it (undo with 'privr undo'). 'privr clean --quick' previews everyday cleanup. For manual settings, run 'privr explain privacy'."
             } else {
                 "Next: these findings are read-only on this platform; run 'privr explain <id>' for details or 'privr explain privacy' for manual steps. 'privr clean --quick' previews caches."
             };
@@ -1368,6 +1368,7 @@ pub(crate) fn render_cleanup_preview(
     // Unselected targets are summarized once as well: polite-mode retentions by
     // name, filtered-out targets by count.
     let mut already_empty: Vec<&str> = Vec::new();
+    let mut only_recent: Vec<&str> = Vec::new();
     let mut no_eligible_temp = false;
     let mut linked_only: Vec<&str> = Vec::new();
     let mut kept_polite: Vec<&str> = Vec::new();
@@ -1416,6 +1417,8 @@ pub(crate) fn render_cleanup_preview(
                 selected_count += 1;
                 if item.id == "windows.residue.temp" {
                     no_eligible_temp = true;
+                } else if crate::model::residue::keeps_recent_crash_files(&item.id) {
+                    only_recent.push(&item.title);
                 } else {
                     already_empty.push(&item.title);
                 }
@@ -1569,6 +1572,14 @@ pub(crate) fn render_cleanup_preview(
 
     if no_eligible_temp {
         out.push_str("No eligible user temp files found. Files modified within the last week stay in place.\n");
+    }
+    if !only_recent.is_empty() {
+        let line = format!(
+            "Nothing at least a week old: {}. Recent files stay in place.",
+            only_recent.join(", ")
+        );
+        out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(&line, 0)));
+        out.push('\n');
     }
     if !already_empty.is_empty() {
         let line = format!(
@@ -1922,6 +1933,14 @@ pub(crate) fn render_purge_report(
                 continue;
             } else if item.id == "windows.system.disk-cleanup" {
                 out.push_str(&format!("    {tag} {}: {} measured free-space gain. Individual removals are unverified.\n", item.title, format_byte_size(item.bytes_reclaimed)));
+            } else if item.files_removed == 0
+                && item.bytes_reclaimed == 0
+                && crate::model::residue::keeps_recent_crash_files(&item.id)
+            {
+                out.push_str(&format!(
+                    "    {tag} {}: nothing at least a week old, recent files stay\n",
+                    item.title
+                ));
             } else if item.files_removed == 0 && item.bytes_reclaimed == 0 {
                 out.push_str(&format!("    {tag} {}: nothing to remove\n", item.title));
             } else if item.files_removed == 0 {
@@ -4794,6 +4813,7 @@ mod tests {
             preview("t.linked", 0, Some(LINKED_ROOT_SKIPPED)),
             preview("t.partly", 2, Some(LINKED_ROOT_SKIPPED)),
             preview("t.empty", 0, None),
+            preview("windows.residue.crash-dumps", 0, None),
         ];
         let text = render_purge_preview(&Ui::plain(), PurgeMode::Aggressive, &items, None, true);
         let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -4805,6 +4825,9 @@ mod tests {
         );
         assert!(flat.contains(&format!("Some locations {LINKED_ROOT_SKIPPED}.")));
         assert!(flat.contains("Already empty, nothing to remove: Title t.empty."));
+        assert!(flat.contains(
+            "Nothing at least a week old: Title windows.residue.crash-dumps. Recent files stay"
+        ));
         assert!(!flat.contains("nothing to remove: Title t.linked"));
 
         let json = serde_json::to_value(purge_preview_report(PurgeMode::Aggressive, &items, None))
@@ -4834,6 +4857,7 @@ mod tests {
             items: vec![
                 result("t.linked", 0, Some(LINKED_ROOT_SKIPPED)),
                 result("t.partly", 2, Some(LINKED_ROOT_SKIPPED)),
+                result("windows.residue.crash-dumps", 0, None),
             ],
             total_files_affected: 2,
             total_bytes_affected: 20,
@@ -4857,6 +4881,7 @@ mod tests {
         assert!(flat.contains("Title t.partly: 20 B reclaimed (2 files removed)"));
         assert!(flat.contains(&format!("Some locations {LINKED_ROOT_SKIPPED}.")));
         assert!(!flat.contains("Title t.linked: nothing to remove"));
+        assert!(flat.contains("crash-dumps: nothing at least a week old, recent files stay"));
         // A skip is reported, and an item without one serializes as before.
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["items"][0]["skipped_reason"], LINKED_ROOT_SKIPPED);

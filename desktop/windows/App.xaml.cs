@@ -202,15 +202,19 @@ internal static partial class Engine
             var old = Path.Combine(root.CreateSubdirectory("Temp").FullName, "old.tmp");
             File.WriteAllBytes(old, [1, 2]);
             File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-10));
+            var dump = Path.Combine(root.CreateSubdirectory("CrashDumps").FullName, "app.exe.1.dmp");
+            File.WriteAllBytes(dump, [1, 2, 3, 4]);
+            File.SetLastWriteTimeUtc(dump, DateTime.UtcNow.AddDays(-10));
             using var stopped = new CancellationTokenSource();
             stopped.Cancel();
             try { await Read(Section.Caches, stopped.Token, root.FullName); throw new InvalidOperationException(); }
             catch (OperationCanceledException) { }
             var temp = Read(Section.Temp, CancellationToken.None, root.FullName);
             var data = await Read(Section.Caches, CancellationToken.None, root.FullName);
-            var temporary = (await temp).GetProperty("files").EnumerateArray().Single();
-            if (temporary.GetProperty("id").GetString() != "windows.residue.temp" ||
-                temporary.GetProperty("bytes").GetInt64() != 2 || !File.Exists(old)) throw new InvalidDataException();
+            var older = (await temp).GetProperty("files").EnumerateArray()
+                .ToDictionary(file => file.GetProperty("id").GetString()!, file => file.GetProperty("bytes").GetInt64());
+            if (older.Count != 2 || older["windows.residue.temp"] != 2 || older["windows.residue.crash-dumps"] != 4 ||
+                !File.Exists(old) || !File.Exists(dump)) throw new InvalidDataException();
             var item = data.GetProperty("files").EnumerateArray().Single();
             if (item.GetProperty("id").GetString() != "dev.residue.cargo-cache" ||
                 item.GetProperty("bytes").GetInt64() != 3 || item.GetProperty("skipped").GetBoolean() ||

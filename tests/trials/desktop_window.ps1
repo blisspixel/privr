@@ -18,6 +18,11 @@ function Check($condition, $message) {
 function Named($root, $id) {
     $root.FindFirst($tree::Descendants, [System.Windows.Automation.PropertyCondition]::new($ui::AutomationIdProperty, $id))
 }
+# An old dump the window must offer along with old temporary files.
+$dump = "$env:LOCALAPPDATA\CrashDumps\trial.exe.1.dmp"
+New-Item -ItemType Directory -Force (Split-Path $dump) | Out-Null
+Set-Content $dump 'synthetic'
+(Get-Item $dump).LastWriteTime = (Get-Date).AddDays(-10)
 $theme = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 foreach ($light in 1, 0) {
     $look = if ($light) { 'light' } else { 'dark' }
@@ -37,7 +42,14 @@ foreach ($light in 1, 0) {
     try {
         Check $review "$look window opens for a standard user"
         $status = Named $window 'Selected'
-        "    status: $($status.Current.Name); review enabled: $($review.Current.IsEnabled)"
+        "    status: $($status.Current.Name)"
+        Check ($review.Current.IsEnabled -and $status.Current.Name -match 'selected$') "$look both scans finish and offer a review"
+        $extra = Named $window 'IncludeTemp'
+        while ((Get-Date) -lt $limit -and -not $extra.Current.IsEnabled) { Start-Sleep -Milliseconds 300 }
+        $extra.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Start-Sleep 1
+        $words = @($window.FindAll($tree::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name })
+        Check ($words -match 'crash dumps' -notmatch '^Include') "$look old crash dumps are offered"
         $controls = $window.FindAll($tree::Descendants,
             [System.Windows.Automation.PropertyCondition]::new($ui::IsKeyboardFocusableProperty, $true))
         $silent = @($controls | Where-Object { -not $_.Current.Name -and $_.Current.ControlType.ProgrammaticName -ne 'ControlType.Pane' })

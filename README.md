@@ -55,7 +55,7 @@ privr tidy                    Review quick cleanup and reversible fixes together
 privr tidy --yes              Approve that same review without a prompt
 privr check clipboard         Check history and sharing on Windows
 privr check --details         See evidence for findings and review items
-privr clean --quick           Review caches, older temp files and crash dumps, then confirm
+privr clean --quick           Review caches, and old temp files and crash dumps, then confirm
 privr explain privacy         Get the setup checklist for this platform
 privr plan                    Review supported privacy changes
 privr apply                   Confirm changes, journal them, and check the result

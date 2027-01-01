@@ -77,23 +77,73 @@ fn old_crash_dump(parent: &Path, name: &str, metadata: &fs::Metadata) -> bool {
         && old_crash_file(parent, name, metadata)
 }
 
-/// Report folders untouched for a week. Their names identify the application
-/// that crashed, so they go once cleanup has emptied them.
-fn old_report_folders() -> Vec<PathBuf> {
-    wer_report_paths()
-        .into_iter()
-        .filter(|root| !path_has_reparse_component(root))
-        .filter_map(|root| fs::read_dir(root).ok())
-        .flat_map(|entries| entries.flatten())
-        .map(|entry| entry.path())
-        .filter(|path| {
-            fs::symlink_metadata(path).is_ok_and(|meta| {
-                meta.is_dir()
-                    && !is_reparse_point_or_symlink(&meta)
-                    && crate::platform::settled(meta.modified().ok())
-            })
-        })
-        .collect()
+/// Whether everything in a report folder is at least a week old. A recent report
+/// can include older files that an application attached, so a report goes as a
+/// whole or stays as a whole. Anything unreadable or linked keeps it.
+fn settled_report(folder: &Path, depth: usize) -> bool {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return false;
+    };
+    let mut entries = entries.peekable();
+    if entries.peek().is_none() {
+        return fs::symlink_metadata(folder)
+            .is_ok_and(|meta| crate::platform::settled(meta.modified().ok()));
+    }
+    entries.all(|entry| {
+        let Ok(entry) = entry else { return false };
+        let Ok(meta) = entry.metadata() else {
+            return false;
+        };
+        if is_reparse_point_or_symlink(&meta) {
+            false
+        } else if meta.is_dir() {
+            depth > 0 && settled_report(&entry.path(), depth - 1)
+        } else {
+            crate::platform::settled(meta.modified().ok())
+        }
+    })
+}
+
+/// The report folders cleanup may empty. A linked archive or queue is returned
+/// itself, so the caller reports it as skipped like any other linked root.
+fn settled_report_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for root in wer_report_paths() {
+        if path_has_reparse_component(&root) {
+            paths.push(root);
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&root) else {
+            continue;
+        };
+        paths.extend(
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| is_real_dir_no_reparse(path) && settled_report(path, 8)),
+        );
+    }
+    paths
+}
+
+/// Remove report folders that cleanup emptied, because their names identify the
+/// application that crashed. The parent is held so it cannot be swapped for a
+/// link, and removal fails, as it should, on a folder that is not empty.
+fn remove_emptied_reports(
+    folders: &[PathBuf],
+    cancellation: &crate::platform::cancellation::Cancellation,
+) {
+    for folder in folders {
+        if cancellation.requested() {
+            break;
+        }
+        let Some(Ok(_pin)) = folder.parent().map(pin_directory) else {
+            continue;
+        };
+        if !path_has_reparse_component(folder) {
+            let _ = fs::remove_dir(folder);
+        }
+    }
 }
 
 fn crash_dump_paths() -> Vec<PathBuf> {
@@ -716,7 +766,7 @@ static TARGET_RULES: &[TargetPathRule] = &[
     TargetPathRule {
         target_id: ERROR_REPORTS_TARGET,
         path_display: "%LOCALAPPDATA%\\Microsoft\\Windows\\WER (ReportArchive, ReportQueue)",
-        resolve_paths: wer_report_paths,
+        resolve_paths: settled_report_paths,
         file_filter: Some(old_crash_file),
         recurse_filter: Some(|_| true),
     },
@@ -1387,26 +1437,15 @@ pub fn purge_target(
     let rule = find_rule(&spec.id);
     match rule {
         Some(r) => {
-            let emptied = if spec.id == ERROR_REPORTS_TARGET {
-                old_report_folders()
+            let paths = (r.resolve_paths)();
+            let reports = if spec.id == ERROR_REPORTS_TARGET {
+                paths.clone()
             } else {
                 Vec::new()
             };
-            let ((total_removed, total_bytes, total_retained, total_denied), linked) = purge_roots(
-                (r.resolve_paths)(),
-                r.file_filter,
-                r.recurse_filter,
-                cancellation,
-            );
-            for folder in emptied {
-                if cancellation.requested() {
-                    break;
-                }
-                // Fails, as it should, on anything that is not empty.
-                if !path_has_reparse_component(&folder) {
-                    let _ = fs::remove_dir(folder);
-                }
-            }
+            let ((total_removed, total_bytes, total_retained, total_denied), linked) =
+                purge_roots(paths, r.file_filter, r.recurse_filter, cancellation);
+            remove_emptied_reports(&reports, cancellation);
 
             ResiduePurgeItem {
                 id: spec.id.clone(),

@@ -2477,12 +2477,13 @@ const RECENT_ITEMS: Target = Target::new(
 
 /// One documented setting hides recent files everywhere. Only its off value
 /// settles the question: with it on or unset, Explorer's own option decides,
-/// and Microsoft documents no way to read that one.
+/// and Microsoft documents no way to read that one. The control is manual, so
+/// even the off value is shown for review and never becomes a pass.
 fn probe_recent_files(ctx: &Context) -> Resolution {
     match ctx.registry.read(&RECENT_ITEMS, ManagementSource::User) {
         Evidence::Present { value, .. } if value.as_u32() == Some(0) => {
             Resolution::determined(disabled(), ManagementSource::User).with_note(
-                "Recently opened items are off in Settings > Personalization > Start, which also hides recent files in Explorer. This does not clear old entries.",
+                "Recently opened items are off in Settings > Personalization > Start, which also hides recent files in Explorer. Nothing to change here. This does not clear old entries.",
             )
         }
         _ => explorer_review("Show recently used files"),
@@ -4482,7 +4483,7 @@ mod tests {
     }
 
     #[test]
-    fn recent_files_pass_only_when_the_documented_setting_is_off() {
+    fn recent_files_are_reported_off_only_when_the_documented_setting_is_off() {
         let id = "windows.explorer.recent-files";
         let read = |evidence| run(id, &windows_host(), vec![(RECENT_ITEMS, evidence)]);
         let source = ManagementSource::User;
@@ -4490,8 +4491,9 @@ mod tests {
             source,
             value: RawValue::u32(0),
         });
-        assert_eq!(off.outcome, Outcome::Pass);
-        assert!(off.note.unwrap().contains("does not clear old entries"));
+        assert_eq!(off.outcome, Outcome::Review);
+        assert_eq!(off.observed, Some(disabled()));
+        assert!(off.note.unwrap().contains("Nothing to change here"));
         for evidence in [
             Evidence::Absent { source },
             Evidence::Present {

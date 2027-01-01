@@ -158,8 +158,7 @@ public partial class ReviewWindow
             return;
         }
 
-        bool dark = Appearance.SelectedIndex == 2 || (Appearance.SelectedIndex == 0 &&
-            Background is SolidColorBrush background && background.Color.R < 128);
+        bool dark = Appearance.SelectedIndex == 2 || (Appearance.SelectedIndex == 0 && SystemIsDark());
         static SolidColorBrush Brush(string rgb) =>
             new((Color)ColorConverter.ConvertFromString(rgb));
         Resources["Paper"] = Brush(dark ? "#191B1F" : "#F7F8FA");
@@ -178,6 +177,12 @@ public partial class ReviewWindow
         Resources["Action"] = Logo.Stroke = accent;
         Resources["ActionText"] = ButtonText(accent.Color);
     }
+
+    // The same per-user value Windows applications follow. The window background
+    // cannot answer this: it is not themed yet when the window is created.
+    private static bool SystemIsDark() => Microsoft.Win32.Registry.GetValue(
+        @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "AppsUseLightTheme", 1) is 0;
 
     private static SolidColorBrush ButtonText(Color background)
     {

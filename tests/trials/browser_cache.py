@@ -92,7 +92,11 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/"
 
-    with tempfile.TemporaryDirectory(prefix="privr-browser-") as root:
+    with tempfile.TemporaryDirectory(
+        prefix="privr-browser-",
+        # A browser on Windows can hold a file for a moment after it exits.
+        ignore_cleanup_errors=sys.platform == "win32",
+    ) as root:
         home = pathlib.Path(root).resolve() / "home"
         home.mkdir()
         env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}

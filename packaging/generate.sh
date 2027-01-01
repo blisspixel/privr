@@ -103,6 +103,11 @@ cat > bucket/privr.json << EOF
 }
 EOF
 
+# ${name^^} needs a newer bash than macOS has.
+upper() {
+    printf '%s' "$1" | tr 'a-f' 'A-F'
+}
+
 # One WinGet file: its kind, then its body on standard input.
 winget() {
     local kind="$1" file="packaging/winget/blisspixel.privr$2.yaml"
@@ -150,13 +155,13 @@ Installers:
   - RelativeFilePath: privr-$version-x86_64-pc-windows-msvc\\privr.exe
     PortableCommandAlias: privr
   InstallerUrl: $base/privr-$version-x86_64-pc-windows-msvc.zip
-  InstallerSha256: ${win_x64^^}
+  InstallerSha256: $(upper "$win_x64")
 - Architecture: arm64
   NestedInstallerFiles:
   - RelativeFilePath: privr-$version-aarch64-pc-windows-msvc\\privr.exe
     PortableCommandAlias: privr
   InstallerUrl: $base/privr-$version-aarch64-pc-windows-msvc.zip
-  InstallerSha256: ${win_arm^^}
+  InstallerSha256: $(upper "$win_arm")
 EOF
 
 echo "Wrote the package manifests for privr $version."

@@ -64,7 +64,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -qq zsh fish
       - name: Install the shells to test
-        if: runner.os == 'macOS'
+        # Homebrew has no ready-made fish for Intel and would compile it.
+        if: matrix.runner == 'macos-26'
         run: brew install --quiet fish
       - name: Install, repeat, update, uninstall
         if: runner.os != 'Windows'
@@ -73,7 +74,9 @@ jobs:
         run: |
           LATEST="$(gh release view --json tagName --jq '.tagName | ltrimstr("v")')"
           export LATEST
-          packaging/check-install.sh bash zsh fish
+          shells=(bash zsh)
+          if command -v fish; then shells+=(fish); fi
+          packaging/check-install.sh "${shells[@]}"
       - name: Install, repeat, update, uninstall
         if: runner.os == 'Windows'
         shell: pwsh

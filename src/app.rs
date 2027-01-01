@@ -1007,6 +1007,16 @@ fn dispatch(
                 }
             }
 
+            // A filter that matches nothing is probably a typo. The report
+            // and its exit code still say that nothing was evaluated.
+            if report.results.is_empty() && !sections.is_empty() {
+                let _ = writeln!(
+                    err,
+                    "privr: no check matches section '{}'. Section names are in 'privr list'.",
+                    sections.join(", ")
+                );
+            }
+
             match format {
                 OutputFormat::Text => {
                     let text = if all || details {
@@ -1501,8 +1511,7 @@ fn dispatch(
                     if plan_report.unautomated_drift > 0
                         && (plan_report.planned_changes > 0 || !plan_report.complete)
                     {
-                        let _ = writeln!(
-                            out,
+                        let left = format!(
                             "Differs from the profile, but privr will not change it: {} {}. See 'privr check --details'.",
                             plan_report.unautomated_drift,
                             crate::report::count_label(
@@ -1511,6 +1520,7 @@ fn dispatch(
                                 "settings"
                             )
                         );
+                        let _ = writeln!(out, "{}", ui.wrap(&left, 0));
                     }
                     if !plan_report.unresolved_controls.is_empty() {
                         let _ = writeln!(out, "Could not be checked:");

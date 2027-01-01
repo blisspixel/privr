@@ -85,8 +85,9 @@ merely to turn an unreadable result green.
 Start with `privr` for a summary. It lists drift and unknown results, groups
 manual reviews and keeps exclusions separate from passing checks. In a
 terminal it then says "No changes made" and lists numbered next steps, one
-per line, showing only those that apply: review cleanup and fixes together,
-preview privacy changes, preview everyday cleanup, see check details, and an
+per line, showing only those that apply: when privr can change a setting,
+review cleanup and fixes together or preview privacy changes; then preview
+everyday cleanup, see check details, and an
 advanced thorough cleanup. Every choice still previews and asks before any
 change. Enter, end of input, unknown text and ambiguous words such as `clean`
 select nothing. The earlier letters (`b`, `d`, `c`, `e`, `t`) still select

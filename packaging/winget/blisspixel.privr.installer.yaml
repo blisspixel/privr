@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 
 PackageIdentifier: blisspixel.privr
-PackageVersion: 0.18.0
+PackageVersion: 0.19.0
 InstallerType: zip
 NestedInstallerType: portable
 Commands:
@@ -10,15 +10,15 @@ Commands:
 Installers:
 - Architecture: x64
   NestedInstallerFiles:
-  - RelativeFilePath: privr-0.18.0-x86_64-pc-windows-msvc\privr.exe
+  - RelativeFilePath: privr-0.19.0-x86_64-pc-windows-msvc\privr.exe
     PortableCommandAlias: privr
-  InstallerUrl: https://github.com/blisspixel/privr/releases/download/v0.18.0/privr-0.18.0-x86_64-pc-windows-msvc.zip
-  InstallerSha256: 489EA862229CB813503F80CE42A978567F798C5683C9F30D108213D924D55BE0
+  InstallerUrl: https://github.com/blisspixel/privr/releases/download/v0.19.0/privr-0.19.0-x86_64-pc-windows-msvc.zip
+  InstallerSha256: 598CFA8B1DE1AC02FE923DF5FF046B92917DD6E8C86A3D9B223141C2BEF33636
 - Architecture: arm64
   NestedInstallerFiles:
-  - RelativeFilePath: privr-0.18.0-aarch64-pc-windows-msvc\privr.exe
+  - RelativeFilePath: privr-0.19.0-aarch64-pc-windows-msvc\privr.exe
     PortableCommandAlias: privr
-  InstallerUrl: https://github.com/blisspixel/privr/releases/download/v0.18.0/privr-0.18.0-aarch64-pc-windows-msvc.zip
-  InstallerSha256: F2206564B9C6FDC6905ACF8016DFA1EDB74074FE492EC8CAD30F4AB73EF0B102
+  InstallerUrl: https://github.com/blisspixel/privr/releases/download/v0.19.0/privr-0.19.0-aarch64-pc-windows-msvc.zip
+  InstallerSha256: 4B967B898144E43470560E6C1B8427AADEDEC2477EDB6E74E82216CE8252E81D
 ManifestType: installer
 ManifestVersion: 1.28.0

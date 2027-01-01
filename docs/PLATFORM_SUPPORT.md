@@ -44,6 +44,13 @@ on this edition and build, and report a value that cannot as `not_applicable`,
 never as `pass`. In general, non-policy setting values take effect on Home while
 values under the policy branches do not.
 
+Policies that Microsoft lists for Pro and higher are credited only on those
+editions. On Home, or when the edition cannot be read, privr neither passes them
+nor writes them. Error reporting uses its documented non-policy setting there
+instead. The editions, builds and value names come from Microsoft's published
+policy data, kept as an extract in `tests/vendor/windows-policies.json` and
+enforced by a test.
+
 Three related traps are encoded as catalogue rules:
 
 - Value names differ from policy names, so a control binds the value name the

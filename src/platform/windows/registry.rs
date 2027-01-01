@@ -154,16 +154,47 @@ pub enum Registry {
     Live,
     /// Evidence recorded earlier, keyed by [`key`].
     Recorded(std::collections::BTreeMap<String, Evidence>),
+    /// Reads through to another registry and remembers each answer. It never
+    /// writes, so a capture cannot change the machine it describes.
+    Traced {
+        base: Box<Registry>,
+        seen: std::sync::Mutex<std::collections::BTreeMap<String, Evidence>>,
+    },
     /// Only explicitly seeded targets can be changed, and only in memory.
     #[cfg(test)]
     Sandbox(std::sync::Mutex<std::collections::BTreeMap<String, Evidence>>),
 }
 
 impl Registry {
+    pub fn tracing(base: Self) -> Self {
+        Self::Traced {
+            base: Box::new(base),
+            seen: std::sync::Mutex::default(),
+        }
+    }
+
+    /// Everything a traced registry was asked for, and what it answered.
+    pub fn traced(&self) -> std::collections::BTreeMap<String, Evidence> {
+        match self {
+            Self::Traced { seen, .. } => seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+            _ => std::collections::BTreeMap::new(),
+        }
+    }
+
     /// Read one value, returning what was seen rather than a verdict.
     pub fn read(&self, target: &Target, source: ManagementSource) -> Evidence {
         match self {
             Self::Live => read_live(target, source),
+            Self::Traced { base, seen } => {
+                let evidence = base.read(target, source);
+                seen.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(key(target), evidence.clone());
+                evidence
+            }
             #[cfg(test)]
             Self::Sandbox(entries) => entries.lock().unwrap().get(&key(target)).map_or(
                 Evidence::Undetermined {
@@ -192,7 +223,7 @@ impl Registry {
                 Some(value) => write_raw(target, value),
                 None => delete_value(target),
             },
-            Self::Recorded(_) => Err(5),
+            Self::Recorded(_) | Self::Traced { .. } => Err(5),
             #[cfg(test)]
             Self::Sandbox(entries) => {
                 let mut entries = entries.lock().unwrap();

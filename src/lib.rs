@@ -9,6 +9,7 @@
 
 mod app;
 pub mod baseline;
+mod capture;
 pub mod catalog;
 mod cleanup;
 mod cli;

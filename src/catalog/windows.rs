@@ -23,6 +23,10 @@ use crate::platform::windows::registry::{Hive, Target, View};
 #[path = "windows/fixtures.rs"]
 mod fixtures;
 
+#[cfg(test)]
+#[path = "windows/policy_contract.rs"]
+mod policy_contract;
+
 fn enabled() -> SemanticState {
     SemanticState::new("enabled")
 }
@@ -85,11 +89,16 @@ fn probe_advertising_id(ctx: &Context) -> Resolution {
 
     // A policy we were not allowed to read might be governing this value, so we
     // cannot fall through to the user setting and claim to know the answer.
+    let mut uncredited = false;
     match policy {
         Evidence::Present { source, value } => match decode_policy(&value) {
-            Some(AdvertisingPolicy::Disabled) => {
+            Some(AdvertisingPolicy::Disabled) if is_pro_or_higher(ctx.host) == Some(true) => {
                 return Resolution::determined(disabled(), source);
             }
+            // Microsoft's own sources disagree about other editions: the
+            // policy definition file lists Home and the reference page does
+            // not. The per-user setting works everywhere, so it decides.
+            Some(AdvertisingPolicy::Disabled) => uncredited = true,
             Some(AdvertisingPolicy::UserChoice) => {}
             None => return Resolution::uncertain(Uncertainty::Malformed, source),
         },
@@ -109,7 +118,7 @@ fn probe_advertising_id(ctx: &Context) -> Resolution {
     }
 
     let user = ctx.registry.read(&ADVERTISING_USER, ManagementSource::User);
-    match user {
+    let resolution = match user {
         Evidence::Absent { .. } => Resolution::determined(enabled(), ManagementSource::Default),
         evidence => Resolution::from_observation(
             &Observation::new(vec![evidence]),
@@ -117,6 +126,14 @@ fn probe_advertising_id(ctx: &Context) -> Resolution {
             decode_user_setting,
             &enabled(),
         ),
+    };
+    if uncredited {
+        resolution.with_note(
+            "A machine policy turns the advertising ID off, but Microsoft's documentation \
+             disagrees on whether this edition supports it, so the per-user setting is reported.",
+        )
+    } else {
+        resolution
     }
 }
 
@@ -179,9 +196,19 @@ fn honors_security_level(host: &HostFacts) -> Option<bool> {
     })
 }
 
+const DIAGNOSTICS_POLICY_UNCREDITED: &str = "A diagnostic data policy is set, but Microsoft documents it for Pro and higher editions only, and the setting Windows stores for this device does not agree with it. Check Settings > Privacy & security > Diagnostics & feedback.";
+
+/// Whether Microsoft documents the diagnostic data policy for this edition.
+/// Server editions are documented for it separately from the client list.
+fn credits_diagnostics_policy(host: &HostFacts) -> bool {
+    is_pro_or_higher(host) == Some(true) || honors_security_level(host) == Some(true)
+}
+
 /// Resolve the effective diagnostic level, accounting for edition gating.
 fn probe_diagnostics_level(ctx: &Context) -> Resolution {
     let mut configured: Option<(u32, ManagementSource)> = None;
+    let credited = credits_diagnostics_policy(ctx.host);
+    let mut uncredited: Option<u32> = None;
 
     for (target, source) in [
         (&DIAGNOSTICS_POLICY, ManagementSource::GroupPolicy),
@@ -189,6 +216,11 @@ fn probe_diagnostics_level(ctx: &Context) -> Resolution {
     ] {
         match ctx.registry.read(target, source) {
             Evidence::Present { value, .. } => match value.as_u32() {
+                // On an edition the policy is not documented for, keep reading:
+                // the stored setting decides, and a disagreement is unknown.
+                Some(level) if !credited && target.path == DIAGNOSTICS_POLICY.path => {
+                    uncredited = Some(level);
+                }
                 Some(level) => {
                     configured = Some((level, source));
                     break;
@@ -209,6 +241,16 @@ fn probe_diagnostics_level(ctx: &Context) -> Resolution {
             Evidence::Undetermined { .. } => {
                 return Resolution::uncertain(Uncertainty::Undetermined, source);
             }
+        }
+    }
+
+    // Level 0 is equivalent to 1 outside the editions that honour it, and an
+    // absent setting is the optional default.
+    if let Some(level) = uncredited {
+        let setting = configured.map_or(3, |(level, _)| level);
+        if level.max(1) != setting.max(1) {
+            return Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::GroupPolicy)
+                .with_note(DIAGNOSTICS_POLICY_UNCREDITED);
         }
     }
 
@@ -386,11 +428,58 @@ fn read_source(host: &HostFacts, target: &Target) -> ManagementSource {
     }
 }
 
-/// Attach the policy-store write guard for a control that writes `target`.
-fn guard_for(resolution: Resolution, target: &Target) -> Resolution {
+/// Attach the policy-store write guard for a control that writes `target`,
+/// and withhold credit for a policy this edition is not documented to act on.
+fn guard_for(host: &HostFacts, resolution: Resolution, target: &Target) -> Resolution {
+    if !edition_credits(host, target) {
+        return uncredited(resolution);
+    }
     match policy_store(target) {
         Some(store) => resolution.guarded(WriteGuard::PolicyStore(store)),
         None => resolution,
+    }
+}
+
+/// Policies Microsoft documents for Pro and higher editions only.
+///
+/// `tests/vendor/windows-policies.json` holds the vendor data behind this
+/// list, and `policy_contract` fails when the two disagree.
+const PRO_ONLY_POLICIES: &[&Target] = &[
+    &ERROR_REPORTING_POLICY,
+    &INVENTORY_COLLECTOR_POLICY,
+    &RECALL_POLICY,
+    &DELIVERY_OPTIMIZATION_POLICY,
+    &LLMNR_MULTICAST,
+    &NCSI_POLICY_OVERRIDE,
+    &THUMBNAIL_CACHE.target,
+];
+
+/// Whether a value at `target` can be credited, or written, on this edition.
+///
+/// An unknown edition is not credited. The value would still write and read
+/// back exactly, which is why reading it back proves nothing here.
+fn edition_credits(host: &HostFacts, target: &Target) -> bool {
+    !PRO_ONLY_POLICIES.contains(&target) || is_pro_or_higher(host) == Some(true)
+}
+
+const UNCREDITED_POLICY_NOTE: &str = "A policy value is set, but Microsoft documents this policy for Pro and higher editions only. Whether this edition acts on it is not established.";
+
+const UNAVAILABLE_POLICY_NOTE: &str = "Microsoft documents the policy that turns this off for Pro and higher editions only, so privr offers no change on this edition.";
+
+/// The reading of a pro-only policy on an edition it is not documented for.
+///
+/// With no value set, the platform default is in effect and is reported. A
+/// value that is set establishes nothing in either direction.
+fn uncredited(resolution: Resolution) -> Resolution {
+    let guard = WriteGuard::UndocumentedForEdition;
+    if resolution.uncertainty.is_some() {
+        resolution.guarded(guard)
+    } else if resolution.source == ManagementSource::Default {
+        resolution.with_note(UNAVAILABLE_POLICY_NOTE).guarded(guard)
+    } else {
+        Resolution::uncertain(Uncertainty::Undetermined, resolution.source)
+            .with_note(UNCREDITED_POLICY_NOTE)
+            .guarded(guard)
     }
 }
 
@@ -400,6 +489,13 @@ fn guard_for(resolution: Resolution, target: &Target) -> Resolution {
 /// second, independent check at the point of writing.
 fn policy_write_refusal(host: &HostFacts, target: &Target) -> Option<String> {
     let store = policy_store(target)?;
+    if !edition_credits(host, target) {
+        return Some(
+            "Refused: Microsoft documents this policy for Pro and higher editions only, so a \
+             value written here could read back as set and change nothing."
+                .to_owned(),
+        );
+    }
     match (host.is_managed(), store) {
         (Fact::Known(true), _) => Some(
             "Refused: this device is managed by an organization and the setting lives in a \
@@ -491,7 +587,7 @@ impl Toggle {
     }
 
     fn probe(&self, ctx: &Context) -> Resolution {
-        guard_for(self.probe_value(ctx), &self.target)
+        guard_for(ctx.host, self.probe_value(ctx), &self.target)
     }
 
     fn probe_value(&self, ctx: &Context) -> Resolution {
@@ -1371,7 +1467,7 @@ fn probe_edge_diagnostic_data(ctx: &Context) -> Resolution {
         let user_source = read_source(ctx.host, &EDGE_DIAGNOSTIC_USER);
         let user = ctx.registry.read(&EDGE_DIAGNOSTIC_USER, user_source);
         if let Some(resolution) = unreadable(&user, user_source) {
-            return guard_for(resolution, &EDGE_DIAGNOSTIC_USER);
+            return guard_for(ctx.host, resolution, &EDGE_DIAGNOSTIC_USER);
         }
         let (resolution, note) = match user {
             Evidence::Present { value, .. } => match decode_edge_diagnostic(&value) {
@@ -1390,7 +1486,7 @@ fn probe_edge_diagnostic_data(ctx: &Context) -> Resolution {
                 ),
             ),
         };
-        (guard_for(resolution, &EDGE_DIAGNOSTIC_USER), note)
+        (guard_for(ctx.host, resolution, &EDGE_DIAGNOSTIC_USER), note)
     };
 
     let note = [value_note, obsolete_note]
@@ -1883,7 +1979,7 @@ fn probe_delivery_optimization(ctx: &Context) -> Resolution {
         evidence => unreadable(&evidence, source)
             .unwrap_or_else(|| Resolution::uncertain(Uncertainty::Undetermined, source)),
     };
-    guard_for(resolution, &DELIVERY_OPTIMIZATION_POLICY)
+    guard_for(ctx.host, resolution, &DELIVERY_OPTIMIZATION_POLICY)
 }
 
 const WPAD_POLICY: Target = Target::new(
@@ -1911,8 +2007,10 @@ const CRASH_DUMP_POLICY: Target = Target::new(
     View::Native,
 );
 
+const CRASH_DUMP_RESTART: &str = "Windows applies a changed crash dump setting after a restart. This check cannot tell whether one has happened since the value was set.";
+
 fn probe_crash_dump_scope(ctx: &Context) -> Resolution {
-    match ctx
+    let mut resolution = match ctx
         .registry
         .read(&CRASH_DUMP_POLICY, ManagementSource::LocalPolicy)
     {
@@ -1929,7 +2027,14 @@ fn probe_crash_dump_scope(ctx: &Context) -> Resolution {
             Resolution::uncertain(Uncertainty::Malformed, ManagementSource::LocalPolicy)
         }
         _ => Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::LocalPolicy),
+    };
+    // Windows reads this value at startup, and no safe interface here shows
+    // whether it changed since. Only a good reading needs the warning.
+    if resolution.source == ManagementSource::LocalPolicy && resolution.state == Some(disabled()) {
+        resolution.effect = crate::model::outcome::Effect::PendingReboot;
+        return resolution.with_note(CRASH_DUMP_RESTART);
     }
+    resolution
 }
 
 const INVENTORY_COLLECTOR_POLICY: Target = Target::new(
@@ -1972,7 +2077,37 @@ const NCSI_PROBING: Toggle = Toggle {
 };
 
 fn probe_ncsi_probing(ctx: &Context) -> Resolution {
-    guard_for(probe_ncsi_value(ctx), &NCSI_POLICY_OVERRIDE)
+    if edition_credits(ctx.host, &NCSI_POLICY_OVERRIDE) {
+        return guard_for(ctx.host, probe_ncsi_value(ctx), &NCSI_POLICY_OVERRIDE);
+    }
+    // The service setting is not a policy, so it stands on any edition. A set
+    // policy that agrees adds nothing, and one that disagrees leaves it open.
+    let source = read_source(ctx.host, &NCSI_POLICY_OVERRIDE);
+    let policy = ctx.registry.read(&NCSI_POLICY_OVERRIDE, source);
+    let service = probe_ncsi_service(ctx);
+    let resolution = match &policy {
+        Evidence::Absent { .. } => service,
+        Evidence::Present { value, .. } => match value.as_u32() {
+            None => Resolution::uncertain(Uncertainty::Malformed, source),
+            Some(stored) => {
+                let state = if stored == 1 { disabled() } else { enabled() };
+                if service.uncertainty.is_some() || service.state.as_ref() == Some(&state) {
+                    service
+                } else {
+                    Resolution::uncertain(Uncertainty::Undetermined, source)
+                        .with_note(UNCREDITED_POLICY_NOTE)
+                }
+            }
+        },
+        evidence => unreadable(evidence, source)
+            .unwrap_or_else(|| Resolution::uncertain(Uncertainty::Undetermined, source)),
+    };
+    let resolution = if resolution.state == Some(enabled()) {
+        resolution.with_note(UNAVAILABLE_POLICY_NOTE)
+    } else {
+        resolution
+    };
+    resolution.guarded(WriteGuard::UndocumentedForEdition)
 }
 
 fn probe_ncsi_value(ctx: &Context) -> Resolution {
@@ -1990,6 +2125,10 @@ fn probe_ncsi_value(ctx: &Context) -> Resolution {
             None => Resolution::uncertain(Uncertainty::Malformed, policy_source),
         };
     }
+    probe_ncsi_service(ctx)
+}
+
+fn probe_ncsi_service(ctx: &Context) -> Resolution {
     match ctx
         .registry
         .read(&NCSI_ACTIVE_PROBE, ManagementSource::LocalPolicy)
@@ -2010,6 +2149,8 @@ fn probe_ncsi_value(ctx: &Context) -> Resolution {
     }
 }
 
+const CRASH_RESTART_DOCS: &str =
+    "https://learn.microsoft.com/troubleshoot/windows-server/performance/memory-dump-file-options";
 const CRASH_CONTROL_DOCS: &str = "https://learn.microsoft.com/windows-hardware/drivers/debugger/varieties-of-kernel-mode-dump-files";
 const APPCOMPAT_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-appcompat";
@@ -2030,7 +2171,7 @@ const SYSTEM_CSP: &str =
 const DNS_CLIENT_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-dnsclient";
 const FILE_EXPLORER_CSP: &str =
-    "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-fileexplorer";
+    "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-windowsexplorer";
 const EDGE_POLICY_DOCS: &str =
     "https://learn.microsoft.com/deployedge/microsoft-edge-browser-policies/diagnosticdata";
 const EDGE_OBSOLETE_POLICY_DOCS: &str =
@@ -2044,6 +2185,7 @@ const BITLOCKER_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-bitlocker";
 const ERROR_REPORTING_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-errorreporting";
+const WER_SETTINGS_DOCS: &str = "https://learn.microsoft.com/windows/win32/wer/wer-settings";
 const PAGEFILE_CLEAR_DOCS: &str = "https://learn.microsoft.com/windows/security/threat-protection/security-policy-settings/shutdown-clear-virtual-memory-pagefile";
 const FSUTIL_BEHAVIOR_DOCS: &str =
     "https://learn.microsoft.com/windows-server/administration/windows-commands/fsutil-behavior";
@@ -2062,8 +2204,117 @@ const ERROR_REPORTING: Toggle = Toggle {
     desired_state: "disabled",
 };
 
+/// The documented Windows Error Reporting setting, which is not a policy and
+/// carries no edition limit in Microsoft's reference. privr uses it where the
+/// policy is not documented, so those editions still get a working change.
+const ERROR_REPORTING_SETTING: Toggle = Toggle {
+    target: Target::new(
+        Hive::LocalMachine,
+        ERROR_REPORTING_SETTINGS_KEY,
+        "Disabled",
+        View::Native,
+    ),
+    private_value: 1,
+    absent_means: "enabled",
+    desired_state: "disabled",
+};
+
+/// The per-user copy of the same setting.
+const ERROR_REPORTING_USER: Target = Target::new(
+    Hive::CurrentUser,
+    ERROR_REPORTING_SETTINGS_KEY,
+    "Disabled",
+    View::Native,
+);
+
+const ERROR_REPORTING_SETTINGS_KEY: &str = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting";
+
 fn probe_error_reporting(ctx: &Context) -> Resolution {
-    ERROR_REPORTING.probe(ctx)
+    if edition_credits(ctx.host, &ERROR_REPORTING_POLICY) {
+        return ERROR_REPORTING.probe(ctx);
+    }
+    let machine = ERROR_REPORTING_SETTING.probe(ctx);
+    let source = read_source(ctx.host, &ERROR_REPORTING_POLICY);
+    let policy = ctx.registry.read(&ERROR_REPORTING_POLICY, source);
+    if let Some(resolution) = unreadable(&policy, source) {
+        return resolution.guarded(WriteGuard::UndocumentedForEdition);
+    }
+    if let Evidence::Present { value, .. } = &policy {
+        let state = match value.as_u32() {
+            Some(1) => disabled(),
+            Some(_) => enabled(),
+            None => {
+                return Resolution::uncertain(Uncertainty::Malformed, source)
+                    .guarded(WriteGuard::UndocumentedForEdition);
+            }
+        };
+        if machine.uncertainty.is_none() && machine.state.as_ref() != Some(&state) {
+            return Resolution::uncertain(Uncertainty::Undetermined, source)
+                .with_note(UNCREDITED_POLICY_NOTE)
+                .guarded(WriteGuard::UndocumentedForEdition);
+        }
+    }
+    // Microsoft lists the same value under both hives without saying which
+    // wins, so a per-user value that turns reporting back on leaves it open.
+    let user = ctx
+        .registry
+        .read(&ERROR_REPORTING_USER, ManagementSource::User);
+    if machine.state != Some(disabled()) {
+        // A write whose result could not be confirmed must not be offered.
+        let confirmable = [&policy, &user].into_iter().all(|evidence| match evidence {
+            Evidence::Absent { .. } => true,
+            Evidence::Present { value, .. } => value.as_u32() == Some(1),
+            _ => false,
+        });
+        return if confirmable || machine.uncertainty.is_some() {
+            machine
+        } else {
+            machine
+                .with_note(
+                    "Another error reporting value on this machine conflicts with the setting \
+                     privr would change, so privr offers no change.",
+                )
+                .guarded(WriteGuard::UndocumentedForEdition)
+        };
+    }
+    match user {
+        Evidence::Absent { .. } => machine,
+        Evidence::Present { value, .. } if value.as_u32() == Some(1) => machine,
+        Evidence::Present { .. } => {
+            Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::User).with_note(
+                "The machine setting turns error reporting off and the per-user setting does \
+                 not. Microsoft does not document which one wins.",
+            )
+        }
+        evidence => unreadable(&evidence, ManagementSource::User).unwrap_or_else(|| {
+            Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::User)
+        }),
+    }
+}
+
+fn apply_error_reporting(
+    ctx: &Context,
+    prepare: &mut super::PrepareOperation,
+) -> Result<(), String> {
+    if edition_credits(ctx.host, &ERROR_REPORTING_POLICY) {
+        ERROR_REPORTING.apply(ctx, prepare)
+    } else {
+        ERROR_REPORTING_SETTING.apply(ctx, prepare)
+    }
+}
+
+/// Undo whichever target the journal recorded, whatever this edition would
+/// choose today: an earlier release, or an edition upgrade, may differ.
+fn rollback_error_reporting(
+    ctx: &Context,
+    op: &crate::journal::OperationJournal,
+) -> Result<bool, String> {
+    let key = crate::platform::windows::registry::key;
+    if op.target_key == key(&ERROR_REPORTING_SETTING.target) {
+        ERROR_REPORTING_SETTING.rollback(ctx, op)
+    } else {
+        ERROR_REPORTING.rollback(ctx, op)
+    }
 }
 
 const PAGEFILE_CLEAR_POLICY: Target = Target::new(
@@ -2138,7 +2389,7 @@ fn probe_bitlocker_cipher(ctx: &Context) -> Resolution {
         // Microsoft documents XTS-AES 128 as the method when unconfigured.
         _ => Resolution::determined(SemanticState::new("xts-aes-128"), ManagementSource::Default),
     };
-    guard_for(resolution, &BITLOCKER_CIPHER_POLICY).with_note(BITLOCKER_POLICY_ONLY_NOTE)
+    guard_for(ctx.host, resolution, &BITLOCKER_CIPHER_POLICY).with_note(BITLOCKER_POLICY_ONLY_NOTE)
 }
 
 const DMA_PROTECTION_POLICY: Target = Target::new(
@@ -2184,7 +2435,7 @@ fn probe_dma_protection(ctx: &Context) -> Resolution {
         },
         _ => Resolution::determined(SemanticState::new("restricted"), ManagementSource::Default),
     };
-    guard_for(resolution, &DMA_PROTECTION_POLICY).with_note(DMA_FIRMWARE_NOTE)
+    guard_for(ctx.host, resolution, &DMA_PROTECTION_POLICY).with_note(DMA_FIRMWARE_NOTE)
 }
 
 const TRIM_NOTIFY_POLICY: Target = Target::new(
@@ -2440,11 +2691,18 @@ pub fn controls() -> Vec<Control> {
             Some(
                 "Kernel minidumps containing stop codes, call stacks, and loaded drivers are still captured for crash analysis.",
             ),
-            &[Source {
-                url: CRASH_CONTROL_DOCS,
-                claim: "Documents kernel-mode crash dump file options and scope.",
-                reviewed: "2026-09-22",
-            }],
+            &[
+                Source {
+                    url: CRASH_CONTROL_DOCS,
+                    claim: "Documents kernel-mode crash dump file options and scope.",
+                    reviewed: "2026-09-22",
+                },
+                Source {
+                    url: CRASH_RESTART_DOCS,
+                    claim: "States that Windows must restart before a changed dump setting takes effect.",
+                    reviewed: "2027-01-01",
+                },
+            ],
             probe_crash_dump_scope,
             None,
             None,
@@ -2461,14 +2719,21 @@ pub fn controls() -> Vec<Control> {
             Some(
                 "Application event logs and crash codes remain logged locally in the Windows Event Log.",
             ),
-            &[Source {
-                url: ERROR_REPORTING_CSP,
-                claim: "Documents Windows Error Reporting disable policy.",
-                reviewed: "2026-10-01",
-            }],
+            &[
+                Source {
+                    url: ERROR_REPORTING_CSP,
+                    claim: "Documents the Windows Error Reporting disable policy for Pro and higher editions.",
+                    reviewed: "2027-01-01",
+                },
+                Source {
+                    url: WER_SETTINGS_DOCS,
+                    claim: "Documents the Disabled setting outside the policy store, with no edition limit.",
+                    reviewed: "2027-01-01",
+                },
+            ],
             probe_error_reporting,
-            Some(|ctx, prepare| ERROR_REPORTING.apply(ctx, prepare)),
-            Some(|ctx, op| ERROR_REPORTING.rollback(ctx, op)),
+            Some(apply_error_reporting),
+            Some(rollback_error_reporting),
         ),
         toggle_control(
             "windows.diagnostics.feedback",
@@ -4405,6 +4670,23 @@ mod tests {
                 .as_deref()
                 .is_some_and(|note| note.contains("obsolete"))
         );
+    }
+
+    #[test]
+    fn a_stored_crash_dump_setting_says_it_needs_a_restart() {
+        let host = windows_host();
+        let check = |row| run("windows.diagnostics.crash-dump-scope", &host, vec![row]);
+        for value in [0, 3] {
+            let result = check(u32_at(CRASH_DUMP_POLICY, value));
+            assert_eq!(result.outcome, Outcome::Pass);
+            assert_eq!(result.effect, crate::model::outcome::Effect::PendingReboot);
+            assert!(result.note.unwrap().contains("after a restart"));
+        }
+        for row in [u32_at(CRASH_DUMP_POLICY, 7), absent_at(CRASH_DUMP_POLICY)] {
+            let result = check(row);
+            assert_eq!(result.outcome, Outcome::Drift);
+            assert_eq!(result.effect, crate::model::outcome::Effect::Active);
+        }
     }
 
     #[test]

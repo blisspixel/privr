@@ -43,7 +43,8 @@ Useful contributions include:
 
 - primary-source research for a proposed control;
 - applicability and policy-precedence corrections;
-- redacted platform fixtures;
+- redacted platform fixtures, above all
+  [native captures](docs/TESTING.md#native-captures) from Windows Home and Pro;
 - typed platform adapter code;
 - failure, verification, and rollback tests;
 - documentation and usability improvements;

@@ -1,0 +1,140 @@
+name: Platform trials
+
+# Runs the real binary against disposable profiles on machines this project
+# does not own: a standard Windows 11 account, macOS, and Firefox as a package
+# and as a Flatpak. Every check compares files, or what a browser sends to a
+# local server, never privr's own summary. Hosted runners are discarded after
+# each job. This is evidence for review, not a required check.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Published release to try, such as v0.18.0. Empty builds this commit."
+        default: ""
+  push:
+    paths:
+      - "tests/trials/**"
+      - ".github/workflows/platform-trials.yml"
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  windows-standard-user:
+    name: Everyday cleanup (standard Windows 11 account)
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        if: env.RELEASE_TAG == ''
+        with:
+          toolchain: stable
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh aarch64-pc-windows-msvc
+      - name: Run as a user outside the Administrators group
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = 'C:\privr-trial'
+          New-Item -ItemType Directory "$root\tmp" -Force | Out-Null
+          Copy-Item trial/privr.exe, tests/trials/everyday_cleanup.py $root
+          $secret = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
+          New-LocalUser -Name trial -Password $secret | Out-Null
+          Add-LocalGroupMember -SID S-1-5-32-545 -Member trial
+          icacls $root /grant 'trial:(OI)(CI)M' /Q | Out-Null
+          $python = (Get-Command python).Source
+          @(
+            '@echo off'
+            "set TEMP=$root\tmp"
+            "set TMP=$root\tmp"
+            'whoami /groups /fo csv /nh'
+            "`"$python`" `"$root\everyday_cleanup.py`" `"$root\privr.exe`""
+          ) | Set-Content -Encoding ascii "$root\run.cmd"
+
+          # Every process start during the trial, seen from outside it.
+          Register-CimIndicationEvent -Query 'SELECT * FROM Win32_ProcessStartTrace' -SourceIdentifier starts
+          $credential = [pscredential]::new("$env:COMPUTERNAME\trial", $secret)
+          $run = Start-Process cmd.exe -ArgumentList '/c', "$root\run.cmd" -Credential $credential `
+            -WorkingDirectory $root -LoadUserProfile -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput "$root\out.txt" -RedirectStandardError "$root\err.txt"
+          $null = $run.Handle
+          if (-not $run.WaitForExit(180000)) { throw 'The trial timed out' }
+          Start-Sleep 3
+          $started = Get-Event -SourceIdentifier starts | ForEach-Object { $_.SourceEventArgs.NewEvent.ProcessName }
+          $output = Get-Content "$root\out.txt"
+          $output | Where-Object { $_ -notmatch '^"' }
+          Get-Content "$root\err.txt"
+          if ($run.ExitCode -ne 0) { throw "The trial exited with $($run.ExitCode)" }
+          if ($output -match 'S-1-5-32-544') { throw 'The account is an administrator, so this proves nothing' }
+          if ($started -notcontains 'privr.exe') { throw 'Process tracing did not see privr, so it proves nothing' }
+          $bad = $started | Where-Object { $_ -in 'consent.exe', 'cleanmgr.exe' }
+          if ($bad) { throw "Unexpected process: $bad" }
+          "ok: standard account, $(@($started -eq 'privr.exe').Count) privr runs, no approval prompt and no Disk Cleanup"
+
+  windows-temp-scan:
+    name: Temp scan timing (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        if: env.RELEASE_TAG == ''
+        with:
+          toolchain: stable
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh x86_64-pc-windows-msvc --release
+      - shell: bash
+        run: python tests/trials/temp_scan.py trial/privr.exe | tee -a "$GITHUB_STEP_SUMMARY"
+
+  macos:
+    name: Everyday cleanup (macOS)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        if: env.RELEASE_TAG == ''
+        with:
+          toolchain: stable
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh aarch64-apple-darwin
+      - run: python3 tests/trials/everyday_cleanup.py trial/privr
+
+  linux-firefox:
+    name: Firefox cache (package and Flatpak)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        if: env.RELEASE_TAG == ''
+        with:
+          toolchain: stable
+      - name: Build, or download and verify the release
+        shell: bash
+        run: tests/trials/get_privr.sh x86_64-unknown-linux-musl
+      - run: python3 tests/trials/everyday_cleanup.py trial/privr
+      - name: Firefox from a package
+        run: |
+          command -v firefox && firefox --version
+          python3 tests/trials/browser_cache.py trial/privr firefox firefox
+      - name: Firefox from Flatpak
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy flatpak
+          sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install -y --noninteractive flathub org.mozilla.firefox > /dev/null
+          dbus-run-session -- python3 tests/trials/browser_cache.py trial/privr \
+            firefox-flatpak flatpak run org.mozilla.firefox

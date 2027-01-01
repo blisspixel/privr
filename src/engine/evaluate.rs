@@ -49,6 +49,10 @@ pub enum WriteGuard {
     /// A machine-scope value takes precedence over the per-user value this
     /// control writes, so the write would change nothing in effect.
     ShadowedByMachinePolicy,
+    /// The only write available is a policy the vendor does not document for
+    /// this edition. It could read back exactly as written and change nothing,
+    /// so it is not offered and could not be verified.
+    UndocumentedForEdition,
 }
 
 /// What an adapter concluded from an observation.
@@ -348,6 +352,13 @@ fn guarded_remediation(
             )),
             _ => Some((Remediation::AuditOnly, None)),
         },
+        WriteGuard::UndocumentedForEdition => Some((
+            Remediation::None,
+            Some(match host.is_managed() {
+                Fact::Known(true) => RemediationReason::ManagedExternally,
+                _ => RemediationReason::NoSafeWrite,
+            }),
+        )),
     }
 }
 

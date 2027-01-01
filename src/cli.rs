@@ -211,6 +211,13 @@ pub enum Command {
             conflicts_with = "compare"
         )]
         since_baseline: Option<PathBuf>,
+        /// Also record what each check read into a new directory DIR, one reviewable file per control (Windows). Nothing is sent.
+        #[arg(
+            long = "capture",
+            value_name = "DIR",
+            conflicts_with_all = ["compare", "since_baseline", "save_baseline"]
+        )]
+        capture: Option<PathBuf>,
     },
     /// Show the exact supported changes without applying them.
     #[command(

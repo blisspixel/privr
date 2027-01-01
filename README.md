@@ -44,7 +44,21 @@ curl -fsSL https://raw.githubusercontent.com/blisspixel/privr/main/install.sh | 
 
 The installers download the latest release, verify its checksum, and install
 for your user only, with no admin rights. Keep it current with `privr update`.
-To build from source, verify a download, or uninstall, see
+
+Homebrew (macOS and Linux):
+
+```sh
+brew tap blisspixel/privr https://github.com/blisspixel/privr
+brew install blisspixel/privr/privr
+```
+
+Scoop (Windows):
+
+```powershell
+scoop install https://raw.githubusercontent.com/blisspixel/privr/main/bucket/privr.json
+```
+
+For WinGet, building from source, verifying a download, or uninstalling, see
 [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Start here

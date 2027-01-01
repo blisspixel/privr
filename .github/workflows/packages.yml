@@ -55,6 +55,12 @@ jobs:
         with:
           ref: ${{ env.COMMIT }}
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      # Before Homebrew is set up, which can put its own Rust first on PATH.
+      - name: Build this commit
+        run: cargo build --locked --bin privr
       - uses: Homebrew/actions/setup-homebrew@8cb84bb24421587dec8b6428eaff69339e71b29c # 2026.12.28.1
       - name: Tap
         run: |
@@ -81,17 +87,16 @@ jobs:
           brew style blisspixel/privr/privr
       - name: privr update leaves the copy alone
         run: |
-          cargo build --locked --bin privr
           installed="$(brew --prefix)/Cellar/privr/$(jq -r .version bucket/privr.json)/bin/privr"
           cp "$installed" "$RUNNER_TEMP/published"
-          chmod u+w "$installed"
+          # A new file, not new bytes in the old one: macOS kills a changed binary.
+          rm -f "$installed"
           cp target/debug/privr "$installed"
           code=0; privr update --yes 2> "$RUNNER_TEMP/message" || code=$?
           cat "$RUNNER_TEMP/message"
           test "$code" = 5
           grep -q "brew upgrade privr" "$RUNNER_TEMP/message"
           cmp target/debug/privr "$installed"
-          cp "$RUNNER_TEMP/published" "$installed"
       - name: Uninstall
         run: |
           brew uninstall privr
@@ -115,6 +120,9 @@ jobs:
         with:
           ref: ${{ env.COMMIT }}
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
       - name: Build this commit
         run: cargo build --locked --bin privr
       - name: Install Scoop
@@ -131,6 +139,14 @@ jobs:
           scoop uninstall privr
           if (Get-Command privr -ErrorAction SilentlyContinue) { throw 'privr is still installed' }
           exit 0
+      # The hosted images carry an old WinGet or none.
+      - name: Install the current WinGet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Install-PSResource Microsoft.WinGet.Client -TrustRepository
+          Repair-WinGetPackageManager -Latest -Force -AllUsers -Verbose
+          "$env:LOCALAPPDATA\Microsoft\WindowsApps" >> $env:GITHUB_PATH
       - name: WinGet validate and install
         run: |
           winget --version
@@ -140,7 +156,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           winget install --manifest packaging/winget --accept-package-agreements --accept-source-agreements --disable-interactivity
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      # A new step would not see the PATH entry WinGet added for the user.
+      # Read PATH again: this process started before WinGet changed it.
       - name: WinGet check, uninstall
         run: |
           $env:PATH = @([Environment]::GetEnvironmentVariable('Path', 'User'), [Environment]::GetEnvironmentVariable('Path', 'Machine'), $env:PATH) -join ';'

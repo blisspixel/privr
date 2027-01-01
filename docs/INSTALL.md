@@ -63,6 +63,34 @@ linked C runtime), macOS Intel and Apple silicon (`*-apple-darwin`), and Linux
 x64 and ARM64 (`*-unknown-linux-musl`, statically linked). On other platforms,
 build from source.
 
+### Package managers
+
+The manifests live in this repository and carry the checksums published with
+each release.
+
+Homebrew, on macOS and Linux. This also installs the manual page and the bash,
+zsh and fish completions:
+
+```sh
+brew tap blisspixel/privr https://github.com/blisspixel/privr
+brew install blisspixel/privr/privr
+```
+
+Scoop, on Windows x64 and ARM64:
+
+```powershell
+scoop install https://raw.githubusercontent.com/blisspixel/privr/main/bucket/privr.json
+```
+
+WinGet, on Windows x64 and ARM64. `privr` is not in the public WinGet
+repository yet, so this installs from a checkout. The first line needs an
+administrator terminal and is needed once:
+
+```powershell
+winget settings --enable LocalManifestFiles
+winget install --manifest packaging/winget
+```
+
 Release binaries are not code-signed or notarized, and may never be. Your
 system can warn the first time you open one from a browser. Integrity rests
 on the published checksums and GitHub artifact attestations described below.
@@ -85,6 +113,16 @@ verification exits `4` and changes nothing. See [CLI.md](CLI.md#update) for
 every exit code and the source-checkout mode.
 
 Running the installer again also updates to the latest release.
+
+A copy from a package manager is updated by that package manager, and
+`privr update` refuses to replace it. A new release reaches package managers
+a little after it is published.
+
+| Installed with | Update | Uninstall |
+|---|---|---|
+| Homebrew | `brew update && brew upgrade privr` | `brew uninstall privr`, then `brew untap blisspixel/privr` |
+| Scoop | `scoop update; scoop update privr` | `scoop uninstall privr` |
+| WinGet, from a checkout | `git pull`, then `winget install --manifest packaging/winget` | `winget uninstall --id blisspixel.privr` |
 
 ## Shell completions
 
@@ -119,7 +157,8 @@ also proves this repository's release workflow built it.
 
 ## Uninstall
 
-macOS and Linux:
+If a package manager installed it, use the command in the table under
+[Update](#update). Otherwise, on macOS and Linux:
 
 ```sh
 rm ~/.local/bin/privr

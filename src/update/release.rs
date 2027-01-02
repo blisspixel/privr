@@ -229,6 +229,9 @@ struct ReleaseReport<'a> {
     result: UpdateResult,
     #[serde(skip_serializing_if = "Option::is_none")]
     installed_to: Option<String>,
+    /// Package manager that owns this copy, which `update` then leaves alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    managed_by: Option<&'static str>,
 }
 
 struct Context<'a> {
@@ -261,6 +264,7 @@ fn finish(
             update_available: context.decision == ReleaseDecision::UpdateAvailable,
             result,
             installed_to,
+            managed_by: context.running.managed.map(PackageManager::name),
         };
         if serde_json::to_writer_pretty(&mut *out, &report).is_ok() {
             let _ = writeln!(out);
@@ -1355,6 +1359,20 @@ mod tests {
             assert!(stdout.contains("up to date with the latest release"));
             assert_eq!(host.calls, ["fetch latest"]);
         }
+    }
+
+    #[test]
+    fn json_names_the_package_manager_that_owns_the_copy() {
+        let args = options(true, false, false, OutputFormat::Json);
+        let mut host = Recorded {
+            managed: Some(PackageManager::Scoop),
+            ..Recorded::default()
+        };
+        let (code, stdout, _) = drive(&mut host, &args, "");
+        assert_eq!(code, 1);
+        assert_eq!(json(&stdout)["managed_by"], "Scoop");
+        let (_, stdout, _) = drive(&mut Recorded::default(), &args, "");
+        assert!(json(&stdout).get("managed_by").is_none(), "{stdout}");
     }
 
     #[test]

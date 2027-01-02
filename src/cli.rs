@@ -115,6 +115,8 @@ pub enum Command {
                       is not on main, has uncommitted tracked changes, or has diverged from\n\
                       origin/main; otherwise it fast-forwards and runs\n\
                       cargo install --locked --path <checkout>.\n\n\
+                      A copy that Homebrew, Scoop or WinGet installed is left to that package\n\
+                      manager: privr refuses and prints the command to use.\n\n\
                       Exit codes:\n  \
                         0  Up to date, installed, or cancelled at the prompt\n  \
                         1  --check only: an update is available\n  \
@@ -303,7 +305,7 @@ pub enum Command {
         /// Accept risk for specific high-friction or tradeoff controls in noninteractive apply. Repeatable.
         #[arg(long = "accept-risk", value_name = "CONTROL_ID")]
         accept_risk: Vec<String>,
-        /// Force apply all eligible controls regardless of friction tier in noninteractive apply.
+        /// Accepted for compatibility and changes nothing. Controls with a tradeoff still need `--accept-risk`.
         #[arg(long)]
         force: bool,
         /// Apply only an exact control ID or whole-segment ID prefix (windows.security). Repeatable.
@@ -633,17 +635,23 @@ pub(crate) fn nearest<'a>(
         .map(|(_, candidate)| candidate)
 }
 
-/// Levenshtein distance.
+/// Levenshtein distance, where swapping two neighboring letters is one edit.
 fn distance(a: &[char], b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut before: Vec<usize> = Vec::new();
     let mut row: Vec<usize> = (0..=a.len()).collect();
-    for (j, right) in b.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = j + 1;
-        for (i, left) in a.iter().enumerate() {
-            let substitute = diagonal + usize::from(*left != right);
-            diagonal = row[i + 1];
-            row[i + 1] = substitute.min(diagonal + 1).min(row[i] + 1);
+    for j in 0..b.len() {
+        let mut next = vec![j + 1];
+        for i in 0..a.len() {
+            let mut best = (row[i] + usize::from(a[i] != b[j]))
+                .min(row[i + 1] + 1)
+                .min(next[i] + 1);
+            if i > 0 && j > 0 && a[i] == b[j - 1] && a[i - 1] == b[j] {
+                best = best.min(before[i - 1] + 1);
+            }
+            next.push(best);
         }
+        before = std::mem::replace(&mut row, next);
     }
     row[a.len()]
 }
@@ -845,6 +853,8 @@ mod tests {
     fn a_near_miss_or_plain_word_suggests_one_command() {
         for (word, expected) in [
             ("chek", "check"),
+            ("chekc", "check"),
+            ("claen", "clean"),
             ("tidyy", "tidy"),
             ("undoo", "undo"),
             ("cleanup", "clean"),

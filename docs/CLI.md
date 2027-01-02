@@ -239,7 +239,7 @@ Consent is split rather than blanket:
 | `--yes` | Standard-risk changes in noninteractive use. Nothing else. |
 | `--workload <persona>` | Tailor candidate remediations to a persona (`general`, `developer`, `creative`, `mobile`, `high-assurance`). |
 | `--max-friction <tier>` | Cap remediation candidate friction (`tier0-transparent`, `tier1-cosmetic`, `tier2-workflow-altering`, `tier3-incompatible-or-tradeoff`). |
-| `--force` | Proceeding when a non-blocking warning would otherwise stop the run. Never overrides external management, and never substitutes for `--accept-risk`. |
+| `--force` | Nothing. It is accepted for compatibility, never overrides external management, and never substitutes for `--accept-risk`. |
 | `--accept-risk <control-id>` | One named control carrying a security tradeoff, destructive effect, or major functionality change. Repeatable. Never accepts a class or a wildcard. |
 
 `--yes` must not authorize an unnamed security reduction, destructive operation,
@@ -763,7 +763,7 @@ It runs in one of two modes:
 A copy installed by Homebrew, Scoop or WinGet belongs to that package manager.
 `update` refuses to replace it with exit `5`, before any network access, and
 prints the command to use instead. `update --check` still reports the latest
-release. The package manager is recognized by where the running binary is. A
+release, and its JSON names the package manager in `managed_by`. The package manager is recognized by where the running binary is. A
 WinGet install into a folder chosen with `--location` is not recognized.
 
 ### Release mode

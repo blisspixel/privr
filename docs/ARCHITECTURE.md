@@ -298,7 +298,7 @@ Each operation journal records:
 
 The value type is one of `u32`, `u64`, `string`, `expandable_string`,
 `string_list`, `binary`, `bool` or `other` with its raw code.
-`expandable_string` is Windows `REG_EXPAND_SZ`. v0.19.0 and earlier recorded it
+`expandable_string` is Windows `REG_EXPAND_SZ`. v0.19.1 and earlier recorded it
 as `string`, and cannot read a journal that contains it. `created` is absent
 from their journals, which stay reversible.
 

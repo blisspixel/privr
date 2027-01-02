@@ -931,7 +931,7 @@ fn cleanup_preview_counts_and_execution_receipts_describe_the_same_fixture() {
         .arg("history")
         .assert()
         .success()
-        .stdout(predicate::str::contains("mode: thorough"))
+        .stdout(predicate::str::contains("  cleanup\n"))
         .stdout(predicate::str::contains("1 file removed"))
         .stdout(predicate::str::contains("clean:aggressive").not());
     let history = fixture

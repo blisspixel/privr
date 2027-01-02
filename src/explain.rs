@@ -96,17 +96,38 @@ pub fn suggestions(id: &str) -> Vec<String> {
 
 /// Suggest posture control or cleanup target identifiers close to what was asked for.
 pub fn explain_suggestions(id: &str) -> Vec<String> {
-    matching_suggestions(
-        id,
-        catalog::all()
-            .into_iter()
-            .map(|control| control.spec.id)
-            .chain(
-                residue::compiled_residue_targets()
-                    .into_iter()
-                    .map(|spec| spec.id),
-            ),
-    )
+    let named: Vec<(String, String)> = catalog::all()
+        .into_iter()
+        .map(|control| (control.spec.id, control.title.to_owned()))
+        .chain(
+            residue::compiled_residue_targets()
+                .into_iter()
+                .map(|spec| (spec.id, spec.title)),
+        )
+        .collect();
+    let hits = matching_suggestions(id, named.iter().map(|(id, _)| id.clone()));
+    if !hits.is_empty() || id.is_empty() {
+        return hits;
+    }
+    // No identifier is close. Try the words people see in a report, then a
+    // misspelled part of an identifier.
+    let needle = id.to_ascii_lowercase();
+    let by_title = named
+        .iter()
+        .filter(|(_, title)| title.to_ascii_lowercase().contains(&needle));
+    let mut hits: Vec<String> = by_title.map(|(id, _)| id.clone()).take(5).collect();
+    if hits.is_empty() {
+        hits = named
+            .iter()
+            .filter(|(id, _)| {
+                let parts = id.split(['.', '-']);
+                crate::cli::nearest(&needle, parts.chain([id.as_str()])).is_some()
+            })
+            .map(|(id, _)| id.clone())
+            .take(5)
+            .collect();
+    }
+    hits
 }
 
 /// The human-readable current state, phrased for the operator.
@@ -417,6 +438,88 @@ pub fn render_overview(ui: &Ui) -> String {
     render_overview_for(&catalog::all(), ui)
 }
 
+/// The `privr explain` landing page: what can be explained, and how to read a check.
+pub fn render_topics(ui: &Ui) -> String {
+    let mut out = String::new();
+    let mut section = |title: &str, rows: &[(&str, &str)]| {
+        out.push_str(&format!("{}\n", ui.paint(style::HEADING, title)));
+        let width = rows.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+        for (name, text) in rows {
+            out.push_str(&format!(
+                "  {}  {}\n",
+                ui.paint(style::IDENT, &format!("{name:<width$}")),
+                ui.wrap_after(text, width + 4)
+            ));
+        }
+    };
+    section(
+        "What privr can explain",
+        &[
+            (
+                "explain <id>",
+                "One setting or cleanup target, with sources",
+            ),
+            (
+                "explain privacy",
+                "Steps to turn off optional sharing yourself",
+            ),
+            ("explain residue", "Every cleanup target and its ID"),
+            (
+                "explain shell",
+                "What command history keeps, and how to limit it",
+            ),
+            (
+                "explain storage",
+                "What deletion and TRIM can and cannot do",
+            ),
+            (
+                "explain posture",
+                "How results are counted, and every setting",
+            ),
+        ],
+    );
+    out.push_str(&ui.wrap(
+        "Find setting IDs with 'privr list' or 'privr check --details'.",
+        0,
+    ));
+    out.push_str("\n\n");
+    let mut section = |title: &str, rows: &[(Outcome, &str)]| {
+        out.push_str(&format!("{}\n", ui.paint(style::HEADING, title)));
+        for (outcome, text) in rows {
+            let label = format!("{:<8}", style::outcome_label(*outcome).trim());
+            out.push_str(&format!(
+                "  {}  {}\n",
+                ui.paint(style::outcome_style(*outcome), &label),
+                ui.wrap_after(text, 12)
+            ));
+        }
+    };
+    section(
+        "How to read a check",
+        &[
+            (Outcome::Pass, "The setting matches the profile"),
+            (Outcome::Drift, "The setting differs from the profile"),
+            (
+                Outcome::Review,
+                "privr cannot decide this one; look at it yourself",
+            ),
+            (
+                Outcome::Unknown,
+                "privr could not tell; never counted as passing",
+            ),
+            (
+                Outcome::NotApplicable,
+                "This check does not apply to this machine",
+            ),
+            (
+                Outcome::NotSelected,
+                "The profile does not include this check",
+            ),
+        ],
+    );
+    out
+}
+
 fn render_overview_for(controls: &[Control], ui: &Ui) -> String {
     let mut out = String::new();
     out.push_str(&format!(
@@ -589,7 +692,7 @@ fn render_overview_for(controls: &[Control], ui: &Ui) -> String {
 pub fn privacy_steps(platform: crate::model::host::Platform) -> Vec<&'static str> {
     use crate::model::host::Platform;
     let mut steps = vec![
-        "Run 'privr plan' to review the strict profile. Refuse optional sharing. Keep updates, malware protection, encryption and audit logs. Leave managed settings to your administrator.",
+        "Run 'privr plan' to see the changes privr can make for you. Refuse optional sharing. Keep updates, malware protection, encryption and audit logs. Leave managed settings to your administrator.",
     ];
     match platform {
         Platform::Windows => steps.extend([
@@ -1106,6 +1209,20 @@ mod tests {
         };
         let hits = suggestions(prefix);
         assert!(hits.iter().any(|id| id == KNOWN), "no suggestion: {hits:?}");
+    }
+
+    #[test]
+    fn a_word_from_a_title_or_a_misspelled_id_part_finds_the_identifier() {
+        let control = find(KNOWN).ok().expect("control exists");
+        let by_title = explain_suggestions(&control.title.to_uppercase());
+        assert!(by_title.iter().any(|id| id == KNOWN), "{by_title:?}");
+        let typo = explain_suggestions("firefoxx");
+        assert!(
+            typo.iter().any(|id| id == "browser.residue.firefox-cache"),
+            "{typo:?}"
+        );
+        assert!(explain_suggestions("zzzzzzzz").is_empty());
+        assert!(explain_suggestions("").is_empty());
     }
 
     #[test]

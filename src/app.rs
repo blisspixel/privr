@@ -606,7 +606,7 @@ fn zero_planned_changes_line(
             summary.concealed()
         )
     } else if unautomated_drift > 0 {
-        "Planned changes: 0 (drift exists with no automatic remediation)".to_owned()
+        "Planned changes: 0 (some settings differ, but privr will not change them; see 'privr check --details')".to_owned()
     } else if summary.drift > 0 {
         "Planned changes: 0 (active policy exceptions exclude drift from remediation)".to_owned()
     } else if summary.review > 0 {
@@ -828,9 +828,13 @@ fn dispatch(
                 {
                     let names: std::collections::BTreeSet<_> =
                         catalog.iter().map(|c| c.spec.section.as_str()).collect();
+                    let _ = write!(err, "privr: unknown section '{topic}'. ");
+                    if let Some(close) = crate::cli::nearest(&topic, names.iter().copied()) {
+                        let _ = write!(err, "Did you mean '{close}'? ");
+                    }
                     let _ = writeln!(
                         err,
-                        "privr: unknown section. Choose one of {}.",
+                        "Choose one of {}.",
                         names.into_iter().collect::<Vec<_>>().join(", ")
                     );
                     return 2;
@@ -1003,6 +1007,16 @@ fn dispatch(
                 }
             }
 
+            // A filter that matches nothing is probably a typo. The report
+            // and its exit code still say that nothing was evaluated.
+            if report.results.is_empty() && !sections.is_empty() {
+                let _ = writeln!(
+                    err,
+                    "privr: no check matches section '{}'. Section names are in 'privr list'.",
+                    sections.join(", ")
+                );
+            }
+
             match format {
                 OutputFormat::Text => {
                     let text = if all || details {
@@ -1025,7 +1039,7 @@ fn dispatch(
                         && std::io::stdin().is_terminal()
                         && std::io::stdout().is_terminal()
                     {
-                        let menu = crate::menu::actions(report.summary.drift > 0, can_mutate);
+                        let menu = crate::menu::actions(report.planned_fixes() > 0, can_mutate);
                         let ask = |out: &mut dyn Write, menu: &[crate::menu::Action]| {
                             let _ = write!(
                                 out,
@@ -1192,10 +1206,7 @@ fn dispatch(
                 },
                 None => None,
             };
-            let mut progress = ui.spinner_for(
-                "Evaluating posture and planning eligible remediations...",
-                format,
-            );
+            let mut progress = ui.spinner_for("Checking settings and planning changes...", format);
             let discovered_host;
             let live_context;
             let (host, context) = if let Some(ctx) = check_context {
@@ -1376,7 +1387,11 @@ fn dispatch(
                     let width = crate::ui::Ui::label_width(&labels);
                     if let Some(w) = workload {
                         let _ = write!(out, "{} ", ui.field("Workload", width));
-                        let _ = writeln!(out, "{}", ui.wrap_after(w.as_str(), width + 1));
+                        let scope = format!(
+                            "{} (only changes suggested for this use; 'privr check' covers more)",
+                            w.as_str()
+                        );
+                        let _ = writeln!(out, "{}", ui.wrap_after(&scope, width + 1));
                     } else {
                         let _ = write!(out, "{} ", ui.field("Profile", width));
                         let _ = writeln!(out, "{}", ui.wrap_after(&plan_report.profile, width + 1));
@@ -1400,9 +1415,12 @@ fn dispatch(
                         let _ = writeln!(
                             out,
                             "{}",
-                            zero_planned_changes_line(
-                                plan_report.unautomated_drift,
-                                &scope.summary
+                            ui.wrap(
+                                &zero_planned_changes_line(
+                                    plan_report.unautomated_drift,
+                                    &scope.summary
+                                ),
+                                0
                             )
                         );
                     } else {
@@ -1428,10 +1446,7 @@ fn dispatch(
                                 last_section = &item.section;
                             }
                             let elev_tag = if item.requires_elevation {
-                                format!(
-                                    " {}",
-                                    ui.paint(crate::ui::style::CAVEAT, "[requires elevation]")
-                                )
+                                format!(" {}", ui.paint(crate::ui::style::CAVEAT, "[needs admin]"))
                             } else {
                                 String::new()
                             };
@@ -1463,7 +1478,7 @@ fn dispatch(
                                 writeln!(out, "    Change:   {cur_display} {arrow} {des_display}");
                             let _ = writeln!(
                                 out,
-                                "    Friction: {}",
+                                "    Impact:   {}",
                                 ui.paint(crate::ui::style::MUTED, item.friction.display_name())
                             );
                             if let Some(details) = &item.details {
@@ -1496,14 +1511,19 @@ fn dispatch(
                     if plan_report.unautomated_drift > 0
                         && (plan_report.planned_changes > 0 || !plan_report.complete)
                     {
-                        let _ = writeln!(
-                            out,
-                            "Controls with drift requiring manual review: {}",
-                            plan_report.unautomated_drift
+                        let left = format!(
+                            "Differs from the profile, but privr will not change it: {} {}. See 'privr check --details'.",
+                            plan_report.unautomated_drift,
+                            crate::report::count_label(
+                                plan_report.unautomated_drift,
+                                "setting",
+                                "settings"
+                            )
                         );
+                        let _ = writeln!(out, "{}", ui.wrap(&left, 0));
                     }
                     if !plan_report.unresolved_controls.is_empty() {
-                        let _ = writeln!(out, "Controls whose state could not be established:");
+                        let _ = writeln!(out, "Could not be checked:");
                         for id in &plan_report.unresolved_controls {
                             let _ = writeln!(out, "  {id}");
                         }
@@ -1578,7 +1598,7 @@ fn dispatch(
                 };
 
             let mut eval_progress =
-                ui.spinner_for("Evaluating controls and posture state...", format);
+                ui.spinner_for("Checking settings and planning changes...", format);
             let host = crate::platform::discover();
             let is_elevated = host.elevated == crate::model::host::Fact::Known(true);
             let context = crate::catalog::Context::live(&host);
@@ -1772,10 +1792,7 @@ fn dispatch(
                         last_section = &item.section;
                     }
                     let elev_tag = if item.requires_elevation && !is_elevated {
-                        format!(
-                            " {}",
-                            ui.paint(crate::ui::style::CAVEAT, "[requires elevation]")
-                        )
+                        format!(" {}", ui.paint(crate::ui::style::CAVEAT, "[needs admin]"))
                     } else {
                         String::new()
                     };
@@ -1802,7 +1819,7 @@ fn dispatch(
                     let _ = writeln!(out, "    Change:   {cur_display} {arrow} {des_display}");
                     let _ = writeln!(
                         out,
-                        "    Friction: {}",
+                        "    Impact:   {}",
                         ui.paint(crate::ui::style::MUTED, item.friction.display_name())
                     );
                     if let Some(details) = &item.details {
@@ -1841,7 +1858,7 @@ fn dispatch(
                 } else {
                     loop {
                         let prompt_msg = format!(
-                            "\nApply these {} change(s)? [y/s/d/q] {APPROVAL_SCOPE}: ",
+                            "\nApply these changes ({})? [y/s/d/q] {APPROVAL_SCOPE}: ",
                             planned_items.len()
                         );
                         let _ = write!(out, "{prompt_msg}");
@@ -1865,10 +1882,7 @@ fn dispatch(
                                     let elev_tag = if item.requires_elevation && !is_elevated {
                                         format!(
                                             " {}",
-                                            ui.paint(
-                                                crate::ui::style::CAVEAT,
-                                                "[requires elevation]"
-                                            )
+                                            ui.paint(crate::ui::style::CAVEAT, "[needs admin]")
                                         )
                                     } else {
                                         String::new()
@@ -1901,7 +1915,7 @@ fn dispatch(
                                     let _ = writeln!(out, "    Change:   {cur} {arrow} {des}");
                                     let _ = writeln!(
                                         out,
-                                        "    Friction: {}",
+                                        "    Impact:   {}",
                                         item.friction.display_name()
                                     );
                                     if let Some(details) = &item.details {
@@ -1956,7 +1970,7 @@ fn dispatch(
                                 let elev_tag = if item.requires_elevation && !is_elevated {
                                     format!(
                                         " {}",
-                                        ui.paint(crate::ui::style::CAVEAT, "[requires elevation]")
+                                        ui.paint(crate::ui::style::CAVEAT, "[needs admin]")
                                     )
                                 } else {
                                     String::new()
@@ -1986,7 +2000,7 @@ fn dispatch(
                                 );
                                 let _ = writeln!(
                                     out,
-                                    "    Friction: {}",
+                                    "    Impact:   {}",
                                     ui.paint(crate::ui::style::MUTED, item.friction.display_name())
                                 );
                                 if let Some(details) = &item.details {
@@ -2154,7 +2168,7 @@ fn dispatch(
             let mut perform_elevation = elevate;
             if !perform_elevation && !is_elevated && requires_elevation_drift > 0 && !yes {
                 // In interactive mode without --yes, the user was already shown
-                // the plan with "[requires elevation]" and confirmed with 'y'.
+                // the plan with "[needs admin]" and confirmed with 'y'.
                 perform_elevation = true;
             }
 
@@ -2338,7 +2352,8 @@ fn dispatch(
             let mut explicit_elevation_failure = None;
             let mut apply_summary = crate::model::outcome::Summary::default();
 
-            let mut apply_progress = ui.spinner_for("Applying privacy remediations...", format);
+            let mut apply_progress =
+                ui.spinner_for("Applying and checking privacy changes...", format);
             for c in &all_controls {
                 let matches_control = controls.is_empty()
                     || controls
@@ -2585,7 +2600,7 @@ fn dispatch(
                             if transactions.is_empty() {
                                 let _ = writeln!(
                                     err,
-                                    "privr: no reversible transactions; transaction history is empty."
+                                    "privr: nothing to undo. There are no reversible transactions; transaction history is empty."
                                 );
                             } else {
                                 let clean_count = transactions
@@ -2594,7 +2609,7 @@ fn dispatch(
                                     .count();
                                 let _ = writeln!(
                                     err,
-                                    "privr: no reversible transactions. History contains {clean_count} cleanup {}; cleanup cannot be rolled back.",
+                                    "privr: nothing to undo. There are no reversible transactions. History contains {clean_count} cleanup {}; cleanup cannot be rolled back.",
                                     crate::report::count_label(clean_count, "record", "records")
                                 );
                             }
@@ -2628,9 +2643,22 @@ fn dispatch(
                     );
                     return 2;
                 }
+                // Say what would be restored. A bad record is reported below.
+                if let Ok(record) =
+                    crate::journal::load_transaction_in(journal_dir, &transaction_id)
+                {
+                    let _ = writeln!(
+                        out,
+                        "Settings changed {}:",
+                        crate::report::format_timestamp_display(&record.timestamp)
+                    );
+                    for operation in &record.operations {
+                        let _ = writeln!(out, "  {}", operation.control_id);
+                    }
+                }
                 let _ = write!(
                     out,
-                    "Rollback transaction '{transaction_id}'? [y/N] (Press Enter to cancel): "
+                    "Undo transaction '{transaction_id}'? [y/N] (Press Enter to cancel): "
                 );
                 let _ = out.flush();
                 let mut input = String::new();
@@ -2865,6 +2893,10 @@ fn dispatch(
                         return 4;
                     }
                     let _ = writeln!(err, "privr: conflict during rollback of {control_id}: {e}");
+                    let _ = writeln!(
+                        err,
+                        "If you already undid this, there is nothing left to restore."
+                    );
                     return 5;
                 }
             };
@@ -2966,7 +2998,7 @@ fn dispatch(
                         if txs.is_empty() {
                             let _ = writeln!(
                                 out,
-                                "No transaction history found. No changes have been applied yet."
+                                "No transaction history found. 'privr apply' and 'privr clean' record changes here.\nA cleanup finished by 'privr tidy' is not recorded."
                             );
                         } else {
                             let _ =
@@ -2985,9 +3017,13 @@ fn dispatch(
                                     if let Some(mode_name) = cleanup_mode {
                                         let _ = writeln!(
                                             out,
-                                            "{}  disposable residue clean ({})",
+                                            "{}  cleanup{}",
                                             ui.paint(crate::ui::style::IDENT, &tx.transaction_id),
-                                            mode_name
+                                            if mode_name == "polite" {
+                                                " (--polite)"
+                                            } else {
+                                                ""
+                                            }
                                         );
                                         if let Some(cleanup) = &tx.cleanup {
                                             let _ = writeln!(
@@ -2995,12 +3031,23 @@ fn dispatch(
                                                 "          {}",
                                                 cleanup.status.as_str()
                                             );
+                                            let mut untouched = 0;
                                             for target in &cleanup.targets {
+                                                if target.status
+                                                    == crate::model::residue::CleanupStatus::Completed
+                                                    && target.files_removed == 0
+                                                    && target.bytes_removed == 0
+                                                    && target.files_retained == 0
+                                                    && target.files_denied == 0
+                                                {
+                                                    untouched += 1;
+                                                    continue;
+                                                }
                                                 let not_removed =
                                                     target.files_retained + target.files_denied;
                                                 let _ = writeln!(
                                                     out,
-                                                    "          {}: {}, {} {} removed, {} {} removed, {not_removed} not removed",
+                                                    "          {}: {}, {} {} removed, {}, {not_removed} not removed",
                                                     target.id,
                                                     target.status.as_str(),
                                                     target.files_removed,
@@ -3009,12 +3056,18 @@ fn dispatch(
                                                         "file",
                                                         "files"
                                                     ),
-                                                    target.bytes_removed,
-                                                    if target.bytes_removed == 1 {
-                                                        "byte"
-                                                    } else {
-                                                        "bytes"
-                                                    }
+                                                    crate::report::format_byte_size(
+                                                        target.bytes_removed
+                                                    )
+                                                );
+                                            }
+                                            if untouched > 0 {
+                                                let _ = writeln!(
+                                                    out,
+                                                    "          {untouched} {} had nothing to remove",
+                                                    crate::report::count_label(
+                                                        untouched, "target", "targets"
+                                                    )
                                                 );
                                             }
                                             if cleanup.status
@@ -3048,14 +3101,11 @@ fn dispatch(
                                 } else {
                                     let _ = write!(out, "{block}");
                                 }
-                                let (label, value) = match cleanup_mode {
-                                    Some(mode) => ("mode", mode),
-                                    None => ("profile", tx.profile.as_str()),
-                                };
-                                let meta = format!(
-                                    "{}  {label}: {value}",
-                                    crate::report::format_timestamp_display(&tx.timestamp),
-                                );
+                                let mut meta =
+                                    crate::report::format_timestamp_display(&tx.timestamp);
+                                if cleanup_mode.is_none() {
+                                    meta.push_str(&format!("  profile: {}", tx.profile));
+                                }
                                 let _ = writeln!(
                                     out,
                                     "{}{}\n",
@@ -3066,7 +3116,7 @@ fn dispatch(
                             if txs.iter().any(|tx| !tx.operations.is_empty()) {
                                 let _ = writeln!(
                                     out,
-                                    "To reverse the most recent changes: privr rollback"
+                                    "To reverse the most recent changes: privr undo\nIt refuses if a setting no longer matches, for example after an earlier undo."
                                 );
                             } else {
                                 let _ = writeln!(
@@ -3116,9 +3166,13 @@ fn dispatch(
         }
         Command::Explain { id } => {
             let topic_or_id = id.as_deref().unwrap_or("overview");
+            if topic_or_id.eq_ignore_ascii_case("overview") {
+                let _ = write!(out, "{}", crate::explain::render_topics(&ui));
+                return 0;
+            }
             if matches!(
                 topic_or_id.to_ascii_lowercase().as_str(),
-                "overview" | "score" | "posture" | "critical"
+                "score" | "posture" | "critical"
             ) {
                 let _ = write!(out, "{}", crate::explain::render_overview(&ui));
                 return 0;
@@ -3207,7 +3261,7 @@ fn dispatch(
                 }
                 let _ = writeln!(
                     err,
-                    "\nRun privr explain without arguments for the posture overview, privr list to see every posture control, privr explain residue for all cleanup target IDs, or privr clean --preview to inspect files."
+                    "\nSee setting IDs with 'privr list', cleanup IDs with 'privr explain residue',\nand topics with 'privr explain'. 'privr clean --preview' shows what cleanup would find."
                 );
                 2
             }
@@ -3586,7 +3640,7 @@ fn dispatch(
             let rendered = match (scope, root) {
                 (crate::Inspection::Scratch, Some(root)) => {
                     let inventory = crate::platform::inventory::scratch::inspect(&root);
-                    crate::report::render_scratch(&inventory, format, out)
+                    crate::report::render_scratch(&inventory, format, &ui, out)
                 }
                 (_, Some(_)) => {
                     let _ = writeln!(err, "privr: only 'privr inspect scratch' takes a root.");
@@ -3594,7 +3648,7 @@ fn dispatch(
                 }
                 (scope, None) => {
                     let inventory = crate::platform::inventory::inspect(scope);
-                    crate::report::render_inventory(&inventory, format, out)
+                    crate::report::render_inventory(&inventory, format, &ui, out)
                 }
             };
             match rendered {
@@ -3757,6 +3811,17 @@ fn dispatch(
                                 details,
                             );
                             let _ = write!(out, "{}", rendered);
+                            let _ = writeln!(out, "Preview only. Nothing was deleted.");
+                            if preview_items.iter().any(|item| {
+                                item.selected
+                                    && item.native_handoff.is_none()
+                                    && (item.file_count > 0 || item.requires_elevation)
+                            }) {
+                                let _ = writeln!(
+                                    out,
+                                    "To clean, run the same command without --preview."
+                                );
+                            }
                         }
                     }
                     return 0;
@@ -4887,8 +4952,26 @@ mod tests {
     }
 
     #[test]
-    fn explain_overview_without_arguments_renders_scoring_model() {
-        let (code, stdout, stderr) = run_for_test(Some(Command::Explain { id: None }));
+    fn explain_without_arguments_lists_topics_and_result_words() {
+        for id in [None, Some("overview".to_owned())] {
+            let (code, stdout, stderr) = run_for_test(Some(Command::Explain { id }));
+            assert_eq!(code, 0, "stderr: {stderr}");
+            for topic in ["privacy", "residue", "shell", "storage", "posture"] {
+                assert!(stdout.contains(&format!("explain {topic}")), "{topic}");
+            }
+            for word in ["pass", "drift", "review", "unknown"] {
+                assert!(stdout.contains(&format!("\n  {word} ")), "{word}");
+            }
+            assert!(stdout.contains("never counted as passing"));
+            assert!(stdout.lines().count() <= 24, "more than one screen");
+        }
+    }
+
+    #[test]
+    fn explain_posture_renders_scoring_model() {
+        let (code, stdout, stderr) = run_for_test(Some(Command::Explain {
+            id: Some("posture".to_owned()),
+        }));
         assert_eq!(code, 0, "stderr: {stderr}");
         assert!(stdout.contains("privr Posture Model & Critical Controls"));
         assert!(stdout.contains("1. How Posture Is Calculated"));
@@ -4898,7 +4981,7 @@ mod tests {
 
     #[test]
     fn explain_topic_keywords_render_scoring_model() {
-        for topic in ["score", "posture", "critical", "overview"] {
+        for topic in ["score", "posture", "critical"] {
             let (code, stdout, stderr) = run_for_test(Some(Command::Explain {
                 id: Some(topic.to_owned()),
             }));

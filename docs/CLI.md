@@ -768,11 +768,14 @@ WinGet install into a folder chosen with `--location` is not recognized.
 
 ### Release mode
 
-Release mode reads the latest release from
-`https://api.github.com/repos/blisspixel/privr/releases/latest` with the system
-`curl` (HTTPS only, user configuration ignored) and compares its
-`vMAJOR.MINOR.PATCH` tag with the running version. A draft, pre-release, or
-malformed response is a failed observation (exit `3`), never "up to date".
+Release mode follows `https://github.com/blisspixel/privr/releases/latest` with
+the system `curl` (HTTPS only, user configuration ignored). It must end at
+`https://github.com/blisspixel/privr/releases/tag/vMAJOR.MINOR.PATCH`, and that
+version is compared with the running one. Any other address, such as a sign-in
+page or a pre-release, is a failed observation (exit `3`), never "up to date".
+When a newer release exists, or for `--format json`, it also reads that
+release's `SHA256SUMS`. Failing to read it exits `3`, unless GitHub answers that
+the file does not exist.
 
 For a two-step installation, read `privr update --check --format json`.
 For release mode only, pass the reviewed version to
@@ -784,13 +787,15 @@ or is newer than the latest release, and `1` when a newer release exists.
 
 Without `--check`, `update` does nothing when no newer release exists; it
 never downgrades. It refuses with exit `5` when the latest release does not
-publish both this platform's archive and `SHA256SUMS`. Otherwise it asks for
-confirmation (default no), naming the executable it will replace; `--yes`
-skips the prompt, and without a terminal and without `--yes` it exits `2`.
+publish `SHA256SUMS` or that file does not list this platform's archive, and with
+exit `4` when that file is malformed or lists the archive twice. Otherwise it
+asks for confirmation (default no), naming the executable it will replace;
+`--yes` skips the prompt, and without a terminal and without `--yes` it exits
+`2`.
 
-On confirmation it downloads the archive and `SHA256SUMS` into a new private
-temporary directory, from URLs built from the validated tag rather than taken
-from the response. Before anything is replaced:
+On confirmation it downloads the archive into a new private temporary directory.
+All URLs are built from the validated version, never taken from a response.
+Before anything is replaced:
 
 - `SHA256SUMS` must list the archive exactly once and be well formed;
 - the archive's SHA-256 must match that entry;
@@ -955,5 +960,5 @@ whether it is retained.
 - Sensitive values never appear in arguments, prompts, progress output, or
   errors.
 - Normal commands do not use the network. Only an explicit `privr update`
-  does: release mode contacts `api.github.com` and `github.com` through the
+  does: release mode contacts `github.com` and its download host through the
   system `curl`; source mode contacts the checkout's git remote.

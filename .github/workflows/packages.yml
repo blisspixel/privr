@@ -86,22 +86,6 @@ jobs:
           [ ! -f "$built.exe" ] || built="$built.exe"
           cp "$built" "$RUNNER_TEMP/older-${built##*/}"
           echo "OLDER_BUILD=$RUNNER_TEMP/older-${built##*/}" >> "$GITHUB_ENV"
-      - name: TEMPORARY old API address diagnostic
-        shell: bash
-        run: |
-          tls=--tlsv1.3; [ "$RUNNER_OS" != macOS ] || tls=--tlsv1.2
-          curl=curl; [ "$RUNNER_OS" = Windows ] || curl=/usr/bin/curl
-          for n in 1 2 3; do
-            for url in https://api.github.com/repos/blisspixel/privr/releases/latest https://github.com/blisspixel/privr/releases/latest; do
-              code=0
-              env -u GH_TOKEN -u GITHUB_TOKEN "$curl" --disable --proto =https --proto-redir =https $tls --fail --silent --show-error --location --retry 2 --connect-timeout 30 \
-                --head --write-out '\nstatus %{http_code} address %{url_effective}\n' "$url" > head.txt || code=$?
-              echo "== $n $url curl exit $code"
-              grep -i '^x-ratelimit\|^retry-after\|^HTTP\|^status' head.txt || true
-            done
-          done
-          git checkout -- Cargo.toml Cargo.lock
-          "$OLDER_BUILD" update --check || echo "update --check exited $?"
       - name: Install, repeat, update, uninstall
         if: runner.os != 'Windows'
         env:
@@ -118,6 +102,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./packaging/check-install.ps1 -Latest (gh release view --json tagName --jq '.tagName | ltrimstr("v")')
+
+  temporary-diagnostic:
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Published updater beside the same request
+        run: |
+          curl -fsSL https://github.com/blisspixel/privr/releases/download/v0.18.0/privr-0.18.0-x86_64-unknown-linux-musl.tar.gz | tar -xz
+          old="$(find "$PWD" -name privr -type f | head -n 1)"
+          for n in 1 2 3; do
+            code=0; "$old" update --check || code=$?
+            echo "RESULT $n published 0.18.0 exit $code"
+            code=0
+            /usr/bin/curl --disable --proto =https --proto-redir =https --tlsv1.3 --fail --silent --location --retry 2 --connect-timeout 30 --head --write-out 'http_code %{http_code}\n' https://api.github.com/repos/blisspixel/privr/releases/latest > head.txt || code=$?
+            echo "RESULT $n curl exit $code $(tr -d '\r' < head.txt | grep -i '^http_code\|^x-ratelimit-\(limit\|remaining\|used\)' | tr '\n' ' ')"
+          done
 
   homebrew:
     name: Homebrew (${{ matrix.runner }})

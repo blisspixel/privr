@@ -547,7 +547,7 @@ pub(crate) fn run_with(
         return verify_failed(err, out, "the archive does not contain the expected binary");
     }
     let reported = host.binary_version(&binary).unwrap_or_default();
-    if reported.trim() != format!("privr {}", latest) {
+    if reported.trim() != format!("privr {latest}") {
         return verify_failed(
             err,
             out,

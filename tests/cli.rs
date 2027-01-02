@@ -57,7 +57,7 @@ fn help_exposes_the_canonical_workflow() {
         .arg("--help")
         .assert()
         .success()
-        .stdout(predicate::str::contains("switch off the telemetry"))
+        .stdout(predicate::str::contains("say no to optional telemetry"))
         .stdout(predicate::str::contains("clean"))
         .stdout(predicate::str::contains("update"))
         .stdout(predicate::str::contains("check"))
@@ -521,10 +521,21 @@ fn apply_help_shows_interactive_sections_flag() {
 }
 
 #[test]
-fn explain_without_arguments_shows_scoring_and_critical_controls() {
+fn a_mistyped_command_exits_two_and_names_the_right_one() {
     let mut command = Command::cargo_bin("privr").expect("binary");
     command
-        .arg("explain")
+        .arg("chek")
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(predicate::str::contains("Did you mean 'privr check'?"));
+}
+
+#[test]
+fn explain_posture_shows_scoring_and_critical_controls() {
+    let mut command = Command::cargo_bin("privr").expect("binary");
+    command
+        .args(["explain", "posture"])
         .assert()
         .success()
         .stdout(predicate::str::contains(
@@ -541,7 +552,7 @@ fn explain_without_arguments_shows_scoring_and_critical_controls() {
 
 #[test]
 fn explain_topic_keywords_show_scoring_model() {
-    for topic in ["score", "posture", "critical", "overview"] {
+    for topic in ["score", "posture", "critical"] {
         let mut command = Command::cargo_bin("privr").expect("binary");
         command
             .args(["explain", topic])

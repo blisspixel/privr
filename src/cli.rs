@@ -10,25 +10,25 @@ pub(crate) const TOP_LEVEL_HELP: &str = "\
 
 {usage-heading} {usage}
 
-Start here:
+Start here (each asks before changing anything):
   (no command)  Check this machine and suggest the next step
-  inspect       Measure Firefox, workspace or package caches without cleanup
   tidy          Review quick cleanup and low-impact privacy fixes together
   clean         Preview and clean caches, temp files, and system leftovers  [purge]
 
 Privacy settings:
   check         Check settings without changing anything        [status, scan, audit]
-  plan          Show the exact changes apply would make         [diff]
-  apply         Apply, verify, and journal those changes        [fix, harden]
-  rollback      Undo an apply                                   [undo, restore]
   explain       Explain one setting, cleanup target, or topic
-  recommend     Suggest changes for a workload
-  simulate      Preview the posture a profile would give
-  list          List every setting this build can check
-  profiles      List, inspect, or validate privacy profiles
+  plan          Show the exact changes apply would make         [diff]
+  apply         Confirm those changes, make them, and check they took effect  [fix, harden]
+  rollback      Undo an apply                                   [undo, restore]
   history       Show past applies and cleans                    [log]
+  list          List every setting this build can check
 
-privr itself:
+More:
+  inspect       Measure Firefox, workspace or package caches without cleanup
+  recommend     Suggest changes for a workload
+  simulate      Show what check would report after a profile is applied
+  profiles      List, inspect, or validate privacy profiles
   update        Update privr to the latest version
   doctor        Diagnose this host and privr's journal storage
   version       Show build identity
@@ -36,19 +36,19 @@ privr itself:
   mcp           Run the agent server (Model Context Protocol)
 
 Options:
-{options}
+  --format <text|json>         Output format for reports (default: text)
+  --color <auto|always|never>  When to use color; overrides NO_COLOR
+  --no-input                   Never prompt; stop where approval is needed
+  --strict-journal             Refuse checks when change records cannot be stored
+  -h, --help                   Print help
+  -V, --version                Print version
 
 Examples:
-  privr                     What does this machine share?
+  privr tidy --preview      See what cleanup would remove; changes nothing
   privr check --details     See evidence for findings and review items
-  privr clean --quick       Review everyday cleanup, then confirm
-  privr clean               Include history and system cleanup where supported
-  privr apply               Fix low-friction settings, verified and reversible
   privr explain privacy     Steps to turn off optional sharing on this platform
-  privr explain <id>        Evidence and sources for one setting
-  privr check --format json Machine-readable report
 
-Run 'privr <command> --help' for details. Default profile: strict.
+Run 'privr <command> --help' for details.
 ";
 
 #[derive(Debug, Parser, Default)]
@@ -56,7 +56,7 @@ Run 'privr <command> --help' for details. Default profile: strict.
     name = "privr",
     bin_name = "privr",
     version,
-    about = "Clean your machine and switch off the telemetry. Then prove it.",
+    about = "Clean up caches, say no to optional telemetry, and check what changed",
     help_template = TOP_LEVEL_HELP
 )]
 pub struct Cli {
@@ -232,7 +232,7 @@ pub enum Command {
                         2  Error or invalid argument\n  \
                         5  Refused before observation (for example --strict-journal with unsafe storage)\n\n\
                       Examples:\n  \
-                        privr plan                       Preview strict profile changes\n  \
+                        privr plan                       Preview changes suggested for general use\n  \
                         privr plan --workload creative   Plan changes for creative/media workload\n  \
                         privr plan --section security    Preview only network and perimeter changes\n  \
                         privr plan --format json         Output planned changes as JSON"
@@ -604,6 +604,90 @@ pub enum ProfileAction {
     },
 }
 
+/// Words people try that are not commands, and the command that fits.
+const INTENTS: &[(&str, &str)] = &[
+    ("cleanup", "clean"),
+    ("delete", "clean"),
+    ("remove", "clean"),
+    ("cache", "clean"),
+    ("caches", "clean"),
+    ("settings", "check"),
+    ("privacy", "check"),
+    ("preview", "plan"),
+    ("revert", "undo"),
+    ("upgrade", "update"),
+];
+
+/// The closest candidate within a small edit distance, or none.
+pub(crate) fn nearest<'a>(
+    word: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let word: Vec<char> = word.to_lowercase().chars().collect();
+    let limit = (word.len() / 3).min(3);
+    candidates
+        .into_iter()
+        .map(|candidate| (distance(&word, &candidate.to_lowercase()), candidate))
+        .filter(|(far, _)| *far <= limit)
+        .min_by_key(|(far, _)| *far)
+        .map(|(_, candidate)| candidate)
+}
+
+/// Levenshtein distance.
+fn distance(a: &[char], b: &str) -> usize {
+    let mut row: Vec<usize> = (0..=a.len()).collect();
+    for (j, right) in b.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = j + 1;
+        for (i, left) in a.iter().enumerate() {
+            let substitute = diagonal + usize::from(*left != right);
+            diagonal = row[i + 1];
+            row[i + 1] = substitute.min(diagonal + 1).min(row[i] + 1);
+        }
+    }
+    row[a.len()]
+}
+
+/// The command a mistyped or guessed word most likely means.
+fn suggest_command(word: &str) -> Option<String> {
+    let command = <Cli as clap::CommandFactory>::command();
+    let names: Vec<&str> = command
+        .get_subcommands()
+        .filter(|sub| !sub.is_hide_set())
+        .flat_map(|sub| std::iter::once(sub.get_name()).chain(sub.get_all_aliases()))
+        .collect();
+    let close = nearest(
+        word,
+        names.iter().copied().chain(INTENTS.iter().map(|i| i.0)),
+    )?;
+    let intent = INTENTS.iter().find(|(said, _)| *said == close);
+    Some(intent.map_or(close, |(_, meant)| meant).to_owned())
+}
+
+/// A short message for an unknown top-level command. Other usage errors keep
+/// the parser's own text.
+pub fn unknown_command(error: &clap::Error) -> Option<String> {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    if error.kind() != ErrorKind::InvalidSubcommand {
+        return None;
+    }
+    // A nested group such as `privr profiles` names itself in the usage line.
+    match error.get(ContextKind::Usage) {
+        Some(ContextValue::StyledStr(usage))
+            if usage.to_string().contains("privr [OPTIONS] [COMMAND]") => {}
+        _ => return None,
+    }
+    let Some(ContextValue::String(word)) = error.get(ContextKind::InvalidSubcommand) else {
+        return None;
+    };
+    let hint = suggest_command(word)
+        .map(|name| format!(" Did you mean 'privr {name}'?"))
+        .unwrap_or_default();
+    Some(format!(
+        "privr: unknown command '{word}'.{hint}\nRun 'privr' to check this machine, or 'privr --help' to see every command."
+    ))
+}
+
 fn clean_help() -> String {
     use crate::model::residue::ResidueCategory;
     let mut help = String::from(
@@ -743,6 +827,49 @@ mod tests {
                     sub.get_name()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn grouped_help_lists_every_global_option() {
+        for arg in Cli::command().get_arguments() {
+            let long = arg.get_long().expect("global options have a long name");
+            assert!(
+                TOP_LEVEL_HELP.contains(&format!("--{long}")),
+                "help omits --{long}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_near_miss_or_plain_word_suggests_one_command() {
+        for (word, expected) in [
+            ("chek", "check"),
+            ("tidyy", "tidy"),
+            ("undoo", "undo"),
+            ("cleanup", "clean"),
+            ("delete", "clean"),
+            ("setings", "check"),
+            ("histroy", "history"),
+            ("CLEAN", "clean"),
+        ] {
+            let error = Cli::try_parse_from(["privr", word]).unwrap_err();
+            let text = unknown_command(&error).expect("an unknown command");
+            assert!(
+                text.contains(&format!("Did you mean 'privr {expected}'?")),
+                "{word}: {text}"
+            );
+        }
+        let error = Cli::try_parse_from(["privr", "zzzzzz"]).unwrap_err();
+        let text = unknown_command(&error).expect("an unknown command");
+        assert!(!text.contains("Did you mean"), "{text}");
+        assert!(text.contains("privr --help"));
+        for other in [
+            &["privr", "profiles", "lst"][..],
+            &["privr", "check", "--detail"],
+        ] {
+            let error = Cli::try_parse_from(other).unwrap_err();
+            assert!(unknown_command(&error).is_none(), "{other:?}");
         }
     }
 

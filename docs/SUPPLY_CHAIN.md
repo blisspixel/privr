@@ -178,12 +178,11 @@ an honest status statement into a broken promise at the moment someone runs it.
 Transfer security, GitHub build provenance, and independent owner-root release
 signatures answer three separate questions and are tracked separately:
 
-- **Transport posture (`curl --tlsv1.3`):** Release fetches in `privr update`
+- **Transport posture:** Release fetches in `privr update`
   pass `--disable --proto =https --proto-redir =https --tlsv1.3` to the
-  operating system's `curl`. Enforcing TLS 1.3 minimum prevents TLS 1.2
-  downgrade on modern system `curl` builds (for example, Windows 11 ships
-  `curl 8.23.0` backed by Schannel; Linux and macOS use their system OpenSSL or
-  LibreSSL builds). HTTPS with `--tlsv1.3` does **not** prove negotiated hybrid
+  operating system's `curl` on Windows and Linux, which prevents a downgrade to
+  TLS 1.2. On macOS the minimum is TLS 1.2, because the `curl 8.7.1` shipped with
+  macOS 26 fails on `--tlsv1.3`; it still negotiates TLS 1.3 with GitHub. HTTPS with `--tlsv1.3` does **not** prove negotiated hybrid
   post-quantum key exchange (`X25519MLKEM768` or `SecP384r1MLKEM1024`) on its
   own.
 - **Legacy mode (`LegacyChecksumOnly`):** Today's `privr update` validates the
@@ -220,7 +219,8 @@ signatures answer three separate questions and are tracked separately:
 Installation is a single command per platform, matching the norm for developer
 command-line tools. Two properties keep that compatible with the trust model:
 
-- **The installer is unprivileged.** It places a binary and does nothing else. It
+- **The installer is unprivileged.** It places a binary and puts its directory on
+  the user's own `PATH`, which can be declined, and does nothing else. It
   never requests elevation and never changes a system setting. `privr` requests
   elevation only at apply time, after a plan has been displayed and approved.
 - **The script is reviewable.** It is short, served from this repository so the
@@ -236,6 +236,29 @@ is present, refuse unless `gh attestation verify` succeeds. They install into a
 per-user directory and never elevate. [INSTALL.md](INSTALL.md) documents
 install, update, verification, and removal; building from source remains
 documented there.
+
+### Package managers
+
+`packaging/generate.sh VERSION` writes the Homebrew formula (`Formula/`), the
+Scoop manifest (`bucket/`) and the WinGet manifests (`packaging/winget/`) from
+the release's `SHA256SUMS`. CI regenerates them and fails on any difference, and
+`.github/workflows/packages.yml` installs, runs and removes `privr` with each
+package manager on hosted machines.
+
+After publishing, the release workflow pushes the new manifests to a branch
+named `packages/vVERSION`, and its summary prints the two commands that open
+the pull request and queue the merge. The owner runs them. The default token
+may not open pull requests in this repository, and one it opened would not
+start the required checks; a token that could do either would be a standing
+credential able to write to `main`. Until the merge, package managers offer
+the previous release.
+
+To offer `privr` in the public WinGet repository, copy `packaging/winget/` to
+`manifests/b/blisspixel/privr/VERSION/` in a fork of `microsoft/winget-pkgs`
+and open a pull request there, once per release. The first one needs the
+Microsoft contributor license agreement. Once it is public there, change the
+WinGet command that `privr update` prints (`PackageManager::update_command`) and
+the ones in [INSTALL.md](INSTALL.md) to `winget upgrade --id blisspixel.privr`.
 
 ## Update ownership
 

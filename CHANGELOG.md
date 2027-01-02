@@ -4,6 +4,40 @@ All notable changes to privr. Versions follow [Semantic Versioning](https://semv
 while the major version is 0, a minor bump may change defaults or contracts.
 What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shipped.
 
+## 0.19.1 - 2027-01-02
+
+### Security
+
+- **Windows cleanup stays inside the folder it is emptying.** In earlier
+  versions, another program running during a cleanup could lead it into deleting
+  files elsewhere, including during administrator cleanup. Update before running
+  `privr clean` on Windows, above all on a shared PC.
+
+### Changes that can affect you
+
+- On Windows, a folder that refuses new files, or that privr cannot hold safely in
+  place, is now skipped. The result says so and gives the reason.
+- `privr check --since-baseline` exits 1 when a setting differs now and the
+  baseline had not established it, for example because it was unknown. Before, it
+  exited 0 and could say that settings match policy. `--compare` now reports it too.
+
+### Improved
+
+- `privr check` explains drift and unknown in plain words, and mentions
+  `privr plan` only when privr can change something.
+- Mistyped commands, sections and IDs suggest the right one.
+- `privr explain` is one screen. The scoring model moved to
+  `privr explain posture`.
+- `privr undo` lists the settings it will restore. `privr history` no longer
+  implies that an undone change can be reversed again.
+
+### Fixed
+
+- **`privr update` works on a Mac with the `curl` that macOS includes.** Mac users on
+  0.19.0 or earlier must run the install command from the README once, because their
+  copy cannot update itself. On macOS the minimum is now TLS 1.2. Windows and Linux
+  still require TLS 1.3, and every download must still match its checksum.
+
 ## 0.19.0 - 2027-01-01
 
 ### Changes that can affect you

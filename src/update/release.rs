@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Options, SCHEMA, UpdateResult};
 use crate::cli::OutputFormat;
-use crate::platform::self_update::{self, ReplaceFailure};
+use crate::platform::self_update::{self, PackageManager, ReplaceFailure};
 
 /// Latest published release of this repository.
 const LATEST_API: &str = "https://api.github.com/repos/blisspixel/privr/releases/latest";
@@ -246,6 +246,8 @@ pub(crate) struct Running<'a> {
     pub(crate) version: &'a str,
     pub(crate) channel: &'a str,
     pub(crate) target: Option<&'a str>,
+    /// Owner of the running executable, when a package manager installed it.
+    pub(crate) managed: Option<PackageManager>,
 }
 
 #[derive(Serialize)]
@@ -346,6 +348,19 @@ pub(crate) fn run_with(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    // Before any network access: a file another tool owns is never replaced,
+    // whatever the latest release is and whatever --yes says.
+    if let Some(manager) = running.managed
+        && !options.check
+    {
+        let _ = writeln!(
+            err,
+            "privr: refusing to update: {} installed this copy and keeps track of it. Nothing was changed.\nUpdate it with: {}",
+            manager.name(),
+            manager.update_command()
+        );
+        return 5;
+    }
     let Some(current) = Version::parse(running.version) else {
         let _ = writeln!(
             err,
@@ -409,7 +424,14 @@ pub(crate) fn run_with(
     }
     if options.check {
         let code = if context.decision == ReleaseDecision::UpdateAvailable {
-            if text {
+            if text && let Some(manager) = running.managed {
+                let _ = writeln!(
+                    out,
+                    "{} installed this copy. Update it with: {}\nIts package can be a little behind the newest release.",
+                    manager.name(),
+                    manager.update_command()
+                );
+            } else if text {
                 let hint = if context.archive_published {
                     "Run privr update to install."
                 } else {
@@ -640,19 +662,19 @@ fn archive_matches(path: &Path, expected: &str) -> bool {
     sha256_hex(&bytes) == expected
 }
 
-/// Fixed HTTPS-only, TLS 1.3 minimum `curl` arguments for release fetches.
+/// Fixed HTTPS-only `curl` arguments for release fetches.
 ///
 /// `--disable` must come first: it stops curl reading a user config file that
-/// could weaken transport security or add arguments. `--tlsv1.3` prevents
-/// downgrade to TLS 1.2; HTTPS alone still does not prove negotiated hybrid
-/// post-quantum key exchange.
+/// could weaken transport security or add arguments. The TLS minimum is 1.3,
+/// or 1.2 where the system `curl` cannot require 1.3. HTTPS alone still does
+/// not prove negotiated hybrid post-quantum key exchange.
 pub(crate) const CURL_BASE_ARGS: &[&str] = &[
     "--disable",
     "--proto",
     "=https",
     "--proto-redir",
     "=https",
-    "--tlsv1.3",
+    self_update::TLS_MINIMUM.0,
     "--fail",
     "--silent",
     "--location",
@@ -662,7 +684,7 @@ pub(crate) const CURL_BASE_ARGS: &[&str] = &[
     "30",
 ];
 
-/// The operating system's `curl` with fixed, HTTPS-only, TLS 1.3 minimum arguments.
+/// The operating system's `curl` with fixed, HTTPS-only arguments.
 fn curl() -> io::Result<Command> {
     let mut command = Command::new(self_update::system_tool("curl")?);
     command
@@ -903,6 +925,7 @@ mod tests {
         version_output: String,
         replace_fails: bool,
         calls: Vec<String>,
+        managed: Option<PackageManager>,
         replaced_with: Option<Vec<u8>>,
     }
 
@@ -922,6 +945,7 @@ mod tests {
                 version_output: "privr 0.2.0\n".to_owned(),
                 replace_fails: false,
                 calls: Vec::new(),
+                managed: None,
                 replaced_with: None,
             }
         }
@@ -1012,6 +1036,7 @@ mod tests {
             version,
             channel: "release",
             target,
+            managed: host.managed,
         };
         let mut out = Vec::new();
         let mut err = Vec::new();
@@ -1161,6 +1186,45 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn a_managed_copy_is_never_replaced_and_names_the_right_command() {
+        for (manager, command) in [
+            (PackageManager::Homebrew, "brew upgrade privr"),
+            (PackageManager::Scoop, "scoop update privr"),
+            (
+                PackageManager::WinGet,
+                "winget install --manifest packaging/winget (from an updated checkout",
+            ),
+        ] {
+            let managed = || Recorded {
+                managed: Some(manager),
+                ..Recorded::default()
+            };
+            for format in [OutputFormat::Text, OutputFormat::Json] {
+                let mut host = managed();
+                let (code, stdout, stderr) =
+                    drive(&mut host, &options(false, true, true, format), "y");
+                assert_eq!(code, 5, "{stderr}");
+                assert!(stdout.is_empty(), "{stdout}");
+                assert!(stderr.contains(manager.name()), "{stderr}");
+                assert!(stderr.contains(command), "{stderr}");
+                assert!(host.calls.is_empty(), "{:?}", host.calls);
+                assert!(host.replaced_with.is_none());
+            }
+
+            let mut host = managed();
+            let (code, stdout, _) = drive(
+                &mut host,
+                &options(true, false, false, OutputFormat::Text),
+                "",
+            );
+            assert_eq!(code, 1);
+            assert!(stdout.contains(command), "{stdout}");
+            assert!(!stdout.contains("Run privr update"), "{stdout}");
+            assert_eq!(host.calls, ["fetch latest"]);
+        }
     }
 
     #[test]
@@ -1676,10 +1740,13 @@ mod tests {
     }
 
     #[test]
-    fn curl_enforces_https_only_and_tls13_minimum() {
+    fn curl_enforces_https_only_and_the_platform_tls_minimum() {
         assert_eq!(CURL_BASE_ARGS.first(), Some(&"--disable"));
-        assert!(CURL_BASE_ARGS.contains(&"--tlsv1.3"));
-        assert!(!CURL_BASE_ARGS.contains(&"--tlsv1.2"));
+        // The curl that macOS ships rejects --tlsv1.3; no other platform may
+        // accept less.
+        let macos = cfg!(target_os = "macos");
+        assert_eq!(CURL_BASE_ARGS.contains(&"--tlsv1.3"), !macos);
+        assert_eq!(CURL_BASE_ARGS.contains(&"--tlsv1.2"), macos);
         assert!(
             CURL_BASE_ARGS
                 .windows(2)

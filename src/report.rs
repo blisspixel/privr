@@ -354,7 +354,7 @@ impl ManagementSummary {
                     style::MUTED,
                     &ui.wrap(
                         "Note: whether an organization manages this device could not be \
-                         established, so machine policy settings are left unchanged.",
+                         established, so privr will not change machine policy.",
                         0,
                     )
                 )
@@ -1065,7 +1065,7 @@ impl Report {
             let next = if has_auto {
                 "Next: 'privr apply' shows the fixes and applies the ones you approve, with one admin prompt for those that need it (undo with 'privr undo'). 'privr clean --quick' previews everyday cleanup. For manual settings, run 'privr explain privacy'."
             } else {
-                "Next: these findings are read-only on this platform; run 'privr explain <id>' for details or 'privr explain privacy' for manual steps. 'privr clean --quick' previews caches."
+                "Next: privr reports these findings but will not change them. Run 'privr explain <id>' for details or 'privr explain privacy' for manual steps. 'privr clean --quick' previews caches."
             };
             out.push_str(&ui.paint_lines(style::MUTED, &ui.wrap(next, 0)));
             out.push('\n');
@@ -1334,7 +1334,7 @@ pub(crate) fn render_cleanup_preview(
         .iter()
         .any(|item| item.retained_reason.as_deref() == Some("not selected by filters"))
     {
-        "filtered selection"
+        "selected targets"
     } else {
         mode.display_name()
     };
@@ -1807,6 +1807,16 @@ pub(crate) fn purge_preview_report(
     }
 }
 
+/// Whether the retained count of a target includes whole folders that cleanup
+/// left alone, rather than only files in use.
+fn left_folders_alone(item: &crate::model::residue::ResiduePurgeItem) -> bool {
+    item.files_retained > 0
+        && item
+            .skipped_reason
+            .as_deref()
+            .is_some_and(|reason| reason != LINKED_ROOT_SKIPPED)
+}
+
 pub(crate) fn count_label<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {
     if count == 1 { singular } else { plural }
 }
@@ -1888,7 +1898,12 @@ pub(crate) fn render_purge_report(
             if skipped {
                 let mut reasons = Vec::new();
                 if item.files_retained > 0 {
-                    reasons.push(format!("{} locked", item.files_retained));
+                    let label = if left_folders_alone(item) {
+                        "locked or left alone"
+                    } else {
+                        "locked"
+                    };
+                    reasons.push(format!("{} {label}", item.files_retained));
                 }
                 if item.files_denied > 0 {
                     reasons.push(format!("{} access denied", item.files_denied));
@@ -2010,10 +2025,15 @@ pub(crate) fn render_purge_report(
     let locked: usize = report.items.iter().map(|item| item.files_retained).sum();
     let denied: usize = report.items.iter().map(|item| item.files_denied).sum();
     if locked > 0 || denied > 0 {
+        let label = if report.items.iter().any(left_folders_alone) {
+            "locked or left alone"
+        } else {
+            "locked (in use)"
+        };
         let counts = match (locked, denied) {
             (0, _) => format!("{denied} access denied"),
-            (_, 0) => format!("{locked} locked (in use)"),
-            _ => format!("{locked} locked (in use), {denied} access denied"),
+            (_, 0) => format!("{locked} {label}"),
+            _ => format!("{locked} {label}, {denied} access denied"),
         };
         let mut line = format!("Skipped: {counts}.");
         if locked > 0 {
@@ -2690,6 +2710,7 @@ pub fn render_comparison(ui: &Ui, comparison: &ReportComparison) -> String {
 pub(crate) fn render_inventory(
     report: &crate::model::inventory::Inventory,
     format: crate::OutputFormat,
+    ui: &Ui,
     out: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
     if format == crate::OutputFormat::Json {
@@ -2697,25 +2718,38 @@ pub(crate) fn render_inventory(
         return writeln!(out);
     }
     writeln!(out, "Storage estimate  |  read only")?;
+    let width = report
+        .locations
+        .iter()
+        .map(|item| item.title.len())
+        .max()
+        .unwrap_or(0);
     for item in &report.locations {
         match (item.files, item.bytes) {
             (Some(files), Some(bytes)) => writeln!(
                 out,
-                "  {}   {}  |  {files} {}",
+                "  {:<width$}   {}  |  {files} {}",
                 item.title,
                 format_byte_size(bytes),
                 if files == 1 { "file" } else { "files" }
             )?,
-            _ => writeln!(out, "  {}   {}", item.title, item.state.description())?,
+            _ => {
+                let state = match item.state {
+                    crate::model::inventory::State::Missing => "not found",
+                    state => state.description(),
+                };
+                writeln!(out, "  {:<width$}   {state}", item.title)?;
+            }
         }
     }
-    writeln!(out, "{}", report.measurement)?;
-    writeln!(out, "{}", report.guidance)
+    writeln!(out, "{}", ui.wrap(report.measurement, 0))?;
+    writeln!(out, "{}", ui.wrap(report.guidance, 0))
 }
 
 pub(crate) fn render_scratch(
     report: &crate::model::scratch::ScratchInventory,
     format: crate::OutputFormat,
+    ui: &Ui,
     out: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
     if format == crate::OutputFormat::Json {
@@ -2753,12 +2787,13 @@ pub(crate) fn render_scratch(
             item.reason.description()
         )?;
     }
-    writeln!(out, "{}", report.measurement)?;
-    writeln!(out, "{}", report.guidance)
+    writeln!(out, "{}", ui.wrap(report.measurement, 0))?;
+    writeln!(out, "{}", ui.wrap(report.guidance, 0))
 }
 
 #[cfg(test)]
 mod tests {
+    mod clarity;
     mod narration;
 
     #[cfg(target_os = "linux")]
@@ -3814,7 +3849,7 @@ mod tests {
         report.management = ManagementSummary::from_host(&host);
         let text = report.to_text(&Ui::plain(), false);
         assert!(!text.contains("managed by an organization"), "{text}");
-        assert!(!text.contains("could not be established, so machine"));
+        assert!(!text.contains("could not be established, so privr"));
         let json = serde_json::to_value(&report).expect("report serializes");
         assert_eq!(json["management"]["state"], "unmanaged");
         assert!(json["management"].get("evidence").is_none());
@@ -4936,6 +4971,19 @@ mod tests {
         // A skip is reported, and an item without one serializes as before.
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["items"][0]["skipped_reason"], LINKED_ROOT_SKIPPED);
+        // A folder that was left alone is not described as a locked file.
+        let reason = "skipped: a folder could not be held safely in place, so it was left alone";
+        let mut alone = result("t.alone", 0, Some(reason));
+        alone.files_retained = 1;
+        let report = PurgeReport {
+            items: vec![alone],
+            ..report
+        };
+        let rendered = render_purge_report(&Ui::plain(), &report, None, false);
+        let flat = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("skipped 1 locked or left alone"), "{flat}");
+        assert!(flat.contains(&format!("Some locations {reason}.")));
+        assert!(!flat.contains("locked (in use)"));
         let plain = result("t.plain", 1, None);
         assert!(
             serde_json::to_value(&plain)

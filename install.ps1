@@ -7,7 +7,7 @@
 # verifies the GitHub artifact attestation when an authenticated `gh` is
 # available, copies privr.exe to %LOCALAPPDATA%\Programs\privr, and adds that
 # directory to the user PATH once. It never asks for administrator rights and
-# changes no system setting. It contacts only api.github.com and github.com
+# changes no system setting. It contacts only github.com
 # (and, through `gh`, the attestation service).
 #
 # Environment:
@@ -56,9 +56,12 @@ function Install-Privr {
     if ($version) {
         $version = $version.TrimStart('v')
     } else {
-        $headers = @{ Accept = 'application/vnd.github+json' }
-        $release = Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "https://api.github.com/repos/$repo/releases/latest"
-        $version = ([string] $release.tag_name).TrimStart('v')
+        # This page redirects to the latest release. Unlike the API, it has no
+        # small hourly limit shared by everyone behind one address.
+        $response = (Invoke-WebRequest -UseBasicParsing -Method Head -Uri "https://github.com/$repo/releases/latest").BaseResponse
+        # Windows PowerShell and PowerShell 7 name the final address differently.
+        $final = if ($response.ResponseUri) { $response.ResponseUri } else { $response.RequestMessage.RequestUri }
+        $version = ([string] $final -split '/')[-1].TrimStart('v')
     }
     if ($version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
         throw "'$version' is not a release version (MAJOR.MINOR.PATCH)"

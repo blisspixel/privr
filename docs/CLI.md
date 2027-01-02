@@ -85,8 +85,9 @@ merely to turn an unreadable result green.
 Start with `privr` for a summary. It lists drift and unknown results, groups
 manual reviews and keeps exclusions separate from passing checks. In a
 terminal it then says "No changes made" and lists numbered next steps, one
-per line, showing only those that apply: review cleanup and fixes together,
-preview privacy changes, preview everyday cleanup, see check details, and an
+per line, showing only those that apply: when privr can change a setting,
+review cleanup and fixes together or preview privacy changes; then preview
+everyday cleanup, see check details, and an
 advanced thorough cleanup. Every choice still previews and asks before any
 change. Enter, end of input, unknown text and ambiguous words such as `clean`
 select nothing. The earlier letters (`b`, `d`, `c`, `e`, `t`) still select
@@ -123,7 +124,7 @@ It never reads clipboard contents or assumes which mode was saved.
 
 ## `explain`
 
-Running `privr explain` without arguments (or with topic keywords `score`, `posture`, `critical`, `overview`) renders an educational walkthrough explaining:
+Running `privr explain` without arguments (or with `overview`) lists the topics and what each check result means. `privr explain posture` (or `score`, `critical`) renders an educational walkthrough explaining:
 - exact posture scoring math (`Compliant Controls / Evaluated Controls`);
 - the five orthogonal posture dimensions;
 - the four operational friction tiers;
@@ -327,7 +328,9 @@ Use `--exclude dev` to keep packages for offline use. Repeat the option
 for additional categories or exact quick IDs. Unknown exclusions refuse
 before scanning. Only nonempty, unskipped targets enter approval.
 Targets are scanned on a few worker threads, so one slow target such as a
-large Temp folder no longer delays the rest.
+large Temp folder no longer delays the rest. On Linux and macOS each target
+also shares its folders between up to eight threads, because a cold scan
+mostly waits on storage.
 
 After approval `tidy` does not scan the approved targets again. It confirms
 that each cache root still resolves where expected and that the reviewed
@@ -623,7 +626,10 @@ partial totals and exits `4`; MCP returns the same partial report with
 `isError: true`. Cleanup removes everything it can. Files that are locked by
 a running application or deny access are skipped, counted per target, and
 summarized (`Skipped: N locked (in use), M access denied`); they do not stop the
-run or fail it, and cleanup never kills applications or bypasses locks. A target
+run or fail it, and cleanup never kills applications or bypasses locks. On
+Windows, a folder that cannot be held safely in place while it is emptied is
+left alone, counted once, and explained in `skipped_reason`, including when the
+disk is too full to create the empty file that holds it. A target
 that cannot be processed at all is reported as failed, later targets still run,
 and the run exits `4`. A failed progress-journal write stops later targets.
 Failure to prepare the journal refuses cleanup before deletion (exit `5`).
@@ -746,6 +752,12 @@ It runs in one of two modes:
   never depends on where the binary happens to live.
 
 `--format json` reports carry `"mode": "source"` or `"mode": "release"`.
+
+A copy installed by Homebrew, Scoop or WinGet belongs to that package manager.
+`update` refuses to replace it with exit `5`, before any network access, and
+prints the command to use instead. `update --check` still reports the latest
+release. The package manager is recognized by where the running binary is. A
+WinGet install into a folder chosen with `--location` is not recognized.
 
 ### Release mode
 

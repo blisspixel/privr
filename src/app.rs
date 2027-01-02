@@ -2578,10 +2578,18 @@ fn dispatch(
             let transaction_id = match transaction_id {
                 Some(id) => id,
                 None => {
-                    let transactions = crate::journal::list_transactions_in(journal_dir);
-                    match transactions.iter().rfind(|tx| !tx.operations.is_empty()) {
-                        Some(tx) => tx.transaction_id.clone(),
-                        None => {
+                    let history = crate::journal::History::read_in(journal_dir);
+                    let transactions = &history.transactions;
+                    match history.latest_reversible() {
+                        Ok(Some(tx)) => tx.transaction_id.clone(),
+                        Err(unreadable) => {
+                            let _ = writeln!(
+                                err,
+                                "privr: cannot tell which change is the latest. Transaction record '{unreadable}' cannot be read: it is damaged, or a newer privr wrote it. Nothing was undone. Undo it with the privr that wrote it, or choose a change from privr history and run privr rollback ID."
+                            );
+                            return 5;
+                        }
+                        Ok(None) => {
                             if transactions.is_empty() {
                                 let _ = writeln!(
                                     err,
@@ -2944,6 +2952,10 @@ fn dispatch(
                     Ok(count) => match format {
                         OutputFormat::Text => {
                             let _ = writeln!(out, "Purged {count} transaction history record(s).");
+                            let history = crate::journal::History::read_in(journal_dir);
+                            if let Some(notice) = history.unreadable_notice() {
+                                let _ = writeln!(err, "privr: {notice}. Not purged.");
+                            }
                             0
                         }
                         OutputFormat::Json => {
@@ -2960,10 +2972,16 @@ fn dispatch(
                     }
                 }
             } else {
-                let txs = crate::journal::list_transactions_in(journal_dir);
+                let history = crate::journal::History::read_in(journal_dir);
+                let txs = &history.transactions;
                 match format {
                     OutputFormat::Text => {
-                        if txs.is_empty() {
+                        if let Some(notice) = history.unreadable_notice() {
+                            let _ = writeln!(out, "{notice}\n");
+                        }
+                        if txs.is_empty() && !history.unreadable.is_empty() {
+                            let _ = writeln!(out, "No other transactions are recorded.");
+                        } else if txs.is_empty() {
                             let _ = writeln!(
                                 out,
                                 "No transaction history found. No changes have been applied yet."
@@ -3063,7 +3081,12 @@ fn dispatch(
                                     ui.paint(crate::ui::style::MUTED, &meta)
                                 );
                             }
-                            if txs.iter().any(|tx| !tx.operations.is_empty()) {
+                            if let Err(unreadable) = history.latest_reversible() {
+                                let _ = writeln!(
+                                    out,
+                                    "'{unreadable}' may be the most recent change. To reverse another: privr rollback ID"
+                                );
+                            } else if txs.iter().any(|tx| !tx.operations.is_empty()) {
                                 let _ = writeln!(
                                     out,
                                     "To reverse the most recent changes: privr rollback"
@@ -3079,6 +3102,9 @@ fn dispatch(
                     OutputFormat::Json => {
                         if serde_json::to_writer_pretty(&mut *out, &txs).is_ok() {
                             let _ = writeln!(out);
+                        }
+                        if let Some(notice) = history.unreadable_notice() {
+                            let _ = writeln!(err, "privr: {notice}");
                         }
                     }
                 }
@@ -5504,6 +5530,108 @@ desired = "disabled"
     }
 
     #[test]
+    fn an_unreadable_newest_record_stops_undo_without_an_id_and_shows_in_history() {
+        let id = |nanos: u32| format!("{nanos:020}-apply-1");
+        let run_command = |directory: &std::path::Path, format, command| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = run_with_journal_dir(
+                Cli {
+                    color: crate::cli::ColorWhen::Never,
+                    format,
+                    no_input: true,
+                    strict_journal: false,
+                    command: Some(command),
+                },
+                &mut out,
+                &mut err,
+                directory,
+            );
+            (
+                code,
+                String::from_utf8(out).unwrap(),
+                String::from_utf8(err).unwrap(),
+            )
+        };
+        // Without consent undo stops after choosing a transaction, exit 2, so
+        // this never reaches the machine the test runs on.
+        let undo = || Command::Rollback {
+            transaction_id: None,
+            sections: Vec::new(),
+            yes: false,
+            elevate: false,
+            elevated_output: None,
+        };
+        let history = || Command::History {
+            purge: false,
+            yes: false,
+        };
+        let directory = crate::journal::TestDirectory::new();
+        crate::journal::save_transaction_in(
+            &directory.0,
+            &crate::journal::TransactionJournal {
+                schema: crate::journal::JOURNAL_SCHEMA,
+                cleanup: None,
+                transaction_id: id(200),
+                timestamp: "2026-10-01T00:00:00Z".to_owned(),
+                platform: "linux".to_owned(),
+                profile: "baseline".to_owned(),
+                operations: vec![crate::journal::OperationJournal {
+                    control_id: "test".to_owned(),
+                    target_key: "test".to_owned(),
+                    preimage: None,
+                    postimage: crate::model::evidence::RawValue::u32(0),
+                    verified: true,
+                    created: None,
+                }],
+            },
+        )
+        .unwrap();
+
+        let older = directory.0.join(format!("{}.json", id(100)));
+        std::fs::write(&older, "{").unwrap();
+        let (code, _, err) = run_command(&directory.0, OutputFormat::Text, undo());
+        assert_eq!(code, 2, "an older unreadable record does not stop undo");
+        assert!(err.contains(&id(200)), "{err}");
+        std::fs::remove_file(older).unwrap();
+
+        for (name, content) in [
+            (
+                id(300),
+                r#"{"schema":1,"operations":[{"preimage":{"kind":"new"}}]}"#,
+            ),
+            ("copied".to_owned(), "{"),
+        ] {
+            let newest = directory.0.join(format!("{name}.json"));
+            std::fs::write(&newest, content).unwrap();
+            let (code, out, err) = run_command(&directory.0, OutputFormat::Text, undo());
+            assert_eq!(code, 5, "{out}{err}");
+            assert!(err.contains(&name), "{err}");
+
+            let (code, out, _) = run_command(&directory.0, OutputFormat::Text, history());
+            assert_eq!(code, 0);
+            assert!(out.contains(&name) && out.contains(&id(200)), "{out}");
+            let (code, out, err) = run_command(&directory.0, OutputFormat::Json, history());
+            assert_eq!(code, 0);
+            let listed: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(listed.as_array().unwrap().len(), 1);
+            assert!(err.contains(&name), "{err}");
+            std::fs::remove_file(newest).unwrap();
+        }
+
+        // With nothing else recorded, history is not reported as empty.
+        let only = crate::journal::TestDirectory::new();
+        std::fs::write(only.0.join(format!("{}.json", id(300))), "{").unwrap();
+        let (code, _, err) = run_command(&only.0, OutputFormat::Text, undo());
+        assert_eq!(code, 5);
+        assert!(err.contains(&id(300)) && !err.contains("is empty"), "{err}");
+        let (_, out, _) = run_command(&only.0, OutputFormat::Text, history());
+        assert!(
+            out.contains(&id(300)) && !out.contains("No changes have been applied"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn rollback_without_id_skips_clean_transactions_to_find_revertible_apply() {
         let directory = crate::journal::TestDirectory::new();
         let apply_tx = crate::journal::TransactionJournal {
@@ -5525,6 +5653,7 @@ desired = "disabled"
                     vec![0, 0, 0, 0],
                 ),
                 verified: true,
+                created: None,
             }],
         };
         let clean_tx = crate::journal::TransactionJournal {
@@ -5795,6 +5924,7 @@ desired = "disabled"
                         b"PARTICIPATE=\"no\"\n".to_vec(),
                     ),
                     verified: true,
+                    created: None,
                 },
                 crate::journal::OperationJournal {
                     control_id: "second.control".to_owned(),
@@ -5805,6 +5935,7 @@ desired = "disabled"
                         b"/home/secret-user".to_vec(),
                     ),
                     verified: true,
+                    created: None,
                 },
             ],
         };
@@ -5849,6 +5980,7 @@ desired = "disabled"
                     vec![0, 0, 0, 0],
                 ),
                 verified: true,
+                created: None,
             }],
         };
         crate::journal::save_transaction_in(&directory.0, &transaction).expect("save");
@@ -6435,6 +6567,7 @@ desired = "disabled"
             preimage: None,
             postimage: crate::model::evidence::RawValue::u32(0),
             verified: true,
+            created: None,
         };
         let op2 = crate::journal::OperationJournal {
             control_id: "test.control.second".to_owned(),
@@ -6442,6 +6575,7 @@ desired = "disabled"
             preimage: None,
             postimage: crate::model::evidence::RawValue::u32(0),
             verified: true,
+            created: None,
         };
         let ops = [&op1, &op2];
 

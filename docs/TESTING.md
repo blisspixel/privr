@@ -248,7 +248,8 @@ program, and undo:
   registry write to a process with a kernel trace.
 - `settings_linux.py` covers the GNOME and KDE settings in a throwaway session
   with real dconf, gsettings and kwriteconfig6. It is safe to run locally
-  without `--machine`.
+  without `--machine`. `--older` names a published privr whose changes this one
+  must undo.
 - `running_services.py` edits NetworkManager and Avahi with and without a
   restart, and compares check with what each daemon is doing.
 - `check_macos.py` runs check in a sandbox that kills the process at its first

@@ -648,6 +648,7 @@ impl Toggle {
             target_key: crate::platform::windows::registry::key(&self.target),
             preimage,
             postimage: postimage.clone(),
+            created: None,
         })?;
         if let Err(code) = ctx.registry.store(&self.target, Some(&postimage)) {
             if code == 5 {
@@ -674,13 +675,7 @@ impl Toggle {
         let preimage = &op.preimage;
         let postimage = &op.postimage;
         let current = ctx.registry.read(&self.target, self.source(ctx.host));
-        if !op.verified
-            && match (&current, preimage) {
-                (Evidence::Present { value, .. }, Some(expected)) => value == expected,
-                (Evidence::Absent { .. }, None) => true,
-                _ => false,
-            }
-        {
+        if op.never_took_effect(&current) {
             return Ok(false);
         }
         let current_matches = match current {
@@ -917,6 +912,7 @@ impl StringToggle {
             target_key: crate::platform::windows::registry::key(&self.target),
             preimage,
             postimage: postimage.clone(),
+            created: None,
         })?;
         if let Err(code) = ctx.registry.store(&self.target, Some(&postimage)) {
             return Err(format!("Registry write failed with error code {code}"));
@@ -937,13 +933,7 @@ impl StringToggle {
         let preimage = &op.preimage;
         let postimage = &op.postimage;
         let current = ctx.registry.read(&self.target, ManagementSource::User);
-        if !op.verified
-            && match (&current, preimage) {
-                (Evidence::Present { value, .. }, Some(expected)) => value == expected,
-                (Evidence::Absent { .. }, None) => true,
-                _ => false,
-            }
-        {
+        if op.never_took_effect(&current) {
             return Ok(false);
         }
         let current_matches = match current {

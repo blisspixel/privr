@@ -11,8 +11,8 @@ use crate::model::outcome::{Exception, Outcome, Remediation, Support};
 use crate::platform::linux::evidence::{Reader, Target};
 use crate::platform::linux::exposure::{
     Activity, AvahiFiles, ExposureRecords, GSettingsKey, GSettingsRecord, KdeFeedbackFiles,
-    LayerBody, NmFiles, NmRuntime, NmRuntimeRecord, PopconFiles, ResolvedRecord, ThumbnailRecord,
-    text_file,
+    LayerBody, NmFiles, NmRuntime, NmRuntimeRecord, PopconFiles, ResolvedRecord, StoredBool,
+    ThumbnailRecord, text_file,
 };
 use crate::platform::linux::systemd::ConfigurationFamily;
 use serde::Deserialize;
@@ -257,9 +257,17 @@ fn into_exposure_records(exposure: FixtureExposure) -> ExposureRecords {
                     GSettingsRecord::Unreadable(uncertainty)
                 }
             };
+            // A fixture's value is the one the user stored.
+            let gsettings_stored = match rec {
+                GSettingsRecord::Value { enabled, .. } => {
+                    BTreeMap::from([(key.into(), StoredBool::Value(enabled))])
+                }
+                _ => BTreeMap::new(),
+            };
             gsettings.insert(key.into(), rec);
             ExposureRecords {
                 gsettings,
+                gsettings_stored,
                 ..ExposureRecords::default()
             }
         }

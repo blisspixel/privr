@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use super::exposure::{
     self, Activity, AvahiFiles, ExposureRecords, GSettingsKey, GSettingsRecord, KdeFeedbackFiles,
-    NmFiles, NmRuntimeRecord, PopconFiles, ResolvedRecord, ThumbnailRecord,
+    NmFiles, NmRuntimeRecord, PopconFiles, ResolvedRecord, StoredBool, ThumbnailRecord,
 };
 use super::systemd::{self, ConfigurationEvidence, ConfigurationFamily};
 use crate::engine::evaluate::Uncertainty;
@@ -257,10 +257,12 @@ impl Reader {
         }
     }
 
-    pub fn gsettings_unset(&self, key: GSettingsKey) -> bool {
+    /// The user's own stored value, apart from any administrator default.
+    /// `None` when it cannot be told apart.
+    pub fn gsettings_stored(&self, key: GSettingsKey) -> Option<StoredBool> {
         match self {
-            Self::Live => exposure::read_live_gsettings_unset(key),
-            Self::Recorded(recording) => recording.exposure.gsettings_unset.contains(&key),
+            Self::Live => exposure::read_live_gsettings_stored(key),
+            Self::Recorded(recording) => recording.exposure.gsettings_stored.get(&key).copied(),
         }
     }
 

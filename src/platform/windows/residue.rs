@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use filepath::FilePath;
 
@@ -1229,22 +1229,21 @@ fn path_has_reparse_component(path: &Path) -> bool {
 }
 
 #[cfg(test)]
-type PinHook = Box<dyn FnMut(&Path)>;
+type PinHook = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
 
 #[cfg(test)]
 thread_local! {
     /// Test hook run right after a directory is pinned, before it is listed.
+    /// Helper threads take it over from the thread that starts them.
     static AFTER_PIN: std::cell::RefCell<Option<PinHook>> =
         const { std::cell::RefCell::new(None) };
 }
 
 fn after_pin(_path: &Path) {
     #[cfg(test)]
-    AFTER_PIN.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().as_mut() {
-            hook(_path);
-        }
-    });
+    if let Some(hook) = AFTER_PIN.with(|hook| hook.borrow().clone()) {
+        hook(_path);
+    }
 }
 
 /// Recursively scans a path counting files and bytes without following reparse points or symlinks.
@@ -1442,6 +1441,36 @@ pub fn inspect_target(
     }
 }
 
+/// Threads that may empty separate folders at once. Deleting is bound by the
+/// file system, so more than a few only adds contention.
+const MAX_PURGE_THREADS: usize = 4;
+
+/// What stays the same for every folder of one target.
+struct Walk<'a> {
+    target_root: &'a Path,
+    filter: Option<FileFilter>,
+    recurse_filter: Option<fn(&Path) -> bool>,
+    cancellation: &'a crate::platform::cancellation::Cancellation,
+    /// Set when a thread panics, so that the others stop too.
+    failed: AtomicBool,
+}
+
+impl Walk<'_> {
+    fn stopped(&self) -> bool {
+        self.cancellation.requested() || self.failed.load(Ordering::SeqCst)
+    }
+}
+
+struct StopOthersOnPanic<'a>(&'a AtomicBool);
+
+impl Drop for StopOthersOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 /// Recursively removes files and empty directories within a target, handling locked files cleanly.
 ///
 /// A resolved root reached through a junction, symlink, or other reparse
@@ -1472,15 +1501,19 @@ fn purge_path(
     };
     if meta.is_dir() {
         return match HeldFolder::open(path) {
-            Ok(folder) => purge_folder(
-                path,
-                folder,
-                filter,
-                recurse_filter,
-                is_target_root,
-                max_depth,
-                cancellation,
-            ),
+            Ok(folder) => {
+                let walk = Walk {
+                    target_root: path,
+                    filter,
+                    recurse_filter,
+                    cancellation,
+                    failed: AtomicBool::new(false),
+                };
+                let threads = std::thread::available_parallelism()
+                    .map_or(1, std::num::NonZero::get)
+                    .min(MAX_PURGE_THREADS);
+                purge_folder(&walk, folder, is_target_root, max_depth, threads)
+            }
             Err(error) => left_alone(&error),
         };
     }
@@ -1547,16 +1580,23 @@ fn purge_file(path: &Path, rel_dir: &Path, filter: Option<FileFilter>) -> Purged
 /// Empty a held folder. The listing only suggests names: whatever it says is
 /// checked again once the folder is guarded, and nothing is deleted before.
 /// A folder that cannot be guarded is left alone and counted as not cleaned.
+///
+/// Subfolders come after the files, while this folder is still held and
+/// guarded.
 fn purge_folder(
-    target_root: &Path,
+    walk: &Walk<'_>,
     folder: HeldFolder,
-    filter: Option<FileFilter>,
-    recurse_filter: Option<fn(&Path) -> bool>,
     is_target_root: bool,
     max_depth: usize,
-    cancellation: &crate::platform::cancellation::Cancellation,
+    threads: usize,
 ) -> Purged {
-    if cancellation.requested() {
+    let &Walk {
+        target_root,
+        filter,
+        recurse_filter,
+        ..
+    } = walk;
+    if walk.stopped() {
         return Purged::default();
     }
     if max_depth == 0 {
@@ -1574,8 +1614,9 @@ fn purge_folder(
 
     let rel_dir = path.strip_prefix(target_root).unwrap_or(Path::new(""));
     let mut guard: Option<Guard> = None;
+    let mut subfolders = Vec::new();
     for entry in entries {
-        if cancellation.requested() {
+        if walk.stopped() {
             break;
         }
         let entry = match entry {
@@ -1637,23 +1678,19 @@ fn purge_folder(
         if leftover {
             let _ = fs::remove_file(&entry_path);
         } else if descend {
-            let more = match HeldFolder::open_in(&folder.real, &entry_path) {
-                Ok(child) => purge_folder(
-                    target_root,
-                    child,
-                    filter,
-                    recurse_filter,
-                    false,
-                    max_depth - 1,
-                    cancellation,
-                ),
-                Err(error) => left_alone(&error),
-            };
-            totals.add(more);
+            subfolders.push(entry_path);
         } else {
             totals.add(purge_file(&entry_path, rel_dir, filter));
         }
     }
+
+    totals.add(purge_subfolders(
+        walk,
+        &folder,
+        &subfolders,
+        max_depth - 1,
+        threads,
+    ));
 
     // Closing the guard deletes it, and releasing the pin lets the now-empty
     // folder itself be removed.
@@ -1664,7 +1701,7 @@ fn purge_folder(
     // rules. In particular, installers may rely on empty Temp folders.
     // Otherwise the caller guards the parent, so this name cannot lead
     // elsewhere, and removing a directory never follows a junction.
-    if !cancellation.requested()
+    if !walk.stopped()
         && !is_target_root
         && filter.is_none()
         && totals.retained == 0
@@ -1673,6 +1710,63 @@ fn purge_folder(
         let _ = fs::remove_dir(&path);
     }
     totals
+}
+
+/// Empty the subfolders of a folder that the caller keeps held and guarded
+/// until this returns. The first level with several of them is split between
+/// threads, and everything below it stays on the thread that took it. Every
+/// subfolder goes through the same checks on any thread.
+fn purge_subfolders(
+    walk: &Walk<'_>,
+    parent: &HeldFolder,
+    subfolders: &[PathBuf],
+    max_depth: usize,
+    threads: usize,
+) -> Purged {
+    let workers = threads.min(subfolders.len());
+    let threads_below = if workers > 1 { 1 } else { threads };
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let _stop = StopOthersOnPanic(&walk.failed);
+        let mut totals = Purged::default();
+        while !walk.stopped() {
+            let Some(path) = subfolders.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                break;
+            };
+            totals.add(match HeldFolder::open_in(&parent.real, path) {
+                Ok(child) => purge_folder(walk, child, false, max_depth, threads_below),
+                Err(error) => left_alone(&error),
+            });
+        }
+        totals
+    };
+    if workers <= 1 {
+        return work();
+    }
+    std::thread::scope(|scope| {
+        let mut helpers = Vec::new();
+        for _ in 1..workers {
+            #[cfg(test)]
+            let hook = AFTER_PIN.with(|hook| hook.borrow().clone());
+            let helper = std::thread::Builder::new().spawn_scoped(scope, || {
+                #[cfg(test)]
+                AFTER_PIN.with(|own| *own.borrow_mut() = hook);
+                work()
+            });
+            // Without a helper, the other threads empty its share.
+            let Ok(helper) = helper else { break };
+            helpers.push(helper);
+        }
+        let mut totals = work();
+        for helper in helpers {
+            match helper.join() {
+                Ok(more) => totals.add(more),
+                // A partial count must never pass for a finished cleanup.
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        totals
+    })
 }
 
 /// Executes the purge operation for a single target spec.
@@ -1864,6 +1958,7 @@ pub fn execute_volume_trim(drive_letter: char) -> TrimStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
     fn counts(totals: Purged) -> (usize, u64, usize, usize) {
         (totals.removed, totals.bytes, totals.retained, totals.denied)
@@ -2296,8 +2391,8 @@ mod tests {
         fs::write(victim.join("f.bin"), b"cache").expect("write cache file");
         fs::write(outside.join("keep.bin"), b"keep").expect("write keep file");
 
-        let rename_results = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let swapped = std::rc::Rc::new(std::cell::Cell::new(false));
+        let rename_results = Arc::new(Mutex::new(Vec::new()));
+        let swapped = Arc::new(AtomicBool::new(false));
         {
             let victim = victim.clone();
             let root = root.clone();
@@ -2305,7 +2400,7 @@ mod tests {
             let rename_results = rename_results.clone();
             let swapped = swapped.clone();
             AFTER_PIN.with(|hook| {
-                *hook.borrow_mut() = Some(Box::new(move |path: &Path| {
+                *hook.borrow_mut() = Some(Arc::new(move |path: &Path| {
                     if path != victim {
                         return;
                     }
@@ -2314,14 +2409,14 @@ mod tests {
                     // checked it and before it is listed.
                     let moved = root.join("x-moved");
                     let renamed = fs::rename(&victim, &moved);
-                    rename_results.borrow_mut().push(renamed.is_ok());
+                    rename_results.lock().unwrap().push(renamed.is_ok());
                     if renamed.is_ok() {
                         make_junction(&victim, &outside);
-                        swapped.set(true);
+                        swapped.store(true, Ordering::SeqCst);
                     }
                     // Renaming the pinned parent must fail as well.
                     let parent_renamed = fs::rename(&root, root.with_file_name("root-moved"));
-                    rename_results.borrow_mut().push(parent_renamed.is_ok());
+                    rename_results.lock().unwrap().push(parent_renamed.is_ok());
                 }));
             });
         }
@@ -2334,15 +2429,15 @@ mod tests {
             "a junction swapped in mid-walk must never lead deletion outside the root"
         );
         assert_eq!(
-            *rename_results.borrow(),
+            *rename_results.lock().unwrap(),
             vec![false, false],
             "pinned directories on the walk path must not be renamable"
         );
-        assert!(!swapped.get());
+        assert!(!swapped.load(Ordering::SeqCst));
         assert_eq!(removed, 1);
         assert!(!victim.join("f.bin").exists());
 
-        if swapped.get() {
+        if swapped.load(Ordering::SeqCst) {
             let _ = fs::remove_dir(&victim);
         }
         let _ = fs::remove_dir_all(&base);
@@ -2591,15 +2686,15 @@ mod tests {
         let sub = root.join("sub");
         fs::create_dir_all(&sub).expect("folders");
         fs::write(sub.join("a.bin"), b"cache").expect("cache");
-        let cancel = std::rc::Rc::new(no_cancel());
-        let guards = std::rc::Rc::new(std::cell::Cell::new(0));
+        let cancel = no_cancel();
+        let guards = Arc::new(AtomicUsize::new(0));
         {
             let (cancel, guards) = (cancel.clone(), guards.clone());
             let (root, sub) = (root.clone(), sub.clone());
             AFTER_PIN.with(|hook| {
-                *hook.borrow_mut() = Some(Box::new(move |path: &Path| {
+                *hook.borrow_mut() = Some(Arc::new(move |path: &Path| {
                     if path == sub {
-                        guards.set(names_in(&root).len() - 1);
+                        guards.store(names_in(&root).len() - 1, Ordering::SeqCst);
                         cancel.cancel();
                     }
                 }));
@@ -2607,7 +2702,11 @@ mod tests {
         }
         let totals = purge_path(&root, None, None, true, MAX_DEPTH, &cancel);
         AFTER_PIN.with(|hook| *hook.borrow_mut() = None);
-        assert_eq!(guards.get(), 1, "the parent was guarded when it stopped");
+        assert_eq!(
+            guards.load(Ordering::SeqCst),
+            1,
+            "the parent was guarded when it stopped"
+        );
         assert_eq!(totals, (0, 0, 0, 0));
         assert_eq!(names_in(&root), ["sub"]);
         assert_eq!(names_in(&sub), ["a.bin"]);
@@ -2635,7 +2734,8 @@ mod tests {
         assert_eq!(names_in(&there), ["sub"], "the refused guard is gone");
         // Cleanup skips such a folder and reports it.
         fs::write(there.join("keep.bin"), b"keep").expect("keep");
-        let totals = purge_folder(&there, mixed, None, None, true, MAX_DEPTH, &no_cancel());
+        let cancel = no_cancel();
+        let totals = purge_folder(&walk(&there, None, &cancel), mixed, true, MAX_DEPTH, 1);
         assert_eq!(counts(totals), (0, 0, 1, 0));
         assert_eq!(totals.left_alone, Some(LeftAlone::NotHeld));
         assert_eq!(names_in(&there), ["keep.bin", "sub"]);
@@ -2801,6 +2901,252 @@ mod tests {
         assert_eq!(totals, (0, 0, 0, 0));
         let after = fs::metadata(&root).expect("metadata").modified().unwrap();
         assert_eq!(before, after);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A walk that enters every folder.
+    fn walk<'a>(
+        root: &'a Path,
+        filter: Option<FileFilter>,
+        cancellation: &'a crate::platform::cancellation::Cancellation,
+    ) -> Walk<'a> {
+        Walk {
+            target_root: root,
+            filter,
+            recurse_filter: Some(|_| true),
+            cancellation,
+            failed: AtomicBool::new(false),
+        }
+    }
+
+    fn purge_on(threads: usize, walk: &Walk<'_>) -> Purged {
+        let folder = HeldFolder::open(walk.target_root).expect("held");
+        purge_folder(walk, folder, true, MAX_DEPTH, threads)
+    }
+
+    fn set_hook(hook: impl Fn(&Path) + Send + Sync + 'static) {
+        AFTER_PIN.with(|own| *own.borrow_mut() = Some(Arc::new(hook)));
+    }
+
+    fn clear_hook() {
+        AFTER_PIN.with(|own| *own.borrow_mut() = None);
+    }
+
+    /// Folders of small files, as `root/d<folder>/<file>.bin`.
+    fn fill(root: &Path, folders: usize, files: usize) {
+        for folder in 0..folders {
+            let dir = root.join(format!("d{folder}"));
+            fs::create_dir_all(&dir).expect("folder");
+            for file in 0..files {
+                fs::write(dir.join(format!("{file}.bin")), b"cache").expect("file");
+            }
+        }
+    }
+
+    fn files_under(path: &Path) -> (usize, u64) {
+        scan_path(path, None, None, true, MAX_DEPTH)
+    }
+
+    #[test]
+    fn several_threads_count_exactly_what_one_thread_counts() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = fresh_base("same-counts");
+        let mut results = Vec::new();
+        for threads in [1, MAX_PURGE_THREADS] {
+            let root = base.join(format!("root-{threads}"));
+            // One folder alone at the top, so the split happens below it.
+            let top = root.join("only");
+            fill(&top, 24, 20);
+            let mut held = Vec::new();
+            for folder in 0..24 {
+                let dir = top.join(format!("d{folder}"));
+                fs::create_dir_all(dir.join("deep")).expect("folder");
+                fs::write(dir.join("deep").join("a.bin"), b"deep").expect("file");
+                if folder % 2 == 1 {
+                    // Two names for one file, in folders emptied together.
+                    let other = top.join(format!("d{}", folder - 1));
+                    fs::hard_link(other.join("7.bin"), dir.join("linked.bin")).expect("link");
+                    let protected = other.join("9.bin");
+                    fs::hard_link(&protected, dir.join("protected.bin")).expect("link");
+                    let mut permissions = fs::metadata(&protected).expect("meta").permissions();
+                    permissions.set_readonly(true);
+                    fs::set_permissions(&protected, permissions).expect("protect");
+                }
+                if folder % 5 == 0 {
+                    let lock = fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(FILE_SHARE_READ)
+                        .open(dir.join("3.bin"))
+                        .expect("lock");
+                    held.push(lock);
+                }
+            }
+            let refusing = top.join("d23");
+            refuse_new_files(&refusing);
+            let (files, bytes) = files_under(&root);
+            let cancel = no_cancel();
+            let totals = purge_on(threads, &walk(&root, None, &cancel));
+            allow_new_files(&refusing);
+            drop(held);
+            let (left, left_bytes) = files_under(&root);
+            assert_eq!(totals.removed, files - left);
+            assert_eq!(totals.bytes, bytes - left_bytes);
+            assert_eq!(totals.left_alone, Some(LeftAlone::NotHeld));
+            // Protected pairs and locked files hold their folders in place.
+            assert_eq!(names_in(&top).len(), 24);
+            assert!(!top.join("d0").join("deep").exists());
+            results.push(totals);
+        }
+        assert_eq!(results[0], results[1]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_parent_stays_held_and_guarded_until_every_thread_is_done() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = fresh_base("parent-held");
+        let root = base.join("root");
+        fill(&root, 16, 1);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        // Two threads meet here each time, so this proves that they overlap.
+        let meet = Arc::new(std::sync::Barrier::new(2));
+        set_hook({
+            let (seen, root) = (seen.clone(), root.clone());
+            move |path| {
+                if path == root {
+                    return;
+                }
+                meet.wait();
+                let guarded = names_in(&root)
+                    .iter()
+                    .any(|name| name.starts_with(GUARD_PREFIX));
+                // Permission to delete is refused while the folder is held.
+                let held = fs::OpenOptions::new()
+                    .access_mode(DELETE)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                    .open(&root)
+                    .is_err();
+                let thread = std::thread::current().id();
+                seen.lock().unwrap().push((thread, guarded, held));
+            }
+        });
+        let cancel = no_cancel();
+        let totals = purge_on(2, &walk(&root, None, &cancel));
+        clear_hook();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 16);
+        assert!(seen.iter().all(|(_, guarded, held)| *guarded && *held));
+        assert!(seen.iter().any(|(thread, ..)| *thread != seen[0].0));
+        assert_eq!(counts(totals), (16, 80, 0, 0));
+        assert!(names_in(&root).is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn no_more_threads_run_than_allowed_even_in_nested_folders() {
+        let base = fresh_base("bounded");
+        let root = base.join("root");
+        for folder in 0..8 {
+            fill(&root.join(format!("top{folder}")), 6, 1);
+        }
+        let seen = Arc::new(Mutex::new(std::collections::HashSet::new()));
+        set_hook({
+            let seen = seen.clone();
+            move |_| {
+                seen.lock().unwrap().insert(std::thread::current().id());
+            }
+        });
+        let cancel = no_cancel();
+        let totals = purge_on(3, &walk(&root, None, &cancel));
+        clear_hook();
+        assert!(seen.lock().unwrap().len() <= 3);
+        assert_eq!(totals.removed, 48);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_panic_on_any_thread_stops_the_others_and_is_never_swallowed() {
+        let base = fresh_base("panic");
+        // Once on a helper thread and once on the thread that started it.
+        for on_helper in [true, false] {
+            let root = base.join(format!("root-{on_helper}"));
+            fill(&root, 200, 1);
+            let caller = std::thread::current().id();
+            set_hook({
+                let root = root.clone();
+                move |path| {
+                    if path == root {
+                        return;
+                    }
+                    if (std::thread::current().id() != caller) == on_helper {
+                        std::panic::resume_unwind(Box::new("fixture"));
+                    }
+                    // Slow enough that only a stopped walk leaves most behind.
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            });
+            let cancel = no_cancel();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                purge_on(2, &walk(&root, None, &cancel))
+            }));
+            clear_hook();
+            assert!(result.is_err(), "a partial count is not a result");
+            assert!(files_under(&root).0 > 100, "the other thread stopped");
+            assert!(
+                names_in(&root)
+                    .iter()
+                    .all(|name| !name.starts_with(GUARD_PREFIX))
+            );
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_filter_is_asked_again_just_before_each_removal() {
+        static ASKED: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+        // Selects every file while listing, and none of them afterwards, as if
+        // each had changed in between.
+        let only_once: FileFilter = |folder, name, _| {
+            let file = (folder.to_owned(), name.to_owned());
+            let mut asked = ASKED.lock().unwrap();
+            let first = !asked.contains(&file);
+            asked.push(file);
+            first
+        };
+        let base = fresh_base("recheck");
+        let root = base.join("root");
+        fill(&root, 8, 3);
+        let cancel = no_cancel();
+        let totals = purge_on(4, &walk(&root, Some(only_once), &cancel));
+        assert_eq!(counts(totals), (0, 0, 0, 0));
+        assert_eq!(files_under(&root), (24, 120));
+        assert_eq!(ASKED.lock().unwrap().len(), 48);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cancelling_several_threads_stops_soon_with_exact_totals() {
+        let base = fresh_base("parallel-cancel");
+        let root = base.join("root");
+        fill(&root, 40, 25);
+        let cancel = no_cancel();
+        let pins = Arc::new(AtomicUsize::new(0));
+        set_hook({
+            let (pins, cancel) = (pins.clone(), cancel.clone());
+            move |_| {
+                // The root, then nine folders.
+                if pins.fetch_add(1, Ordering::SeqCst) == 9 {
+                    cancel.cancel();
+                }
+            }
+        });
+        let totals = purge_on(4, &walk(&root, None, &cancel));
+        clear_hook();
+        let (left, left_bytes) = files_under(&root);
+        assert_eq!(counts(totals), (1000 - left, 5000 - left_bytes, 0, 0));
+        assert!(pins.load(Ordering::SeqCst) <= 10 + 3);
+        assert!(left >= (40 - 12) * 25);
         let _ = fs::remove_dir_all(&base);
     }
 }

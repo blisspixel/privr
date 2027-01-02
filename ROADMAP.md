@@ -48,7 +48,7 @@ results should not be trusted yet.
 | Desktop | [Design and Windows experiment](docs/DESKTOP.md). An unsigned Windows preview ships with each release. It adapts to width and starts parallel previews on open. Choose individual caches and fixes without waiting for Temp. Consent and changes still run in the terminal. Settings offers a manual GitHub CLI update. Spoken names, Tab order and light and dark colors are checked on a hosted machine. |
 | Agent server (`mcp`) | Tested. Read-only tools by default (including `privr_inspect` and `privr_profiles`); mutation needs `--allow-apply`. Apply, rollback and history purge need the person's answer in a client form and have no `yes` path. A non-preview `privr_clean` with or without TRIM asks the person through form elicitation when a 2026-07-28 client declares it; tested with a scripted client and the official MCP client library, not yet in a shipping application. |
 | Policy files | Tested. TOML and JSON, profile inheritance, per-control overrides, dated exceptions, and `privr profiles` (`list`, `show`, `validate`). |
-| Fixtures | Synthetic observation fixtures for 10 Windows controls (96 states), all 17 Linux controls (36 states), and all 6 macOS controls (6 states). 33 reviewed native captures from one Windows 11 Enterprise 25H2 machine. Home and Pro captures are welcome from anyone with such a machine. |
+| Fixtures | Synthetic observation fixtures for 10 Windows controls (98 states), all 17 Linux controls (40 states), and all 6 macOS controls (6 states). 33 reviewed native captures from one Windows 11 Enterprise 25H2 machine. Home and Pro captures are welcome from anyone with such a machine. |
 | Distribution | Tagged releases build unsigned binaries for 6 targets and the Windows preview with `SHA256SUMS`, build attestations and a generated Unix manual for macOS and Linux. Install with `install.sh`, `install.ps1`, Homebrew or Scoop, or with WinGet from a checkout; each is tested on hosted machines. Code signing is optional and not planned. |
 
 ### Known issues
@@ -66,7 +66,6 @@ Limits in code already on `main`. None of them holds a release
   preference APIs on a real Mac.
 - Linux rejects SSH and sudo as proof of a desktop session, so a headless host
   checked over SSH reports desktop controls Unknown rather than not applicable.
-- NetworkManager and Avahi readings have no end-to-end reload trial yet.
 - On Linux and macOS an elevated apply started over MCP would share the server's
   output stream. No setting that needs elevation can be changed there yet, so
   nothing reaches this path (fix before one can).

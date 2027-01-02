@@ -763,7 +763,7 @@ It runs in one of two modes:
 A copy installed by Homebrew, Scoop or WinGet belongs to that package manager.
 `update` refuses to replace it with exit `5`, before any network access, and
 prints the command to use instead. `update --check` still reports the latest
-release. The package manager is recognized by where the running binary is. A
+release, and its JSON names the package manager in `managed_by`. The package manager is recognized by where the running binary is. A
 WinGet install into a folder chosen with `--location` is not recognized.
 
 ### Release mode

@@ -20,8 +20,9 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
   - Windows proxy auto-discovery passes only on Windows versions that honor the
     setting. Its new title, "WinHTTP proxy auto-discovery", says what it covers.
     Browsers can follow a separate switch.
-- Changing a GNOME setting now needs the `dconf` command (`dconf-cli` on Debian and
-  Ubuntu), so that undo can restore exactly what was there.
+- Changing a GNOME setting, or undoing a change made by any version, now needs the
+  `dconf` command (`dconf-cli` on Debian and Ubuntu), so that undo can restore
+  exactly what was there.
 - `privr update` exits 5, not 4, when `SHA256SUMS` does not list this platform's
   archive. `privr update --check` exits 3 when it needs that file and cannot read it.
 - **Undo before you downgrade.** Versions up to 0.19.1 cannot read some new history
@@ -39,6 +40,9 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 - **Windows cleanup is faster.** Version 0.19.1 slowed down folders with many small
   subfolders. In hosted tests, emptying 10,000 folders of five files took 30 to 36
   seconds with 0.19.1 and now takes 5 to 8. The protection added in 0.19.1 stays.
+- Swapped letters in a command, such as `privr chekc`, get a suggestion.
+- `privr update --check --format json` names the package manager that owns the copy
+  in `managed_by`.
 - Cleanup previews on Linux and macOS scan folders in parallel. A cold preview of
   about 175,000 files took a third of the time on ext4 in hosted tests.
 
@@ -46,12 +50,15 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 - **Undo restores what was there before.** GNOME and KDE settings you never set
   become unset again, and values set by an administrator are not taken for yours.
-  Windows values keep their exact type.
+  Windows values keep their exact type. This applies to changes made with 0.20.0 or
+  later: undoing an older change writes back the value that was recorded then.
 - `privr undo` no longer skips a newest record it cannot read and reverses an older
   change. It refuses and names the record.
 - A KDE change that cannot be confirmed puts the settings file back.
 - `privr update` no longer fails where many people share one internet address, such
-  as an office or a VPN. Errors now say what GitHub answered.
+  as an office or a VPN. Errors now say what GitHub answered. Older copies still
+  have the problem: if yours cannot update, run the install command from the README
+  once.
 - `privr update` no longer overwrites a copy that Homebrew, Scoop or WinGet
   installed. It prints the command to use.
 - `privr apply --help` now says that `--force` changes nothing. It never skipped a

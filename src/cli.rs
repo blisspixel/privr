@@ -303,7 +303,7 @@ pub enum Command {
         /// Accept risk for specific high-friction or tradeoff controls in noninteractive apply. Repeatable.
         #[arg(long = "accept-risk", value_name = "CONTROL_ID")]
         accept_risk: Vec<String>,
-        /// Force apply all eligible controls regardless of friction tier in noninteractive apply.
+        /// Accepted for compatibility and changes nothing. Controls with a tradeoff still need `--accept-risk`.
         #[arg(long)]
         force: bool,
         /// Apply only an exact control ID or whole-segment ID prefix (windows.security). Repeatable.

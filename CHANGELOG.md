@@ -4,6 +4,52 @@ All notable changes to privr. Versions follow [Semantic Versioning](https://semv
 while the major version is 0, a minor bump may change defaults or contracts.
 What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shipped.
 
+## 0.20.0 - 2027-01-02
+
+### Changes that can affect you
+
+- **Some checks that passed before now report drift or unknown.** They could pass
+  while the setting was not in effect:
+  - KDE usage feedback now follows the files, groups and locks that KDE reads.
+  - GNOME settings are unknown when the settings database is not in use. Problem
+    reporting is unknown on Ubuntu, which uses a different switch.
+  - The SSD trim timer no longer passes when it is stopped, masked, overridden, or
+    in a container.
+  - Avahi is unknown when privr cannot tell whether it restarted after its settings
+    changed.
+  - Windows proxy auto-discovery passes only on Windows versions that honor the
+    setting. Its new title, "WinHTTP proxy auto-discovery", says what it covers.
+    Browsers can follow a separate switch.
+- Changing a GNOME setting now needs the `dconf` command (`dconf-cli` on Debian and
+  Ubuntu), so that undo can restore exactly what was there.
+- **Undo before you downgrade.** Versions up to 0.19.1 cannot read some new history
+  records and can skip them.
+
+### Added
+
+- **Install with one pasted line, or one sentence to your coding agent.** On macOS
+  and Linux, `install.sh` adds `privr` to `PATH` once and names the file it changed.
+  `PRIVR_NO_MODIFY_PATH=1` prevents this.
+- Install with Homebrew or Scoop, or with WinGet from a checkout.
+
+### Improved
+
+- Cleanup previews on Linux and macOS scan folders in parallel. A cold preview of
+  about 175,000 files took a third of the time on ext4 in hosted tests.
+
+### Fixed
+
+- **Undo restores what was there before.** GNOME and KDE settings you never set
+  become unset again, and values set by an administrator are not taken for yours.
+  Windows values keep their exact type.
+- `privr undo` no longer skips a newest record it cannot read and reverses an older
+  change. It refuses and names the record.
+- A KDE change that cannot be confirmed puts the settings file back.
+- `privr update` no longer overwrites a copy that Homebrew, Scoop or WinGet
+  installed. It prints the command to use.
+- `privr apply --help` now says that `--force` changes nothing. It never skipped a
+  tradeoff confirmation.
+
 ## 0.19.1 - 2027-01-02
 
 ### Security

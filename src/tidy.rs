@@ -275,6 +275,12 @@ impl Review {
                 }
             }
             writeln!(out, "Privacy   {}", counts.join("  |  "))?;
+            if s.drift > n || s.review + s.concealed() > 0 {
+                writeln!(
+                    out,
+                    "  tidy makes only low-impact fixes. See the rest with 'privr check'."
+                )?;
+            }
             for fix in &self.fixes {
                 writeln!(out, "  {}  ({} -> {})", fix.title, fix.from, fix.to)?;
                 if fix.id == catalog::EDGE_ID && !details {
@@ -468,18 +474,23 @@ fn approve(
             .iter()
             .filter(|r| r.skipped_reason.is_some())
             .count();
+        let left = if done.files_retained + done.files_denied + done.targets_skipped > 0 {
+            format!(
+                " Locked or retained {}, denied {}, skipped targets {}.",
+                done.files_retained, done.files_denied, done.targets_skipped
+            )
+        } else {
+            String::new()
+        };
         note(
             out,
             mode.text,
             &format!(
-                "Removed {} in {} {} (estimated {}). Locked or retained {}, denied {}, skipped targets {}.",
+                "Removed {} in {} {} (estimated {}).{left}",
                 format_byte_size(done.bytes_removed),
                 done.files_removed,
                 count_label(done.files_removed, "file", "files"),
                 format_byte_size(done.bytes_estimated),
-                done.files_retained,
-                done.files_denied,
-                done.targets_skipped,
             ),
         );
         for item in &report.items {
@@ -684,6 +695,13 @@ pub(crate) fn run(
                 .describe(out, options.details)
                 .map_err(|_| WRITE_ERROR)?;
             writeln!(out, "Preview only. Nothing changed.").map_err(|_| WRITE_ERROR)?;
+            if !review.empty() {
+                writeln!(
+                    out,
+                    "To approve this, run it in a terminal without --preview."
+                )
+                .map_err(|_| WRITE_ERROR)?;
+            }
         } else {
             writeln!(
                 out,

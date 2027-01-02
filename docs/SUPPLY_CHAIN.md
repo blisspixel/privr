@@ -263,8 +263,8 @@ the ones in [INSTALL.md](INSTALL.md) to `winget upgrade --id blisspixel.privr`.
 ## Update ownership
 
 There is no elevated self-updater. `privr update` runs as the invoking user and
-only when invoked. In release mode it reads the latest release from the GitHub
-API, refuses downgrades, downloads from URLs built from compiled constants and
+only when invoked. In release mode it reads the latest release from
+github.com, refuses downgrades, downloads from URLs built from compiled constants and
 the validated tag, and replaces the running executable only after the archive
 matches its single `SHA256SUMS` entry and the extracted binary reports the
 expected version. HTTP and extraction use the operating system's `curl` and

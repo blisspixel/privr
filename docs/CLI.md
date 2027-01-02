@@ -328,7 +328,9 @@ Use `--exclude dev` to keep packages for offline use. Repeat the option
 for additional categories or exact quick IDs. Unknown exclusions refuse
 before scanning. Only nonempty, unskipped targets enter approval.
 Targets are scanned on a few worker threads, so one slow target such as a
-large Temp folder no longer delays the rest.
+large Temp folder no longer delays the rest. On Linux and macOS each target
+also shares its folders between up to eight threads, because a cold scan
+mostly waits on storage.
 
 After approval `tidy` does not scan the approved targets again. It confirms
 that each cache root still resolves where expected and that the reviewed

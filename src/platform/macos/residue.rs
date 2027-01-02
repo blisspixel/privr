@@ -49,6 +49,9 @@ fn is_real_dir_no_symlink(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+use nix::sys::stat::FileStat;
+
+use crate::platform::unix_scan;
 use crate::platform::xdg::{has_symlink_ancestor_under, link_free_root};
 
 /// Whether a resolved target root is reached through a symlink.
@@ -448,105 +451,35 @@ fn find_rule(id: &str) -> Option<&'static TargetPathRule> {
     TARGET_RULES.iter().find(|r| r.target_id == id)
 }
 
-fn scan_path(
-    path: &Path,
+/// Run `scan` with this platform's filters.
+fn with_rules<T>(
     filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
-    is_root_dir: bool,
     max_depth: usize,
-) -> (usize, u64) {
-    scan_path_under(path, path, filter, recurse_filter, is_root_dir, max_depth)
+    scan: impl FnOnce(unix_scan::Rules) -> T,
+) -> T {
+    let file = filter.map(|f| {
+        move |rel: &Path, name: &str, stat: &FileStat| f(rel, name, unix_scan::modified(stat))
+    });
+    scan(unix_scan::Rules {
+        file: file.as_ref().map(|f| f as unix_scan::FileRule),
+        recurse: recurse_filter.as_ref().map(|f| f as _),
+        max_depth,
+        links_once: false,
+    })
 }
 
-fn scan_path_under(
-    target_root: &Path,
+#[cfg(test)]
+fn scan_path(
     path: &Path,
     filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
     _is_root_dir: bool,
     max_depth: usize,
 ) -> (usize, u64) {
-    if max_depth == 0 || !path.exists() {
-        return (0, 0);
-    }
-
-    let meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(_) => return (0, 0),
-    };
-
-    if meta.file_type().is_symlink() {
-        return (0, 0);
-    }
-
-    if meta.is_file() {
-        if let Some(f) = filter {
-            let parent = path.parent().unwrap_or(path);
-            let rel_parent = parent.strip_prefix(target_root).unwrap_or(Path::new(""));
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !f(rel_parent, name, meta.modified().ok()) {
-                return (0, 0);
-            }
-        }
-        return (1, meta.len());
-    }
-
-    if meta.is_dir() {
-        let mut count = 0;
-        let mut bytes: u64 = 0;
-
-        let entries = match fs::read_dir(path) {
-            Ok(e) => e,
-            Err(_) => return (0, 0),
-        };
-
-        let rel_dir = path.strip_prefix(target_root).unwrap_or(Path::new(""));
-        for entry in entries.flatten() {
-            let entry_path = entry.path();
-            let entry_meta = match fs::symlink_metadata(&entry_path) {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-
-            if entry_meta.file_type().is_symlink() {
-                continue;
-            }
-
-            if entry_meta.is_file() {
-                if let Some(f) = filter {
-                    let name = entry.file_name();
-                    let name_str = name.to_str().unwrap_or("");
-                    if !f(rel_dir, name_str, entry_meta.modified().ok()) {
-                        continue;
-                    }
-                }
-                count += 1;
-                bytes = bytes.saturating_add(entry_meta.len());
-            } else if entry_meta.is_dir() {
-                let rel_entry = entry_path.strip_prefix(target_root).unwrap_or(&entry_path);
-                let allow_recurse = match recurse_filter {
-                    Some(rf) => rf(rel_entry),
-                    None => filter.is_none(),
-                };
-                if allow_recurse {
-                    let (sub_count, sub_bytes) = scan_path_under(
-                        target_root,
-                        &entry_path,
-                        filter,
-                        recurse_filter,
-                        false,
-                        max_depth - 1,
-                    );
-                    count += sub_count;
-                    bytes = bytes.saturating_add(sub_bytes);
-                }
-            }
-        }
-
-        return (count, bytes);
-    }
-
-    (0, 0)
+    with_rules(filter, recurse_filter, max_depth, |rules| {
+        unix_scan::scan_path(path, rules)
+    })
 }
 
 fn purge_path(
@@ -840,22 +773,14 @@ pub fn inspect_target(
     retained_reason: Option<String>,
 ) -> ResiduePreviewItem {
     let rule = find_rule(&spec.id);
-    let home = home_dir();
     let mut linked = false;
     let (path_display, file_count, size_bytes) = match rule {
         Some(r) => {
-            let paths = (r.resolve_paths)();
-            let mut total_count = 0;
-            let mut total_bytes: u64 = 0;
-            for p in paths {
-                let Some(p) = link_free_root(home.as_deref(), &p) else {
-                    linked = true;
-                    continue;
-                };
-                let (c, b) = scan_path(&p, r.file_filter, r.recurse_filter, true, MAX_DEPTH);
-                total_count += c;
-                total_bytes = total_bytes.saturating_add(b);
-            }
+            let ((total_count, total_bytes), skipped) =
+                with_rules(r.file_filter, r.recurse_filter, MAX_DEPTH, |rules| {
+                    unix_scan::scan_roots(home_dir().as_deref(), (r.resolve_paths)(), rules)
+                });
+            linked = skipped;
             (r.path_display.to_owned(), total_count, total_bytes)
         }
         None => ("(unknown location)".to_owned(), 0, 0),

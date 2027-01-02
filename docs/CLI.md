@@ -624,7 +624,10 @@ partial totals and exits `4`; MCP returns the same partial report with
 `isError: true`. Cleanup removes everything it can. Files that are locked by
 a running application or deny access are skipped, counted per target, and
 summarized (`Skipped: N locked (in use), M access denied`); they do not stop the
-run or fail it, and cleanup never kills applications or bypasses locks. A target
+run or fail it, and cleanup never kills applications or bypasses locks. On
+Windows, a folder that cannot be held safely in place while it is emptied is
+left alone, counted once, and explained in `skipped_reason`, including when the
+disk is too full to create the empty file that holds it. A target
 that cannot be processed at all is reported as failed, later targets still run,
 and the run exits `4`. A failed progress-journal write stops later targets.
 Failure to prepare the journal refuses cleanup before deletion (exit `5`).

@@ -17,6 +17,16 @@ static STAGED_COUNTER: AtomicU64 = AtomicU64::new(1);
 /// Whether the running executable must be moved aside before installing.
 pub(crate) const MOVE_ASIDE_REQUIRED: bool = cfg!(windows);
 
+/// Oldest TLS version accepted for update downloads, as `curl`'s flag and name.
+///
+/// The `curl` that macOS ships (8.7.1, `SecureTransport` and `LibreSSL`) exits 4
+/// on `--tlsv1.3`, although it negotiates TLS 1.3 when the server offers it.
+pub(crate) const TLS_MINIMUM: (&str, &str) = if cfg!(target_os = "macos") {
+    ("--tlsv1.2", "TLSv1.2")
+} else {
+    ("--tlsv1.3", "TLSv1.3")
+};
+
 /// The user's home directory, when it is an absolute path.
 pub(crate) fn home_dir() -> Option<PathBuf> {
     let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };

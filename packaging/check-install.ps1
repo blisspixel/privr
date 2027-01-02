@@ -54,6 +54,7 @@ if (@($first -split ';' | Where-Object { $_ -eq $directory }).Count -ne 1) { thr
 $env:PRIVR_VERSION = $older
 Install powershell
 $env:PRIVR_VERSION = ''
+Assert-Version $older
 # Test this commit's updater, not the published one.
 Copy-Item $env:OLDER_BUILD "$directory\privr.exe" -Force
 Assert-Version $older

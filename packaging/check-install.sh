@@ -87,6 +87,7 @@ for shell in "$@"; do
     # An older release updates itself.
     new_home
     install PRIVR_VERSION="$older"
+    expect_version "$older"
     # Test this commit's updater, not the published one.
     rm "$home/.local/bin/privr"
     cp "${OLDER_BUILD:?}" "$home/.local/bin/privr"

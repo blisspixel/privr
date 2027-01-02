@@ -785,12 +785,14 @@ or is newer than the latest release, and `1` when a newer release exists.
 Without `--check`, `update` does nothing when no newer release exists; it
 never downgrades. It refuses with exit `5` when the latest release does not
 publish `SHA256SUMS` or that file does not list this platform's archive, and with
-exit `4` when that file is malformed or lists the archive twice. Otherwise it asks for
-confirmation (default no), naming the executable it will replace; `--yes`
-skips the prompt, and without a terminal and without `--yes` it exits `2`.
+exit `4` when that file is malformed or lists the archive twice. Otherwise it
+asks for confirmation (default no), naming the executable it will replace;
+`--yes` skips the prompt, and without a terminal and without `--yes` it exits
+`2`.
 
 On confirmation it downloads the archive into a new private temporary directory.
-All URLs are built from the validated version, never taken from a response. Before anything is replaced:
+All URLs are built from the validated version, never taken from a response.
+Before anything is replaced:
 
 - `SHA256SUMS` must list the archive exactly once and be well formed;
 - the archive's SHA-256 must match that entry;

@@ -87,8 +87,13 @@ for shell in "$@"; do
     # An older release updates itself.
     new_home
     install PRIVR_VERSION="$older"
+    # OLDER_BUILD stands in for a published release that cannot update itself.
+    if [ -n "${OLDER_BUILD:-}" ]; then
+        rm "$home/.local/bin/privr"
+        cp "$OLDER_BUILD" "$home/.local/bin/privr"
+    fi
     expect_version "$older"
-    terminal 'privr update --yes'
+    terminal 'privr update --yes 2>&1' || fail "$shell: privr update failed"
     expect_version "$LATEST"
 
     # Files the installer must leave alone.

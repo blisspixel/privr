@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
 use super::release::{Version, archive_name};
+use crate::platform::self_update::TLS_MINIMUM;
 use crate::report::try_parse_timestamp_order;
 
 /// Versioned schema for an offline signed release manifest.
@@ -46,7 +47,7 @@ pub const ML_DSA_87_SIGNATURE_BYTES: usize = 4_627;
 pub const ML_DSA_87_SIGNING_CONTEXT: &[u8] = b"privr.release-manifest.v1";
 
 /// Minimum TLS version enforced on system `curl` invocations for release updates.
-pub const UPDATE_TLS_MINIMUM: &str = "TLSv1.3";
+pub const UPDATE_TLS_MINIMUM: &str = TLS_MINIMUM.1;
 
 /// Supported signature algorithms for release authenticity verification.
 ///
@@ -328,11 +329,11 @@ pub struct TransportPosture {
 /// Report the transport posture enforced by `privr update`'s `curl` invocation.
 pub const fn update_transport_posture() -> TransportPosture {
     TransportPosture {
-        tls_minimum_flag: "--tlsv1.3",
+        tls_minimum_flag: TLS_MINIMUM.0,
         tls_minimum_version: UPDATE_TLS_MINIMUM,
         https_only: true,
         hybrid_pq_kex_verified: false,
-        note: "HTTPS with --tlsv1.3 prevents TLS 1.2 downgrade; it does not prove negotiated hybrid PQ key exchange.",
+        note: "HTTPS with a TLS minimum prevents downgrade below it; it does not prove negotiated hybrid PQ key exchange.",
     }
 }
 
@@ -1720,8 +1721,15 @@ mod tests {
         assert!(!openssl_version_supports_ml_dsa("LibreSSL 3.9.2"));
 
         let posture = update_transport_posture();
-        assert_eq!(posture.tls_minimum_flag, "--tlsv1.3");
-        assert_eq!(posture.tls_minimum_version, "TLSv1.3");
+        let expected = if cfg!(target_os = "macos") {
+            ("--tlsv1.2", "TLSv1.2")
+        } else {
+            ("--tlsv1.3", "TLSv1.3")
+        };
+        assert_eq!(
+            (posture.tls_minimum_flag, posture.tls_minimum_version),
+            expected
+        );
         assert!(posture.https_only);
         assert!(!posture.hybrid_pq_kex_verified);
     }

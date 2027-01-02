@@ -125,7 +125,9 @@ replaces the running executable. It never downgrades. A failed
 verification exits `4` and changes nothing. See [CLI.md](CLI.md#update) for
 every exit code and the source-checkout mode.
 
-Running the installer again also updates to the latest release.
+Running the installer again also updates to the latest release. On macOS, do
+that once for 0.19.0 and older: their `privr update` stops with exit `3` with the
+`curl` that macOS ships.
 
 A copy from a package manager is updated by that package manager, and
 `privr update` refuses to replace it. A new release reaches package managers

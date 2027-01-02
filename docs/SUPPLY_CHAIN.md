@@ -178,12 +178,11 @@ an honest status statement into a broken promise at the moment someone runs it.
 Transfer security, GitHub build provenance, and independent owner-root release
 signatures answer three separate questions and are tracked separately:
 
-- **Transport posture (`curl --tlsv1.3`):** Release fetches in `privr update`
+- **Transport posture:** Release fetches in `privr update`
   pass `--disable --proto =https --proto-redir =https --tlsv1.3` to the
-  operating system's `curl`. Enforcing TLS 1.3 minimum prevents TLS 1.2
-  downgrade on modern system `curl` builds (for example, Windows 11 ships
-  `curl 8.23.0` backed by Schannel; Linux and macOS use their system OpenSSL or
-  LibreSSL builds). HTTPS with `--tlsv1.3` does **not** prove negotiated hybrid
+  operating system's `curl` on Windows and Linux, which prevents a downgrade to
+  TLS 1.2. On macOS the minimum is TLS 1.2, because the `curl 8.7.1` shipped with
+  macOS 26 fails on `--tlsv1.3`; it still negotiates TLS 1.3 with GitHub. HTTPS with `--tlsv1.3` does **not** prove negotiated hybrid
   post-quantum key exchange (`X25519MLKEM768` or `SecP384r1MLKEM1024`) on its
   own.
 - **Legacy mode (`LegacyChecksumOnly`):** Today's `privr update` validates the

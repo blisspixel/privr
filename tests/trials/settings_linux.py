@@ -263,6 +263,8 @@ def session(binary, machine, older):
         kde(privr, home)
         if older:
             older_journal(privr, older, KDE, Kde(home), [("16", "0", "16")])
+            # kwriteconfig6 leaves an empty file, which undo now rightly keeps.
+            Kde(home).path.unlink(missing_ok=True)
         if machine:
             kde_machine(privr, home)
 

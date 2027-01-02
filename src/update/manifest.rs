@@ -1,6 +1,6 @@
 //! Offline algorithm-agile release verification profile for explicit updates (#187).
 //!
-//! Keeps transfer security (`curl --tlsv1.3`), GitHub build provenance, and
+//! Keeps transfer security (`curl` TLS minimum), GitHub build provenance, and
 //! independently anchored owner-root signatures distinct. Performs real native
 //! pure-Rust FIPS 204 `ML-DSA-87` (`fips204`) and RFC 8032 `Ed25519`
 //! (`ed25519-compact`) cryptographic verification offline with zero networking,
@@ -87,7 +87,7 @@ impl SignatureAlgorithm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationProfile {
-    /// Legacy checksum-only mode (SHA-256 over HTTPS TLS 1.3); does not claim
+    /// Legacy checksum-only mode (SHA-256 over HTTPS); does not claim
     /// independent owner-root signature authentication.
     LegacyChecksumOnly,
     /// Dual-anchor hybrid profile requiring BOTH a valid Ed25519 signature and
@@ -1292,7 +1292,12 @@ mod tests {
         assert!(!legacy_receipt.independent_root_authenticated);
         assert_eq!(legacy_receipt.verifier_backend, "legacy-checksum-only");
         assert_eq!(legacy_receipt.verified_digests, vec!["sha256"]);
-        assert_eq!(legacy_receipt.transport_tls_minimum, "TLSv1.3");
+        let tls = if cfg!(target_os = "macos") {
+            "TLSv1.2"
+        } else {
+            "TLSv1.3"
+        };
+        assert_eq!(legacy_receipt.transport_tls_minimum, tls);
         assert!(!legacy_receipt.transport_pq_kex_verified);
         assert!(!legacy_receipt.fips_validation_claimed);
 

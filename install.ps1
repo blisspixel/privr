@@ -7,7 +7,8 @@
 # verifies the GitHub artifact attestation when an authenticated `gh` is
 # available, copies privr.exe to %LOCALAPPDATA%\Programs\privr, and adds that
 # directory to the user PATH once. It never asks for administrator rights and
-# changes no system setting. It contacts only github.com (and, through `gh`, the attestation service).
+# changes no system setting. It contacts only github.com
+# (and, through `gh`, the attestation service).
 #
 # Environment:
 #   PRIVR_VERSION         install this version (for example 0.2.0), not the latest

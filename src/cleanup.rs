@@ -137,8 +137,10 @@ fn run_with(
             break;
         }
         let item = purge(spec, cancellation);
-        // Locked (in use) and access-denied files are skipped and counted, not
-        // failures: cleanup removes everything it can and never bypasses locks.
+        // Locked (in use) and access-denied files, linked locations and folders
+        // left alone are skipped and counted, not failures: cleanup removes
+        // everything it can and never bypasses locks. This holds even when a
+        // target's only folder was skipped; `skipped_reason` then says why.
         // A target-level error fails that target, and later targets still run.
         let status = if cancellation.requested() {
             CleanupStatus::Interrupted
@@ -495,6 +497,40 @@ mod tests {
                 .iter()
                 .all(|target| target.status == CleanupStatus::Completed)
         );
+    }
+
+    #[test]
+    fn a_target_whose_only_folder_was_skipped_is_a_skip_and_not_a_failure() {
+        // A linked location is not counted. A folder left alone counts as one.
+        for (reason, retained) in [
+            (crate::model::residue::LINKED_ROOT_SKIPPED, 0),
+            ("skipped: left alone", 1),
+        ] {
+            let (mut targets, journal) = fixtures(false);
+            targets.truncate(1);
+            let report = run_with(
+                journal,
+                PurgeMode::Aggressive,
+                &targets,
+                &Cancellation::default(),
+                |_| Ok(()),
+                |spec, cancellation| ResiduePurgeItem {
+                    files_removed: 0,
+                    bytes_reclaimed: 0,
+                    files_retained: retained,
+                    skipped_reason: Some(reason.to_owned()),
+                    ..removed(spec, cancellation)
+                },
+                no_trim,
+            )
+            .unwrap();
+            // Completed is what exits 0. The verdict must still show the skip.
+            assert_eq!(report.status, Some(CleanupStatus::Completed));
+            let ui = crate::ui::Ui::plain();
+            let text = crate::report::render_purge_report(&ui, &report, None, false);
+            assert!(text.starts_with("Completed with skips"), "{text}");
+            assert!(text.contains(reason), "{text}");
+        }
     }
 
     #[test]

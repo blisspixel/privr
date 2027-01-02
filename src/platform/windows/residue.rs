@@ -3149,4 +3149,49 @@ mod tests {
         assert!(left >= (40 - 12) * 25);
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn bench_steps() {
+        let base = fresh_base("steps");
+        fill(&base, 4000, 0);
+        let held = HeldFolder::open(&base).expect("held");
+        let steps: [(&str, fn(&HeldFolder, &Path)); 4] = [
+            ("pin", |_, path| drop(pin_directory(path).unwrap())),
+            ("pin and real location", |held, path| {
+                drop(HeldFolder::open_in(&held.real, path).unwrap())
+            }),
+            ("pin and plain file", |_, path| {
+                let _pin = pin_directory(path).unwrap();
+                fs::write(path.join("x"), b"").unwrap();
+                fs::remove_file(path.join("x")).unwrap();
+            }),
+            ("pin, real location and guard", |held, path| {
+                let folder = HeldFolder::open_in(&held.real, path).unwrap();
+                drop(folder.guard().unwrap());
+            }),
+        ];
+        for (name, step) in steps {
+            for threads in [1, 2, 4] {
+                let next = AtomicUsize::new(0);
+                let start = std::time::Instant::now();
+                std::thread::scope(|scope| {
+                    for _ in 0..threads {
+                        scope.spawn(|| {
+                            loop {
+                                let n = next.fetch_add(1, Ordering::Relaxed);
+                                if n >= 4000 {
+                                    break;
+                                }
+                                step(&held, &base.join(format!("d{n}")));
+                            }
+                        });
+                    }
+                });
+                let each = start.elapsed().as_secs_f64() * 1e6 / 4000.0;
+                println!("STEP {name}, {threads} threads: {each:.0} us a folder");
+            }
+        }
+        drop(held);
+        let _ = fs::remove_dir_all(&base);
+    }
 }

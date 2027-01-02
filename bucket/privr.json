@@ -1,19 +1,19 @@
 {
     "##": "Written by packaging/generate.sh. Do not edit by hand.",
-    "version": "0.19.1",
+    "version": "0.20.0",
     "description": "Privacy-first settings audit, drift detection, remediation and rollback",
     "homepage": "https://github.com/blisspixel/privr",
     "license": "Apache-2.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/blisspixel/privr/releases/download/v0.19.1/privr-0.19.1-x86_64-pc-windows-msvc.zip",
-            "hash": "594e73efeef61eac3e9aa0a8cbd6ef651dda753cc6bb5878ed3acb5175ee372b",
-            "extract_dir": "privr-0.19.1-x86_64-pc-windows-msvc"
+            "url": "https://github.com/blisspixel/privr/releases/download/v0.20.0/privr-0.20.0-x86_64-pc-windows-msvc.zip",
+            "hash": "f51a3ccbbeba812624bfc37565d07dd68e597517ac8915dc08fe6e715a197389",
+            "extract_dir": "privr-0.20.0-x86_64-pc-windows-msvc"
         },
         "arm64": {
-            "url": "https://github.com/blisspixel/privr/releases/download/v0.19.1/privr-0.19.1-aarch64-pc-windows-msvc.zip",
-            "hash": "88f954f49b85c0bfe216209d65bb082b9853e1e9f1f46b2f54edd3669057e6b5",
-            "extract_dir": "privr-0.19.1-aarch64-pc-windows-msvc"
+            "url": "https://github.com/blisspixel/privr/releases/download/v0.20.0/privr-0.20.0-aarch64-pc-windows-msvc.zip",
+            "hash": "0523cd5aa1847289948eb5350464ca288e5ef3046124a631d7751857d62ef383",
+            "extract_dir": "privr-0.20.0-aarch64-pc-windows-msvc"
         }
     },
     "bin": "privr.exe"

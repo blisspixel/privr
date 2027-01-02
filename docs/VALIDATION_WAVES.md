@@ -83,6 +83,15 @@ Reports from anyone who has one are welcome.
 
   These read a warm file cache on a hosted machine with small files. A long-lived
   Temp folder on a cold disk is not measured.
+- Windows x64 Temp deletion, 50,000 files, builds alternated, five rounds on each
+  of two hosted machines, median seconds
+  ([run](https://github.com/blisspixel/privr/actions/runs/53234244724)):
+
+  | Build | 100 folders | 10,000 folders |
+  |---|---|---|
+  | v0.19.0 | 14.4 and 19.7 | 7.1 and 14.5 |
+  | v0.19.1 | 16.1 and 19.6 | 29.9 and 36.0 |
+  | v0.20.0 cleanup code | 9.2 and 10.8 | 5.2 and 7.9 |
 - Windows 11 Enterprise 25H2 (26200) check: 33 native captures, two identical
   runs ([#180](https://github.com/blisspixel/privr/issues/180)).
 

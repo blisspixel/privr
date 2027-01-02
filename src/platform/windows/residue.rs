@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use filepath::FilePath;
 
@@ -1072,14 +1072,10 @@ impl HeldFolder {
     /// Windows removes the guard when it is closed, even after a crash.
     fn guard(&self) -> std::io::Result<Guard> {
         use std::os::windows::fs::OpenOptionsExt;
-        static NEXT: AtomicU64 = AtomicU64::new(0);
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         let mut attempts = 0;
         let (name, file) = loop {
-            let name = format!(
-                "{GUARD_PREFIX}{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            );
+            let name = guard_name(std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
             let opened = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -1109,8 +1105,22 @@ impl HeldFolder {
     }
 }
 
-/// Names of guard files start with this.
-const GUARD_PREFIX: &str = ".privr-hold-";
+/// Names of guard files are this and four hexadecimal digits: short, and valid
+/// as 8.3 names. A longer name made emptying a folder of five files more than
+/// twice as slow, probably because NTFS can then no longer keep the listing in
+/// the folder's own record.
+const GUARD_PREFIX: &str = "~pvr";
+
+/// Names that version 0.19.1 gave to guard files.
+const OLD_GUARD_PREFIX: &str = ".privr-hold-";
+
+/// Only names in one folder must differ, and one that is taken is never used.
+fn guard_name(process: u32, number: u32) -> String {
+    format!(
+        "{GUARD_PREFIX}{:04x}",
+        process.wrapping_add(number) & 0xffff
+    )
+}
 
 struct Guard {
     name: String,
@@ -1193,11 +1203,19 @@ impl Purged {
 
 /// A guard that survived a power loss. Never counted or shown.
 fn is_leftover_guard(name: &std::ffi::OsStr, meta: &fs::Metadata) -> bool {
-    meta.is_file()
-        && meta.len() == 0
-        && name
-            .to_str()
-            .is_some_and(|name| name.starts_with(GUARD_PREFIX))
+    use std::os::windows::fs::MetadataExt;
+    let Some(name) = name.to_str().filter(|_| meta.is_file() && meta.len() == 0) else {
+        return false;
+    };
+    let hidden = meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0;
+    name.starts_with(OLD_GUARD_PREFIX)
+        || hidden
+            && name.strip_prefix(GUARD_PREFIX).is_some_and(|digits| {
+                digits.len() == 4
+                    && digits
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
 }
 
 /// Whether any existing component of an absolute path, from the volume root
@@ -2888,9 +2906,22 @@ mod tests {
         // What a power loss could leave, and a user file with a similar name.
         fs::write(root.join(".privr-hold-1-1"), b"").expect("leftover");
         fs::write(root.join(".privr-hold-mine"), b"x").expect("user file");
-        assert_eq!(scan_path(&root, None, None, true, MAX_DEPTH), (2, 6));
+        let hidden = |name: &str| {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .attributes(FILE_ATTRIBUTE_HIDDEN)
+                .open(root.join(name))
+                .expect("hidden file");
+        };
+        hidden(&guard_name(1, 1));
+        hidden("~pvr00zz");
+        hidden("~pvr00000");
+        fs::write(root.join("~pvr0003"), b"").expect("visible file");
+        assert_eq!(scan_path(&root, None, None, true, MAX_DEPTH), (5, 6));
         let totals = purge_path(&root, None, None, true, MAX_DEPTH, &no_cancel());
-        assert_eq!(totals, (2, 6, 0, 0));
+        assert_eq!(totals, (5, 6, 0, 0));
         assert!(names_in(&root).is_empty());
 
         // A folder with nothing to clean is not written to at all.
@@ -3148,100 +3179,5 @@ mod tests {
         assert!(pins.load(Ordering::SeqCst) <= 10 + 3);
         assert!(left >= (40 - 12) * 25);
         let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    #[allow(clippy::type_complexity)]
-    fn bench_steps() {
-        fn empty(path: &Path) {
-            for n in 0..5 {
-                purge_file(&path.join(format!("{n}.bin")), Path::new(""), None);
-            }
-        }
-        fn list(path: &Path) -> usize {
-            fs::read_dir(path).unwrap().count()
-        }
-        let steps: [(&str, fn(&HeldFolder, &Path)); 7] = [
-            ("pin, list, empty", |_, path| {
-                let _pin = pin_directory(path).unwrap();
-                list(path);
-                empty(path);
-            }),
-            ("hold, list, empty", |held, path| {
-                let _held = HeldFolder::open_in(&held.real, path).unwrap();
-                list(path);
-                empty(path);
-            }),
-            ("hold, list, guard, no emptying", |held, path| {
-                let folder = HeldFolder::open_in(&held.real, path).unwrap();
-                list(path);
-                let _guard = folder.guard().unwrap();
-            }),
-            ("hold, list, guard, empty", |held, path| {
-                let folder = HeldFolder::open_in(&held.real, path).unwrap();
-                list(path);
-                let _guard = folder.guard().unwrap();
-                empty(path);
-            }),
-            ("hold, guard while listing, empty", |held, path| {
-                let folder = HeldFolder::open_in(&held.real, path).unwrap();
-                let mut listing = fs::read_dir(path).unwrap();
-                listing.next();
-                let _guard = folder.guard().unwrap();
-                empty(path);
-                drop(listing);
-            }),
-            (
-                "hold, list, plain file with a long name, empty",
-                |held, path| {
-                    let _held = HeldFolder::open_in(&held.real, path).unwrap();
-                    list(path);
-                    let long = path.join(".privr-plain-1234-5678");
-                    fs::write(&long, b"").unwrap();
-                    empty(path);
-                    fs::remove_file(&long).unwrap();
-                },
-            ),
-            (
-                "hold, list, plain file with a short name, empty",
-                |held, path| {
-                    let _held = HeldFolder::open_in(&held.real, path).unwrap();
-                    list(path);
-                    fs::write(path.join("g"), b"").unwrap();
-                    empty(path);
-                    fs::remove_file(path.join("g")).unwrap();
-                },
-            ),
-        ];
-        let run = |name: &str, threads: usize, step: &(dyn Fn(&HeldFolder, &Path) + Sync)| {
-            let base = fresh_base("steps");
-            fill(&base, 3000, 5);
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            let held = HeldFolder::open(&base).expect("held");
-            let next = AtomicUsize::new(0);
-            let start = std::time::Instant::now();
-            std::thread::scope(|scope| {
-                for _ in 0..threads {
-                    scope.spawn(|| {
-                        loop {
-                            let n = next.fetch_add(1, Ordering::Relaxed);
-                            if n >= 3000 {
-                                break;
-                            }
-                            step(&held, &base.join(format!("d{n}")));
-                        }
-                    });
-                }
-            });
-            let each = start.elapsed().as_secs_f64() * 1e6 / 3000.0;
-            println!("STEP {name}, {threads} threads: {each:.0} us a folder");
-            drop(held);
-            let _ = fs::remove_dir_all(&base);
-        };
-        for (name, step) in &steps {
-            for threads in [1, 4] {
-                run(name, threads, step);
-            }
-        }
     }
 }

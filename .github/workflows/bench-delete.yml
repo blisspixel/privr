@@ -18,6 +18,51 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo test --locked --release --lib bench_steps -- --nocapture
+      - run: cargo test --locked --lib windows::residue
+      - run: python .github/bench/mutations.py
+      - run: git checkout src
       - if: always()
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+  rounds:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Published builds, checked against checksum and attestation
+        run: |
+          mkdir builds
+          for tag in v0.19.0 v0.19.1; do
+            RELEASE_TAG=$tag tests/trials/get_privr.sh x86_64-pc-windows-msvc
+            mv trial/privr.exe "builds/$tag.exe"
+            rm -r trial
+          done
+      - name: This commit
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          cp target/x86_64-pc-windows-msvc/release/privr.exe builds/branch.exe
+          sed -i 's/MAX_PURGE_THREADS: usize = 4/MAX_PURGE_THREADS: usize = 1/' src/platform/windows/residue.rs
+          git diff --stat --exit-code && exit 1
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          cp target/x86_64-pc-windows-msvc/release/privr.exe builds/one-thread.exe
+      - run: python .github/bench/delete_rounds.py 100 0 results.jsonl v0.19.0=builds/v0.19.0.exe v0.19.1=builds/v0.19.1.exe branch=builds/branch.exe one-thread=builds/one-thread.exe
+      - run: python .github/bench/delete_rounds.py 10000 0 results.jsonl v0.19.0=builds/v0.19.0.exe v0.19.1=builds/v0.19.1.exe branch=builds/branch.exe one-thread=builds/one-thread.exe
+      - run: python .github/bench/delete_rounds.py 100 1 results.jsonl v0.19.0=builds/v0.19.0.exe v0.19.1=builds/v0.19.1.exe branch=builds/branch.exe one-thread=builds/one-thread.exe
+      - run: python .github/bench/delete_rounds.py 10000 1 results.jsonl v0.19.0=builds/v0.19.0.exe v0.19.1=builds/v0.19.1.exe branch=builds/branch.exe one-thread=builds/one-thread.exe
+      - run: python .github/bench/delete_rounds.py 100 2 results.jsonl v0.19.0=builds/v0.19.0.exe v0.19.1=builds/v0.19.1.exe branch=builds/branch.exe one-thread=builds/one-thread.exe
+      - run: python .github/bench/delete_rounds.py 10000 2 results.jsonl v0.19.0=builds/v0.19.0.exe v0.19.1=builds/v0.19.1.exe branch=builds/branch.exe one-thread=builds/one-thread.exe
+      - run: python .github/bench/delete_rounds.py 100 3 results.jsonl v0.19.0=builds/v0.19.0.exe v0.19.1=builds/v0.19.1.exe branch=builds/branch.exe one-thread=builds/one-thread.exe
+      - run: python .github/bench/delete_rounds.py 10000 3 results.jsonl v0.19.0=builds/v0.19.0.exe v0.19.1=builds/v0.19.1.exe branch=builds/branch.exe one-thread=builds/one-thread.exe
+      - run: python .github/bench/delete_rounds.py 100 4 results.jsonl v0.19.0=builds/v0.19.0.exe v0.19.1=builds/v0.19.1.exe branch=builds/branch.exe one-thread=builds/one-thread.exe
+      - run: python .github/bench/delete_rounds.py 10000 4 results.jsonl v0.19.0=builds/v0.19.0.exe v0.19.1=builds/v0.19.1.exe branch=builds/branch.exe one-thread=builds/one-thread.exe
+      - if: always()
+        run: python .github/bench/summary.py results.jsonl | tee -a "$GITHUB_STEP_SUMMARY"

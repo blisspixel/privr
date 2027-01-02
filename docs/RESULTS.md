@@ -215,8 +215,8 @@ standing drift:
 
 | Code | Meaning |
 |---|---|
-| `0` | Complete comparison with zero regressions, zero lost visibility, and zero removed controls, even if standing drift (`unchanged_drift`) remains |
-| `1` | One or more previously passing controls regressed to enforce-mode drift |
+| `0` | Complete comparison with no new drift, zero lost visibility, and zero removed controls, even if standing drift (`unchanged_drift`) remains |
+| `1` | One or more controls drift now that did not drift in the baseline: previously passing, or not established then (unknown, review, not applicable or absent) |
 | `2` | Usage error, missing/unreadable/oversized (> 1 MiB)/malformed/tampered baseline, unsupported schema, or cross-platform baseline mismatch |
 | `3` | Incomplete comparison from current unknown/error/not-checked controls, lost visibility, or removed prior controls |
 

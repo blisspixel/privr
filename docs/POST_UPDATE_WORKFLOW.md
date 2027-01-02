@@ -64,9 +64,10 @@ privr check --all --since-baseline /path/to/baseline.json --format json
 
 Exit codes for `--since-baseline` (also documented in [RESULTS.md](RESULTS.md#exit-codes)):
 
-- `0`: complete comparison with zero regressions, zero lost visibility, and zero
+- `0`: complete comparison with no new drift, zero lost visibility, and zero
   removed controls, even when standing drift (`unchanged_drift`) remains.
-- `1`: one or more previously passing controls regressed to drift.
+- `1`: one or more controls drift that did not drift in the baseline, including
+  ones the baseline had not established.
 - `2`: missing, unreadable, oversized (> 1 MiB), malformed, tampered,
   unsupported-schema, or cross-platform baseline (fail closed).
 - `3`: incomplete check, lost visibility, or removed prior controls.
@@ -130,8 +131,8 @@ verified.
 
 If you want periodic read-only checks without manual runs, use your operating
 system's native scheduler. `privr` never installs, modifies, or starts these
-jobs for you. With `--since-baseline`, exit `0` means no new regressions or lost
-visibility while exit `1`, `2`, or `3` signals a regression, invalid baseline,
+jobs for you. With `--since-baseline`, exit `0` means no new drift or lost
+visibility while exit `1`, `2`, or `3` signals new drift, an invalid baseline,
 or incomplete check.
 
 ### Windows Task Scheduler
@@ -241,7 +242,7 @@ and unload with `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/local.pri
   stored value without a pending-restart marker.
 - **Standing drift vs change-only exit codes:** `privr check --compare` exits
   `1` whenever any drift exists (including standing `unchanged_drift`).
-  `privr check --since-baseline` exits `0` when no controls regressed and
+  `privr check --since-baseline` exits `0` when there is no new drift and
   completeness holds, even with standing drift, while always printing
   `current_status`, standing drift counts, and `baseline_age_secs` so standing
   drift is never hidden.

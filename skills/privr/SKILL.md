@@ -9,6 +9,9 @@ Start with a local, scoped check. A setting or cache observation cannot
 establish what crossed the network, promise anonymity or rule out telemetry.
 Keep reports local and avoid including personal paths or identifiers.
 
+If `privr` is not installed, follow
+https://raw.githubusercontent.com/blisspixel/privr/main/docs/AGENT_INSTALL.md.
+
 ## How to answer a check
 
 Begin with the `status` and `statement` privr returns. MCP `isError: false`

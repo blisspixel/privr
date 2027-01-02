@@ -39,6 +39,15 @@ pub fn present_flag() -> Evidence {
     }
 }
 
+/// A recorded switch that was read and is off: a masked wants entry, or a
+/// timer systemd is not running.
+pub fn off_flag() -> Evidence {
+    Evidence::Present {
+        source: ManagementSource::Unknown,
+        value: RawValue::new(ValueKind::Bool, vec![0]),
+    }
+}
+
 const FSTRIM_UNIT: &[u8] = b"[Timer]\nOnCalendar=weekly\n";
 
 /// Record the fstrim unit search path and the three wants symlinks.

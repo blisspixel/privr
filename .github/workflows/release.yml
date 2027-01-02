@@ -364,3 +364,49 @@ jobs:
           else
             gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes dist/*
           fi
+
+  # main is protected and GITHUB_TOKEN may not open pull requests here (one it
+  # opened would not start CI either), so this pushes a branch and the owner
+  # opens the pull request. Until it merges, package managers keep offering the
+  # previous release, whose files are still published.
+  packages:
+    name: Prepare package manifests
+    needs: [verify, publish]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Push a branch with the new manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          if [ "$(gh release view --json tagName --jq .tagName)" != "$TAG" ]; then
+            echo "$TAG is not the latest release; the manifests stay as they are." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          packaging/generate.sh "$VERSION"
+          git add Formula bucket packaging/winget
+          if git diff --cached --quiet; then
+            echo "The manifests already describe $TAG." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          branch="packages/$TAG"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet --message "Offer privr $VERSION through Homebrew, Scoop and WinGet"
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$branch"
+          {
+            echo "Open the pull request and queue its merge:"
+            echo
+            echo '```sh'
+            echo "gh pr create --head $branch --title 'Offer privr $VERSION through Homebrew, Scoop and WinGet' --body ''"
+            echo "gh pr merge $branch --auto --squash --body ''"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

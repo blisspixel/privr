@@ -56,6 +56,41 @@ pub struct OperationJournal {
     pub preimage: Option<RawValue>,
     pub postimage: RawValue,
     pub verified: bool,
+    /// What privr had to create to hold the new value. Absent in journals from
+    /// v0.19.0 and earlier, and then undo removes nothing but the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<Created>,
+}
+
+/// A container undo takes away again once nothing else is left in it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Created {
+    /// The settings file, and the group in it.
+    File,
+    /// A group in a file that was already there.
+    Group,
+}
+
+impl OperationJournal {
+    /// Whether `current` is still the value recorded before the change, so an
+    /// unfinished operation never took effect and needs no undo.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    pub(crate) fn never_took_effect(&self, current: &crate::model::evidence::Evidence) -> bool {
+        use crate::model::evidence::{Evidence, ValueKind};
+        !self.verified
+            && match (current, &self.preimage) {
+                (Evidence::Present { value, .. }, Some(original)) => {
+                    // v0.19.0 and earlier recorded REG_EXPAND_SZ as a string.
+                    value == original
+                        || original.kind == ValueKind::String
+                            && value.kind == ValueKind::ExpandableString
+                            && value.bytes == original.bytes
+                }
+                (Evidence::Absent { .. }, None) => true,
+                _ => false,
+            }
+    }
 }
 
 /// A mutation transaction, including unfinished irreversible cleanup progress.
@@ -89,6 +124,7 @@ impl TransactionJournal {
                 preimage: op.preimage,
                 postimage: op.postimage,
                 verified: false,
+                created: op.created,
             });
             if let Err(err) = persist(self) {
                 self.operations.pop();
@@ -834,21 +870,90 @@ pub(crate) fn forget_completed(dir: &Path, expected: &TransactionJournal) -> std
 }
 
 /// List all saved transactions in chronological order.
+///
+/// Records that cannot be read are left out. Use [`History`] to choose the
+/// latest transaction or to show what is recorded.
 pub fn list_transactions() -> Result<Vec<TransactionJournal>, std::io::Error> {
     Ok(list_transactions_in(&transactions_dir()?))
 }
 
 pub(crate) fn list_transactions_in(dir: &Path) -> Vec<TransactionJournal> {
+    History::read_in(dir).transactions
+}
+
+/// Everything recorded, including what this version cannot read.
+#[derive(Debug, Default)]
+pub struct History {
+    /// Readable transactions, oldest first.
+    pub transactions: Vec<TransactionJournal>,
+    /// IDs of records that are damaged or were written by a newer privr.
+    pub unreadable: Vec<String>,
+}
+
+impl History {
+    pub fn read() -> Result<Self, std::io::Error> {
+        Ok(Self::read_in(&transactions_dir()?))
+    }
+
+    /// The newest transaction with settings to restore. `Err` names an
+    /// unreadable record that may be newer, so undo must not pick for the user.
+    pub fn latest_reversible(&self) -> Result<Option<&TransactionJournal>, &str> {
+        let latest = self
+            .transactions
+            .iter()
+            .rfind(|tx| !tx.operations.is_empty());
+        let chosen = latest.and_then(|tx| parse_transaction_id_nanos(&tx.transaction_id));
+        let newer = self.unreadable.iter().rfind(|id| {
+            !matches!(
+                (parse_transaction_id_nanos(id), chosen),
+                (Some(unreadable), Some(chosen)) if unreadable < chosen
+            )
+        });
+        match newer {
+            Some(id) => Err(id),
+            None => Ok(latest),
+        }
+    }
+
+    /// A line for each unreadable record, or nothing.
+    pub(crate) fn unreadable_notice(&self) -> Option<String> {
+        (!self.unreadable.is_empty()).then(|| {
+            format!(
+                "Cannot read {} (damaged, or written by a newer privr): {}",
+                crate::report::count_label(
+                    self.unreadable.len(),
+                    "this transaction record",
+                    "these transaction records"
+                ),
+                self.unreadable.join(", ")
+            )
+        })
+    }
+
+    pub(crate) fn read_in(dir: &Path) -> Self {
+        read_history_in(dir)
+    }
+}
+
+fn read_history_in(dir: &Path) -> History {
     let mut txs = Vec::new();
+    let mut unreadable = Vec::new();
+    // Names privr never gives a record are some other file, not history.
+    let mut record = |directory: &Path, id: &str| match load_transaction_in(directory, id) {
+        Ok(tx) => txs.push(tx),
+        Err(_) if is_valid_transaction_id(id) => unreadable.push(id.to_owned()),
+        Err(_) => {}
+    };
+    let mut seen = std::collections::HashSet::new();
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_file()
+            if !path.is_dir()
                 && path.extension().is_some_and(|ext| ext == "json")
                 && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                && let Ok(tx) = load_transaction_in(dir, stem)
             {
-                txs.push(tx);
+                seen.insert(stem.to_owned());
+                record(dir, stem);
             }
         }
     }
@@ -859,17 +964,14 @@ pub(crate) fn list_transactions_in(dir: &Path) -> Vec<TransactionJournal> {
         && legacy.exists()
         && let Ok(legacy_entries) = fs::read_dir(&legacy)
     {
-        let existing_ids: std::collections::HashSet<_> =
-            txs.iter().map(|t| t.transaction_id.clone()).collect();
         for entry in legacy_entries.flatten() {
             let path = entry.path();
-            if path.is_file()
+            if !path.is_dir()
                 && path.extension().is_some_and(|ext| ext == "json")
                 && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                && !existing_ids.contains(stem)
-                && let Ok(tx) = load_transaction_in(&legacy, stem)
+                && !seen.contains(stem)
             {
-                txs.push(tx);
+                record(&legacy, stem);
             }
         }
     }
@@ -882,12 +984,15 @@ pub(crate) fn list_transactions_in(dir: &Path) -> Vec<TransactionJournal> {
             })
             .then_with(|| a.transaction_id.cmp(&b.transaction_id))
     });
-    txs
-}
-
-/// Retrieve the most recent transaction recorded on disk.
-pub fn latest_transaction() -> Result<Option<TransactionJournal>, std::io::Error> {
-    Ok(list_transactions()?.pop())
+    unreadable.sort_by(|a, b| {
+        parse_transaction_id_nanos(a)
+            .cmp(&parse_transaction_id_nanos(b))
+            .then_with(|| a.cmp(b))
+    });
+    History {
+        transactions: txs,
+        unreadable,
+    }
 }
 
 /// Purge all transaction journal files, returning the count of removed records.
@@ -1017,6 +1122,7 @@ mod tests {
                 preimage: Some(RawValue::new(ValueKind::U32, vec![1, 0, 0, 0])),
                 postimage: RawValue::new(ValueKind::U32, vec![0, 0, 0, 0]),
                 verified: true,
+                created: None,
             }],
         };
 
@@ -1055,6 +1161,7 @@ mod tests {
                 preimage: Some(RawValue::new(ValueKind::U32, vec![1, 0, 0, 0])),
                 postimage: RawValue::new(ValueKind::U32, vec![0, 0, 0, 0]),
                 verified: true,
+                created: None,
             }],
         };
 
@@ -1080,6 +1187,47 @@ mod tests {
         let directory = TestDirectory::new();
         let err = load_transaction_in(&directory.0, "../escape").unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn an_unfinished_change_to_an_expandable_string_is_recognized_in_an_older_journal() {
+        use crate::model::evidence::{Evidence, ValueKind};
+        // v0.19.0 and earlier recorded REG_EXPAND_SZ as a plain string.
+        let bytes = RawValue::string_utf16("%ProgramFiles%").bytes;
+        let mut op = OperationJournal {
+            control_id: "test".to_owned(),
+            target_key: "test".to_owned(),
+            preimage: Some(RawValue::new(ValueKind::String, bytes.clone())),
+            postimage: RawValue::string_utf16("Deny"),
+            verified: false,
+            created: None,
+        };
+        let stored = |kind, bytes: &[u8]| Evidence::Present {
+            source: crate::model::host::ManagementSource::User,
+            value: RawValue::new(kind, bytes.to_vec()),
+        };
+        assert!(op.never_took_effect(&stored(ValueKind::ExpandableString, &bytes)));
+        assert!(op.never_took_effect(&stored(ValueKind::String, &bytes)));
+        assert!(!op.never_took_effect(&stored(ValueKind::Binary, &bytes)));
+        assert!(!op.never_took_effect(&stored(ValueKind::ExpandableString, b"x")));
+        op.verified = true;
+        assert!(!op.never_took_effect(&stored(ValueKind::ExpandableString, &bytes)));
+        // A record that names the type exactly is compared exactly.
+        op.verified = false;
+        op.preimage = Some(RawValue::new(ValueKind::ExpandableString, bytes.clone()));
+        assert!(!op.never_took_effect(&stored(ValueKind::String, &bytes)));
+    }
+
+    #[test]
+    fn the_journal_names_an_expandable_string_apart_from_a_string() {
+        use crate::model::evidence::ValueKind;
+        let value = RawValue::new(ValueKind::ExpandableString, vec![37, 0]);
+        let text = serde_json::to_string(&value).unwrap();
+        assert_eq!(
+            text,
+            r#"{"kind":{"kind":"expandable_string"},"bytes":[37,0]}"#
+        );
+        assert_eq!(serde_json::from_str::<RawValue>(&text).unwrap(), value);
     }
 
     #[test]
@@ -1122,6 +1270,7 @@ mod tests {
             target_key: "fixture".into(),
             preimage: Some(RawValue::u32(7)),
             postimage: RawValue::u32(3),
+            created: None,
         };
         let mut tx = empty_transaction("test-preparation");
         let mut mutated = false;
@@ -1166,6 +1315,7 @@ mod tests {
                         target_key: "fixture".into(),
                         preimage: Some(RawValue::u32(7)),
                         postimage: RawValue::u32(3),
+                        created: None,
                     })?;
                     fs::write(dir.join("fixture-value"), [3]).unwrap();
                     std::process::exit(17);
@@ -1214,6 +1364,7 @@ mod tests {
             preimage: None,
             postimage: RawValue::u32(0),
             verified: false,
+            created: None,
         });
         initialize_transaction(&dir.0, &tx).unwrap();
         assert!(forget_completed(&dir.0, &tx).is_err());
@@ -1293,6 +1444,7 @@ mod tests {
             preimage: Some(RawValue::u32(1)),
             postimage: RawValue::u32(0),
             verified: true,
+            created: None,
         });
         assert_eq!(
             save_transaction_in(&directory.0, &transaction).expect("updated journal"),

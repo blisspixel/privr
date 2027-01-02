@@ -219,7 +219,8 @@ signatures answer three separate questions and are tracked separately:
 Installation is a single command per platform, matching the norm for developer
 command-line tools. Two properties keep that compatible with the trust model:
 
-- **The installer is unprivileged.** It places a binary and does nothing else. It
+- **The installer is unprivileged.** It places a binary and puts its directory on
+  the user's own `PATH`, which can be declined, and does nothing else. It
   never requests elevation and never changes a system setting. `privr` requests
   elevation only at apply time, after a plan has been displayed and approved.
 - **The script is reviewable.** It is short, served from this repository so the
@@ -235,6 +236,29 @@ is present, refuse unless `gh attestation verify` succeeds. They install into a
 per-user directory and never elevate. [INSTALL.md](INSTALL.md) documents
 install, update, verification, and removal; building from source remains
 documented there.
+
+### Package managers
+
+`packaging/generate.sh VERSION` writes the Homebrew formula (`Formula/`), the
+Scoop manifest (`bucket/`) and the WinGet manifests (`packaging/winget/`) from
+the release's `SHA256SUMS`. CI regenerates them and fails on any difference, and
+`.github/workflows/packages.yml` installs, runs and removes `privr` with each
+package manager on hosted machines.
+
+After publishing, the release workflow pushes the new manifests to a branch
+named `packages/vVERSION`, and its summary prints the two commands that open
+the pull request and queue the merge. The owner runs them. The default token
+may not open pull requests in this repository, and one it opened would not
+start the required checks; a token that could do either would be a standing
+credential able to write to `main`. Until the merge, package managers offer
+the previous release.
+
+To offer `privr` in the public WinGet repository, copy `packaging/winget/` to
+`manifests/b/blisspixel/privr/VERSION/` in a fork of `microsoft/winget-pkgs`
+and open a pull request there, once per release. The first one needs the
+Microsoft contributor license agreement. Once it is public there, change the
+WinGet command that `privr update` prints (`PackageManager::update_command`) and
+the ones in [INSTALL.md](INSTALL.md) to `winget upgrade --id blisspixel.privr`.
 
 ## Update ownership
 

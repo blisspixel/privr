@@ -27,6 +27,9 @@ pub enum ValueKind {
     U64,
     /// A text value.
     String,
+    /// Windows REG_EXPAND_SZ: text holding environment references. Kept apart
+    /// from `String` so that undo restores the type that was there.
+    ExpandableString,
     /// A multi-valued text list.
     StringList,
     /// Opaque bytes.
@@ -35,6 +38,13 @@ pub enum ValueKind {
     Bool,
     /// A type the adapter did not recognize, preserved by its raw code.
     Other(u32),
+}
+
+impl ValueKind {
+    /// Whether the value is a single piece of text.
+    pub const fn is_text(&self) -> bool {
+        matches!(self, Self::String | Self::ExpandableString)
+    }
 }
 
 /// A value exactly as the platform stores it.
@@ -76,7 +86,7 @@ impl RawValue {
 
     /// Interpret as a string, decoding UTF-16LE or UTF-8 bytes and stripping null terminators.
     pub fn as_str_lossy(&self) -> Option<String> {
-        if self.kind != ValueKind::String {
+        if !self.kind.is_text() {
             return None;
         }
         if self.bytes.len().is_multiple_of(2) && !self.bytes.is_empty() {

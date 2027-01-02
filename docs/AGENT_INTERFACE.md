@@ -10,6 +10,12 @@ verbosity tiers and pagination are not implemented. See
 This document describes how `privr` is consumed by an agent harness. For
 repository contribution rules, see [AGENTS.md](../AGENTS.md).
 
+## Install
+
+[AGENT_INSTALL.md](AGENT_INSTALL.md) is the page to give an agent that should
+install `privr`: run the official installer, confirm, run a read-only check, and
+optionally register `privr mcp`. It asks the person before any change.
+
 ## Position
 
 `privr` is designed to be driven by an agent from the first release. The
@@ -117,7 +123,7 @@ Tools available in both launch modes:
 | `privr_simulate` | Best-case counterfactual projection of policy application without machine state mutation (assumes every eligible write succeeds and verifies) |
 | `privr_inspect` | Read-only storage inventory for supported scopes (`firefox`, `browsers`, `workspace`, `homebrew`, `packages`, `flatpak`) without running external tools |
 | `privr_profiles` | List built-in profiles, show controls in a profile, or validate a local TOML/JSON policy file offline |
-| `privr_history` | List transaction records by default. `purge: true` requests permanent deletion of records. |
+| `privr_history` | List transaction records by default. A second text item names any record that cannot be read. `purge: true` requests permanent deletion of records. |
 | `privr_clean` | Preview cleanup by default. `dry_run: false` requests permanent cleanup. |
 
 `privr_apply` and `privr_rollback` appear in tool discovery only when the

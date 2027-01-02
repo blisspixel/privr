@@ -648,6 +648,7 @@ impl Toggle {
             target_key: crate::platform::windows::registry::key(&self.target),
             preimage,
             postimage: postimage.clone(),
+            created: None,
         })?;
         if let Err(code) = ctx.registry.store(&self.target, Some(&postimage)) {
             if code == 5 {
@@ -674,13 +675,7 @@ impl Toggle {
         let preimage = &op.preimage;
         let postimage = &op.postimage;
         let current = ctx.registry.read(&self.target, self.source(ctx.host));
-        if !op.verified
-            && match (&current, preimage) {
-                (Evidence::Present { value, .. }, Some(expected)) => value == expected,
-                (Evidence::Absent { .. }, None) => true,
-                _ => false,
-            }
-        {
+        if op.never_took_effect(&current) {
             return Ok(false);
         }
         let current_matches = match current {
@@ -917,6 +912,7 @@ impl StringToggle {
             target_key: crate::platform::windows::registry::key(&self.target),
             preimage,
             postimage: postimage.clone(),
+            created: None,
         })?;
         if let Err(code) = ctx.registry.store(&self.target, Some(&postimage)) {
             return Err(format!("Registry write failed with error code {code}"));
@@ -937,13 +933,7 @@ impl StringToggle {
         let preimage = &op.preimage;
         let postimage = &op.postimage;
         let current = ctx.registry.read(&self.target, ManagementSource::User);
-        if !op.verified
-            && match (&current, preimage) {
-                (Evidence::Present { value, .. }, Some(expected)) => value == expected,
-                (Evidence::Absent { .. }, None) => true,
-                _ => false,
-            }
-        {
+        if op.never_took_effect(&current) {
             return Ok(false);
         }
         let current_matches = match current {
@@ -1911,8 +1901,7 @@ const WINDOWS_AI_CSP: &str =
     "https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai";
 const DELIVERY_OPTIMIZATION_DOCS: &str =
     "https://learn.microsoft.com/windows/deployment/do/waas-delivery-optimization-reference";
-const WINHTTP_DOCS: &str =
-    "https://learn.microsoft.com/windows/win32/winhttp/winhttp-autoproxy-support";
+const WINHTTP_DOCS: &str = "https://learn.microsoft.com/troubleshoot/windows-server/networking/disable-http-proxy-auth-features";
 
 const COPILOT_SHELL: Toggle = Toggle {
     target: Target::new(
@@ -1996,8 +1985,33 @@ const WPAD: Toggle = Toggle {
     desired_state: "disabled",
 };
 
+const WPAD_SCOPE: &str = "This covers apps that use WinHTTP. Browsers and other apps can still follow Automatically detect settings, under Network, Proxy in Settings. privr does not read that switch.";
+
+/// `DisableWpad` works from Windows 10 1809 and Server 2019 on, and only for
+/// WinHTTP. An older build ignores it, so the value says nothing there, or on
+/// a build that could not be read.
+///
+/// Microsoft documents the per-user switch only through a WinHTTP function
+/// that needs unsafe code, so the result names what it leaves out.
 fn probe_wpad(ctx: &Context) -> Resolution {
-    WPAD.probe(ctx)
+    let resolution = WPAD.probe(ctx);
+    if resolution.state.is_none() {
+        return resolution;
+    }
+    let (reason, note) = match &ctx.host.version {
+        Fact::Known(ver) if ver.at_least(&OsVersion::new(vec![10, 0, 17763], "10.0.17763")) => {
+            return resolution.with_note(WPAD_SCOPE);
+        }
+        Fact::Known(_) => (
+            Uncertainty::Unsupported,
+            "DisableWpad works only from Windows build 17763 on, so its value does not show what this build does.",
+        ),
+        _ => (
+            Uncertainty::Undetermined,
+            "DisableWpad works only from Windows build 17763 on, and this build could not be read.",
+        ),
+    };
+    Resolution::uncertain(reason, ManagementSource::LocalPolicy).with_note(note)
 }
 
 const CRASH_DUMP_POLICY: Target = Target::new(
@@ -3072,19 +3086,19 @@ pub fn controls() -> Vec<Control> {
         toggle_control(
             "windows.security.wpad",
             "security",
-            "Web Proxy Auto-Discovery",
-            "Windows broadcasts name queries to automatically discover HTTP and HTTPS proxy servers.",
+            "WinHTTP proxy auto-discovery",
+            "Apps and services that use WinHTTP can look for a proxy server on the local network (WPAD). Browsers can follow a separate switch in Settings.",
             "Unauthenticated WPAD queries can be answered by rogue devices on local networks to redirect web traffic.",
             Some(
-                "Automated proxy discovery is disabled. Outbound traffic connects directly unless a proxy is explicitly configured.",
+                "WinHTTP no longer finds a proxy by itself. Networks that need one must have it configured by hand.",
             ),
             Some(
-                "Manual proxy configurations and PAC URLs in network settings continue to function normally.",
+                "Proxies you configure by hand still work. To cover browsers too, turn off Automatically detect settings under Network, Proxy in Settings.",
             ),
             &[Source {
                 url: WINHTTP_DOCS,
-                claim: "Documents Web Proxy Auto-Discovery client configuration.",
-                reviewed: "2026-09-22",
+                claim: "Documents DisableWpad from build 17763 for WinHTTP. Apps and browsers can also follow the automatic detection switch in Settings.",
+                reviewed: "2027-01-01",
             }],
             probe_wpad,
             Some(|ctx, prepare| WPAD.apply(ctx, prepare)),

@@ -259,13 +259,15 @@ Local privacy residue presents four distinct threat vectors:
   cells until discard requests are executed.
 - **Prevention policy:** Enabling `fstrim.timer`. A wants symlink is not enough
   when the unit file systemd would load is empty. An empty file, including a
-  link to `/dev/null`, is masked and cannot start. An enabled timer passes only
-  when systemd is the running init system (`/run/systemd/system` exists) and
-  `fstrim.service` has a loadable, unmasked unit file. In a container, a
-  chroot, or WSL without systemd the check is unknown. It is also unknown when
-  an `fstrim.timer.d` or `timer.d` drop-in directory exists in any unit
-  directory, because a drop-in can clear the schedule and its contents are not
-  read.
+  link to `/dev/null`, is masked and cannot start, and a wants entry linked to
+  `/dev/null` masks the dependency. An enabled timer passes only when systemd
+  is the running init system (`/run/systemd/system` exists), the timer is
+  active, and `fstrim.service` has a loadable, unmasked unit file. Both units
+  carry `ConditionVirtualization=!container`, so in a container or WSL, and in
+  a chroot, the check is unknown. It is also unknown when an `fstrim.timer.d`,
+  `fstrim.service.d`, or `timer.d` drop-in directory exists in any unit
+  directory, because a drop-in can clear the schedule or the command and its
+  contents are not read.
 - **Documented vendor mechanism:** `systemctl enable --now fstrim.timer` and `fstrim -av`.
 - **Primary source:** [fstrim manual](https://manpages.debian.org/testing/util-linux/fstrim.8.en.html),
   [systemd.unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html),

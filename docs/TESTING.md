@@ -239,6 +239,25 @@ python3 tests/trials/interrupted_cleanup.py target/debug/privr
 library. `desktop_window.ps1` opens the packaged Windows preview as a standard
 user in light and dark mode, and checks spoken names, Tab order and colors.
 
+Settings have their own trials. Each change starts from several stored states,
+then runs check, plan, apply, check, apply again, conflicting edits by another
+program, and undo:
+
+- `settings_windows.py` covers every Windows setting privr can change. It reads
+  and seeds with `winreg`, compares `reg.exe` exports, and attributes each
+  registry write to a process with a kernel trace.
+- `settings_linux.py` covers the GNOME and KDE settings in a throwaway session
+  with real dconf, gsettings and kwriteconfig6. It is safe to run locally
+  without `--machine`. `--older` names a published privr whose changes this one
+  must undo.
+- `running_services.py` edits NetworkManager and Avahi with and without a
+  restart, and compares check with what each daemon is doing.
+- `check_macos.py` runs check in a sandbox that kills the process at its first
+  write.
+
+A new setting with an automatic change fails these trials until it is added.
+The Windows and service trials refuse to run outside a hosted runner.
+
 ## Native VM sequence
 
 Every mutable control must pass this sequence in a disposable snapshot:

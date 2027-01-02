@@ -125,14 +125,16 @@ mod windows {
         };
         let keep = match value.kind {
             ValueKind::U32 | ValueKind::U64 | ValueKind::Bool => value.bytes.len() <= 8,
-            ValueKind::String => value.as_str_lossy().is_some_and(|text| {
-                KNOWN_TEXT.iter().any(|known| text == *known)
-                    || (target.ends_with("|pv#wow6432")
-                        && !text.is_empty()
-                        && text.len() <= 24
-                        && text.split('.').count() >= 2
-                        && text.chars().all(|c| c.is_ascii_digit() || c == '.'))
-            }),
+            ValueKind::String | ValueKind::ExpandableString => {
+                value.as_str_lossy().is_some_and(|text| {
+                    KNOWN_TEXT.iter().any(|known| text == *known)
+                        || (target.ends_with("|pv#wow6432")
+                            && !text.is_empty()
+                            && text.len() <= 24
+                            && text.split('.').count() >= 2
+                            && text.chars().all(|c| c.is_ascii_digit() || c == '.'))
+                })
+            }
             _ => false,
         };
         let value = if keep {

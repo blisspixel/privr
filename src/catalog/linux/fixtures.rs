@@ -11,8 +11,8 @@ use crate::model::outcome::{Exception, Outcome, Remediation, Support};
 use crate::platform::linux::evidence::{Reader, Target};
 use crate::platform::linux::exposure::{
     Activity, AvahiFiles, ExposureRecords, GSettingsKey, GSettingsRecord, KdeFeedbackFiles,
-    LayerBody, NmFiles, NmRuntime, NmRuntimeRecord, PopconFiles, ResolvedRecord, ThumbnailRecord,
-    text_file,
+    LayerBody, NmFiles, NmRuntime, NmRuntimeRecord, PopconFiles, ResolvedRecord, StoredBool,
+    ThumbnailRecord, text_file,
 };
 use crate::platform::linux::systemd::ConfigurationFamily;
 use serde::Deserialize;
@@ -60,6 +60,8 @@ enum FixtureExposure {
     KdeFeedback {
         user: FixtureLayer,
         system_kiosk: FixtureLayer,
+        #[serde(default)]
+        user_force_off: Option<FixtureLayer>,
         admin_force_off: FixtureLayer,
     },
     NetworkManager {
@@ -255,21 +257,32 @@ fn into_exposure_records(exposure: FixtureExposure) -> ExposureRecords {
                     GSettingsRecord::Unreadable(uncertainty)
                 }
             };
+            // A fixture's value is the one the user stored.
+            let gsettings_stored = match rec {
+                GSettingsRecord::Value { enabled, .. } => {
+                    BTreeMap::from([(key.into(), StoredBool::Value(enabled))])
+                }
+                _ => BTreeMap::new(),
+            };
             gsettings.insert(key.into(), rec);
             ExposureRecords {
                 gsettings,
+                gsettings_stored,
                 ..ExposureRecords::default()
             }
         }
         FixtureExposure::KdeFeedback {
             user,
             system_kiosk,
+            user_force_off,
             admin_force_off,
         } => ExposureRecords {
             kde_feedback: Some(KdeFeedbackFiles {
                 user: user.into(),
                 system_kiosk: system_kiosk.into(),
+                user_force_off: user_force_off.map_or(LayerBody::Absent, Into::into),
                 admin_force_off: admin_force_off.into(),
+                ..KdeFeedbackFiles::default()
             }),
             ..ExposureRecords::default()
         },
@@ -405,6 +418,24 @@ const KDE_USER_FEEDBACK: &[(&str, &str)] = &[
         "kiosk-immutable-locked",
         include_str!(
             "../../../tests/fixtures/kde.user-feedback.global/kiosk-immutable-locked.json"
+        ),
+    ),
+    (
+        "force-off-wrong-group-drift",
+        include_str!(
+            "../../../tests/fixtures/kde.user-feedback.global/force-off-wrong-group-drift.json"
+        ),
+    ),
+    (
+        "force-off-user-override-drift",
+        include_str!(
+            "../../../tests/fixtures/kde.user-feedback.global/force-off-user-override-drift.json"
+        ),
+    ),
+    (
+        "kiosk-immutable-file-drift",
+        include_str!(
+            "../../../tests/fixtures/kde.user-feedback.global/kiosk-immutable-file-drift.json"
         ),
     ),
 ];
@@ -562,6 +593,12 @@ const GNOME_TECHNICAL_PROBLEMS: &[(&str, &str)] = &[
         "disabled-pass",
         include_str!(
             "../../../tests/fixtures/gnome.crash-reporting.technical-problems/disabled-pass.json"
+        ),
+    ),
+    (
+        "ubuntu-unknown",
+        include_str!(
+            "../../../tests/fixtures/gnome.crash-reporting.technical-problems/ubuntu-unknown.json"
         ),
     ),
 ];

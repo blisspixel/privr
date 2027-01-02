@@ -6,7 +6,7 @@
 use super::{Context, Control, Source};
 use crate::engine::evaluate::{ControlSpec, Resolution, SemanticState, Uncertainty};
 use crate::model::applicability::{Applicability, Predicate, Variant};
-use crate::model::host::ManagementSource;
+use crate::model::host::{ContainerKind, Fact, ManagementSource};
 use crate::model::outcome::{Maturity, Remediation, Reversibility};
 use crate::model::posture::{FrictionTier, PostureDimension};
 use crate::model::profile::Profile;
@@ -42,6 +42,7 @@ const SYSTEMD_COREDUMP_URL: &str =
     "https://github.com/systemd/systemd/blob/v262/man/coredump.conf.xml";
 const FREEDESKTOP_THUMBNAIL_URL: &str =
     "https://specifications.freedesktop.org/thumbnail-spec/thumbnail-spec-latest.html";
+const UBUNTU_WHOOPSIE_PATCH_URL: &str = "https://salsa.debian.org/gnome-team/gnome-control-center/-/raw/ubuntu/noble/debian/patches/ubuntu/diagnostics-Add-Whoopsie-support.patch";
 const FSTRIM_DOCS_URL: &str = "https://manpages.debian.org/testing/util-linux/fstrim.8.en.html";
 const SYSTEMD_JOURNALD_URL: &str =
     "https://github.com/systemd/systemd/blob/v262/man/journald.conf.xml";
@@ -184,6 +185,30 @@ fn probe_gnome_key(
     crate::platform::linux::exposure::gsettings(ctx.linux, ctx.host, key)
 }
 
+/// Probe GNOME technical problem reporting.
+///
+/// Ubuntu patches GNOME Settings to hide this switch and to drive Whoopsie
+/// instead. Nothing there reads the key, and it defaults to off, so its value
+/// is not evidence of what Ubuntu sends.
+fn probe_gnome_problem_reporting(ctx: &Context) -> Resolution {
+    let resolution = probe_gnome_key(
+        ctx,
+        crate::platform::linux::exposure::GSettingsKey::ReportTechnicalProblems,
+    );
+    let ubuntu = ctx
+        .host
+        .distribution
+        .known()
+        .is_some_and(|distribution| distribution == "ubuntu");
+    if ubuntu && resolution.state.is_some() {
+        return noted(
+            Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::Unknown),
+            "Ubuntu does not use this GNOME setting. Its crash reports are controlled by Send error reports to Canonical, under Privacy, Diagnostics in Settings. Check that switch.",
+        );
+    }
+    resolution
+}
+
 /// Probe KDE Plasma global user feedback (`PlasmaUserFeedback` and Kiosk policy).
 ///
 /// When only the legacy `kuserfeedbackrc` target is recorded, stays unknown
@@ -302,9 +327,15 @@ fn unit_fragment(ctx: &Context, search: &[Target]) -> Result<FstrimFragment, Unc
 
 fn fstrim_wants(ctx: &Context) -> Resolution {
     for target in [Target::FstrimAdmin, Target::FstrimLib, Target::FstrimVendor] {
-        match ctx.linux.exists(target) {
-            Ok(true) => return fstrim_runnable(ctx),
-            Ok(false) => {}
+        match ctx.linux.switch(target) {
+            Ok(Some(true)) => return fstrim_runnable(ctx),
+            Ok(Some(false)) => {
+                return noted(
+                    Resolution::determined(disabled(), ManagementSource::LocalPolicy),
+                    "The timers.target.wants entry for the timer is empty or linked to the null device. systemd treats that dependency as masked, so the timer does not start at boot.",
+                );
+            }
+            Ok(None) => {}
             Err(reason) => return Resolution::uncertain(reason, ManagementSource::LocalPolicy),
         }
     }
@@ -315,12 +346,30 @@ fn fstrim_wants(ctx: &Context) -> Resolution {
 ///
 /// `/run/systemd/system` exists only when systemd is the running init
 /// system (sd_booted). In a container, a chroot, or WSL without systemd the
-/// wants symlink is inert. A masked or missing `fstrim.service` leaves the
-/// timer with nothing to start.
+/// wants symlink is inert. Both units also carry
+/// `ConditionVirtualization=!container`, and systemd counts WSL as a
+/// container. A timer that was stopped, or enabled and never started, does
+/// not run until the next boot. A masked or missing `fstrim.service` leaves
+/// the timer with nothing to start.
 fn fstrim_runnable(ctx: &Context) -> Resolution {
-    match ctx.linux.exists(Target::SystemdRuntime) {
-        Ok(true) => {}
-        Ok(false) => {
+    if matches!(
+        ctx.host.container,
+        Fact::Known(ContainerKind::Container | ContainerKind::WindowsSubsystem)
+    ) {
+        return noted(
+            Resolution::uncertain(Uncertainty::Unsupported, ManagementSource::Unknown),
+            "The timer is enabled, but fstrim.timer does not start in a container, and systemd counts WSL as one. The host system decides whether periodic TRIM runs.",
+        );
+    }
+    match ctx.linux.switch(Target::SystemdRuntime) {
+        Ok(Some(true)) => {}
+        Ok(Some(false)) => {
+            return noted(
+                Resolution::determined(disabled(), ManagementSource::User),
+                "The timer is enabled for the next boot, but it is not active now, so nothing trims until it starts. Start it with systemctl start fstrim.timer.",
+            );
+        }
+        Ok(None) => {
             return noted(
                 Resolution::uncertain(Uncertainty::Unsupported, ManagementSource::Unknown),
                 "The timer is enabled, but systemd is not the running init system here, for example in a container, a chroot, or WSL without systemd. The timer never starts, so periodic TRIM is not established.",
@@ -342,15 +391,15 @@ fn fstrim_runnable(ctx: &Context) -> Resolution {
             Ok(false) => Resolution::determined(enabled(), ManagementSource::LocalPolicy),
             Ok(true) => noted(
                 Resolution::uncertain(Uncertainty::Undetermined, ManagementSource::LocalPolicy),
-                "The timer is enabled, but a drop-in directory for it exists. A drop-in can clear or replace the schedule, and drop-in contents are not read, so periodic TRIM is not established.",
+                "The timer is enabled, but a drop-in directory for it or for fstrim.service exists. A drop-in can clear or replace the schedule or the command, and drop-in contents are not read, so periodic TRIM is not established.",
             ),
             Err(reason) => Resolution::uncertain(reason, ManagementSource::LocalPolicy),
         },
     }
 }
 
-/// Whether any timer drop-in directory exists. A drop-in can set
-/// `OnCalendar=` to empty and leave an enabled timer with no schedule, so its
+/// Whether any timer or fstrim.service drop-in directory exists. A drop-in
+/// can clear `OnCalendar=` or the service `ExecStart=`, so its
 /// presence alone stops an enabled conclusion. An unread path does too.
 fn timer_dropins(ctx: &Context) -> Result<bool, Uncertainty> {
     for target in Target::TIMER_DROPINS {
@@ -530,17 +579,19 @@ pub fn controls() -> Vec<Control> {
             mitigation: Some(
                 "Local system logs and coredumpctl remain fully available for offline debugging.",
             ),
-            sources: &[Source {
-                url: GNOME_PRIVACY_SCHEMA,
-                claim: "Documents technical problems reporting schema.",
-                reviewed: "2026-09-21",
-            }],
-            probe: |ctx| {
-                probe_gnome_key(
-                    ctx,
-                    crate::platform::linux::exposure::GSettingsKey::ReportTechnicalProblems,
-                )
-            },
+            sources: &[
+                Source {
+                    url: GNOME_PRIVACY_SCHEMA,
+                    claim: "Documents technical problems reporting schema.",
+                    reviewed: "2026-09-21",
+                },
+                Source {
+                    url: UBUNTU_WHOOPSIE_PATCH_URL,
+                    claim: "Ubuntu hides the technical problems switch in GNOME Settings and uses Whoopsie preferences instead.",
+                    reviewed: "2027-01-01",
+                },
+            ],
+            probe: probe_gnome_problem_reporting,
             apply: Some(|ctx, prepare| {
                 crate::platform::linux::exposure::apply_gsettings(
                     ctx.linux,
@@ -776,8 +827,8 @@ pub fn controls() -> Vec<Control> {
             sources: &[
                 Source {
                     url: KDE_USERFEEDBACK_URL,
-                    claim: "Telemetry is disabled by default, but a user can enable it in applications. Global force-off is Enabled=false in /etc/xdg/KDE/UserFeedback.conf.",
-                    reviewed: "2026-12-21",
+                    claim: "Telemetry is disabled by default, but a user can enable it in applications. Global force-off is Enabled=false in group UserFeedback of /etc/xdg/KDE/UserFeedback.conf.",
+                    reviewed: "2027-01-01",
                 },
                 Source {
                     url: PLASMA_FEEDBACK_KCFG_URL,
@@ -1159,11 +1210,11 @@ mod tests {
     #[test]
     fn tidy_offers_only_tier0_unmanaged_linux_user_drift() {
         use crate::engine::evaluate::{Mode, evaluate};
-        use crate::model::host::{Fact, Management, ManagementSource};
+        use crate::model::host::Management;
         use crate::model::outcome::{Exception, Outcome};
         use crate::platform::linux::evidence::Reader;
         use crate::platform::linux::exposure::{
-            ExposureRecords, GSettingsKey, GSettingsRecord, KdeFeedbackFiles, LayerBody,
+            ExposureRecords, GSettingsKey, GSettingsRecord, KdeFeedbackFiles, LayerBody, StoredBool,
         };
         use std::collections::BTreeMap;
 
@@ -1193,6 +1244,10 @@ mod tests {
             BTreeMap::new(),
             BTreeMap::new(),
             ExposureRecords {
+                gsettings_stored: gmap
+                    .keys()
+                    .map(|key| (*key, StoredBool::Value(true)))
+                    .collect(),
                 gsettings: gmap,
                 ..ExposureRecords::default()
             },
@@ -1244,7 +1299,9 @@ mod tests {
                         b"[Global]\nFeedbackLevel=16\n",
                     ),
                     system_kiosk: LayerBody::Absent,
+                    user_force_off: LayerBody::Absent,
                     admin_force_off: LayerBody::Absent,
+                    ..KdeFeedbackFiles::default()
                 }),
                 ..ExposureRecords::default()
             },
@@ -1260,6 +1317,87 @@ mod tests {
         );
         assert_eq!(kde_res.outcome, Outcome::Drift);
         assert!(crate::tidy::eligible(&kde_host, kde, &kde_res));
+    }
+
+    fn fstrim_result(
+        container: Fact<ContainerKind>,
+        entries: Vec<(Target, crate::model::evidence::Evidence)>,
+    ) -> Resolution {
+        let mut host = crate::test_context::host("fedora", "gnome");
+        host.container = container;
+        let reader = crate::test_context::reader(entries);
+        let ctx = crate::test_context::context(&host, &reader);
+        probe_systemd_fstrim(&ctx)
+    }
+
+    #[test]
+    fn fstrim_timer_that_systemd_never_starts_is_not_enabled() {
+        use crate::test_context::{fstrim_enabled, off_flag, present_flag, with_entries};
+
+        let host = Fact::Known(ContainerKind::None);
+        assert_eq!(
+            fstrim_result(host.clone(), fstrim_enabled()).state,
+            Some(enabled())
+        );
+
+        // Both fstrim units carry ConditionVirtualization=!container, and
+        // systemd counts WSL as a container.
+        for kind in [ContainerKind::Container, ContainerKind::WindowsSubsystem] {
+            let res = fstrim_result(Fact::Known(kind), fstrim_enabled());
+            assert_eq!(res.state, None);
+            assert_eq!(res.uncertainty, Some(Uncertainty::Unsupported));
+            assert!(res.note.unwrap().contains("container"));
+        }
+
+        // A wants entry linked to the null device masks the one below it.
+        let masked = with_entries(fstrim_enabled(), [(Target::FstrimAdmin, off_flag())]);
+        let res = fstrim_result(host.clone(), masked);
+        assert_eq!(res.state, Some(disabled()));
+        assert!(res.note.unwrap().contains("null device"));
+
+        // A masked entry below an active one has no effect.
+        let lower = with_entries(
+            fstrim_enabled(),
+            [
+                (Target::FstrimAdmin, present_flag()),
+                (Target::FstrimVendor, off_flag()),
+            ],
+        );
+        assert_eq!(fstrim_result(host.clone(), lower).state, Some(enabled()));
+
+        // Enabled for the next boot, but stopped or never started now.
+        let stopped = with_entries(fstrim_enabled(), [(Target::SystemdRuntime, off_flag())]);
+        let res = fstrim_result(host, stopped);
+        assert_eq!(res.state, Some(disabled()));
+        assert!(res.note.unwrap().contains("not active"));
+    }
+
+    #[test]
+    fn gnome_problem_reporting_key_is_not_evidence_on_ubuntu() {
+        use crate::platform::linux::exposure::{ExposureRecords, GSettingsKey, GSettingsRecord};
+        let result = |distribution: &str| {
+            let host = crate::test_context::host(distribution, "gnome");
+            let reader = crate::test_context::reader_with_exposure(
+                [],
+                ExposureRecords {
+                    gsettings: std::collections::BTreeMap::from([(
+                        GSettingsKey::ReportTechnicalProblems,
+                        GSettingsRecord::Value {
+                            enabled: false,
+                            writable: true,
+                        },
+                    )]),
+                    ..ExposureRecords::default()
+                },
+            );
+            let ctx = crate::test_context::context(&host, &reader);
+            probe_gnome_problem_reporting(&ctx)
+        };
+        assert_eq!(result("fedora").state, Some(disabled()));
+        let ubuntu = result("ubuntu");
+        assert_eq!(ubuntu.state, None);
+        assert_eq!(ubuntu.uncertainty, Some(Uncertainty::Undetermined));
+        assert!(ubuntu.note.unwrap().contains("Diagnostics"));
     }
 
     #[test]

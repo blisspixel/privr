@@ -91,6 +91,8 @@ pub struct AppliedOp {
     pub target_key: String,
     pub preimage: Option<RawValue>,
     pub postimage: RawValue,
+    /// What holding the new value takes creating, if anything.
+    pub created: Option<crate::journal::Created>,
 }
 
 pub type PrepareOperation<'a> = dyn FnMut(AppliedOp) -> Result<(), String> + 'a;

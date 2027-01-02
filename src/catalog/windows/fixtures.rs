@@ -685,6 +685,14 @@ const WPAD_FIXTURES: &[(&str, &str)] = &[
         "policy-malformed",
         include_str!("../../../tests/fixtures/windows.security.wpad/policy-malformed.json"),
     ),
+    (
+        "before-1809-unknown",
+        include_str!("../../../tests/fixtures/windows.security.wpad/before-1809-unknown.json"),
+    ),
+    (
+        "version-unknown",
+        include_str!("../../../tests/fixtures/windows.security.wpad/version-unknown.json"),
+    ),
 ];
 
 #[test]

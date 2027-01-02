@@ -493,6 +493,11 @@ fn approve(
                 format_byte_size(done.bytes_estimated),
             ),
         );
+        for item in &report.items {
+            if let Some(reason) = &item.skipped_reason {
+                note(out, mode.text, &format!("{}: {reason}.", item.title));
+            }
+        }
         if report.status == Some(CleanupStatus::Completed) && report.journal_error.is_some() {
             return Err(Stop {
                 code: PARTIAL,

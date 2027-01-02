@@ -7,7 +7,9 @@ rights, and checking changes nothing.
 ## 1. Install
 
 Run the official installer for this operating system, not a copy from
-elsewhere. It verifies the download and adds `privr` to the user's `PATH`.
+elsewhere. It verifies the download and adds `privr` to the user's `PATH`. On
+macOS and Linux that is one line in the shell's startup file. Tell the person
+which file it names.
 
 macOS or Linux:
 
@@ -26,12 +28,18 @@ or attestation failure.
 
 ## 2. Confirm
 
-```text
-privr --version
+Use the full path. Your shell started before `PATH` changed, so it may not find
+`privr` by name yet.
+
+```sh
+~/.local/bin/privr --version
 ```
 
-Your shell may have started before `PATH` changed. If `privr` is not found, use
-its full path, `~/.local/bin/privr` or `%LOCALAPPDATA%\Programs\privr\privr.exe`.
+```powershell
+& "$env:LOCALAPPDATA\Programs\privr\privr.exe" --version
+```
+
+Use the same path for every `privr` command below.
 
 ## 3. Check and report
 
@@ -39,7 +47,9 @@ its full path, `~/.local/bin/privr` or `%LOCALAPPDATA%\Programs\privr\privr.exe`
 privr check --format json
 ```
 
-This only reads settings. Exit codes `0`, `1` and `3` all return a report.
+This only reads settings. Exit codes `0`, `1` and `3` all return a report. Run it
+as the person, in their own session, because it reads their settings. The entries
+in `results` carry a `title`, an `outcome` and what was `observed`.
 
 - Begin your answer with `status` and `statement` from the report.
 - When `complete` is false, say so and name what could not be checked. Never

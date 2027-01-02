@@ -633,8 +633,9 @@ disk is too full to create the empty file that holds it. Like a locked file or
 a location reached through a link, such a folder is a skip and not a failure: a
 run that only skipped things exits `0` with verdict `Completed with skips`, even
 when a target's only folder was left alone. A target that reports an `error`
-is failed, later targets still run, and the run exits `4`. A failed progress-journal write stops later targets.
-Failure to prepare the journal refuses cleanup before deletion (exit `5`).
+is failed, later targets still run, and the run exits `4`. A failed
+progress-journal write stops later targets. Failure to prepare the journal
+refuses cleanup before deletion (exit `5`).
 External hardware maintenance completes its current subprocess before the
 cancellation request is reconciled; it is journaled separately before execution.
 

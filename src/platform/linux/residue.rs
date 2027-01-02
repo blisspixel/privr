@@ -113,6 +113,9 @@ fn is_symlink_path(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+use nix::sys::stat::FileStat;
+
+use crate::platform::unix_scan;
 use crate::platform::xdg::{has_symlink_ancestor_under, link_free_root};
 
 /// Whether a resolved target root is reached through a symlink.
@@ -125,6 +128,22 @@ fn root_has_symlink_component_under(home: Option<&Path>, path: &Path) -> bool {
     link_free_root(home, path).is_none()
 }
 
+/// Run `scan` with this platform's filters, counting hard-linked bytes once.
+fn with_rules<T>(
+    filter: Option<fn(&Path, &str) -> bool>,
+    recurse_filter: Option<fn(&Path) -> bool>,
+    max_depth: usize,
+    scan: impl FnOnce(unix_scan::Rules) -> T,
+) -> T {
+    let file = filter.map(|f| move |rel: &Path, name: &str, _: &FileStat| f(rel, name));
+    scan(unix_scan::Rules {
+        file: file.as_ref().map(|f| f as unix_scan::FileRule),
+        recurse: recurse_filter.as_ref().map(|f| f as _),
+        max_depth,
+        links_once: true,
+    })
+}
+
 /// Count files under every root that is not reached through a symlink, and
 /// say whether any root was skipped for that reason.
 fn scan_roots(
@@ -133,27 +152,9 @@ fn scan_roots(
     filter: Option<fn(&Path, &str) -> bool>,
     recurse_filter: Option<fn(&Path) -> bool>,
 ) -> ((usize, u64), bool) {
-    let mut totals: (usize, u64) = (0, 0);
-    let mut linked = false;
-    let mut seen_hardlinks = std::collections::HashSet::new();
-    for p in paths {
-        let Some(root) = link_free_root(home, &p) else {
-            linked = true;
-            continue;
-        };
-        let (c, b) = scan_path_under(
-            &root,
-            &root,
-            filter,
-            recurse_filter,
-            true,
-            MAX_DEPTH,
-            &mut seen_hardlinks,
-        );
-        totals.0 += c;
-        totals.1 = totals.1.saturating_add(b);
-    }
-    (totals, linked)
+    with_rules(filter, recurse_filter, MAX_DEPTH, |rules| {
+        unix_scan::scan_roots(home, paths, rules)
+    })
 }
 
 /// Purge every root that is not reached through a symlink, and say whether
@@ -650,124 +651,12 @@ fn scan_path(
     path: &Path,
     filter: Option<fn(&Path, &str) -> bool>,
     recurse_filter: Option<fn(&Path) -> bool>,
-    is_root_dir: bool,
-    max_depth: usize,
-) -> (usize, u64) {
-    let mut seen_hardlinks = std::collections::HashSet::new();
-    scan_path_under(
-        path,
-        path,
-        filter,
-        recurse_filter,
-        is_root_dir,
-        max_depth,
-        &mut seen_hardlinks,
-    )
-}
-
-fn counted_file_bytes(
-    meta: &fs::Metadata,
-    seen_hardlinks: &mut std::collections::HashSet<(u64, u64)>,
-) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    if meta.nlink() > 1 && !seen_hardlinks.insert((meta.dev(), meta.ino())) {
-        0
-    } else {
-        meta.len()
-    }
-}
-
-fn scan_path_under(
-    target_root: &Path,
-    path: &Path,
-    filter: Option<fn(&Path, &str) -> bool>,
-    recurse_filter: Option<fn(&Path) -> bool>,
     _is_root_dir: bool,
     max_depth: usize,
-    seen_hardlinks: &mut std::collections::HashSet<(u64, u64)>,
 ) -> (usize, u64) {
-    if max_depth == 0 {
-        return (0, 0);
-    }
-
-    let meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(_) => return (0, 0),
-    };
-
-    if meta.file_type().is_symlink() {
-        return (0, 0);
-    }
-
-    if meta.is_file() {
-        if let Some(f) = filter {
-            let parent = path.parent().unwrap_or(path);
-            let rel_parent = parent.strip_prefix(target_root).unwrap_or(Path::new(""));
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !f(rel_parent, name) {
-                return (0, 0);
-            }
-        }
-        return (1, counted_file_bytes(&meta, seen_hardlinks));
-    }
-
-    if meta.is_dir() {
-        let mut count = 0;
-        let mut bytes: u64 = 0;
-
-        let entries = match fs::read_dir(path) {
-            Ok(e) => e,
-            Err(_) => return (0, 0),
-        };
-
-        let rel_dir = path.strip_prefix(target_root).unwrap_or(Path::new(""));
-        for entry in entries.flatten() {
-            let entry_path = entry.path();
-            let entry_meta = match fs::symlink_metadata(&entry_path) {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-
-            if entry_meta.file_type().is_symlink() {
-                continue;
-            }
-
-            if entry_meta.is_file() {
-                if let Some(f) = filter {
-                    let name = entry.file_name();
-                    let name_str = name.to_str().unwrap_or("");
-                    if !f(rel_dir, name_str) {
-                        continue;
-                    }
-                }
-                count += 1;
-                bytes = bytes.saturating_add(counted_file_bytes(&entry_meta, seen_hardlinks));
-            } else if entry_meta.is_dir() {
-                let rel_entry = entry_path.strip_prefix(target_root).unwrap_or(&entry_path);
-                let allow_recurse = match recurse_filter {
-                    Some(rf) => rf(rel_entry),
-                    None => filter.is_none(),
-                };
-                if allow_recurse {
-                    let (sub_count, sub_bytes) = scan_path_under(
-                        target_root,
-                        &entry_path,
-                        filter,
-                        recurse_filter,
-                        false,
-                        max_depth - 1,
-                        seen_hardlinks,
-                    );
-                    count += sub_count;
-                    bytes = bytes.saturating_add(sub_bytes);
-                }
-            }
-        }
-
-        return (count, bytes);
-    }
-
-    (0, 0)
+    with_rules(filter, recurse_filter, max_depth, |rules| {
+        unix_scan::scan_path(path, rules)
+    })
 }
 
 fn purge_path(

@@ -132,24 +132,42 @@ fn settled_report_paths() -> Vec<PathBuf> {
 /// Remove report folders that cleanup emptied, because their names identify the
 /// application that crashed. The parent is held and guarded so it cannot lead
 /// elsewhere, and removal fails, as it should, on a folder that is not empty.
+/// Every folder that stays is counted, because its name stays too.
 fn remove_emptied_reports(
     folders: &[PathBuf],
     cancellation: &crate::platform::cancellation::Cancellation,
-) {
+) -> Purged {
+    let mut totals = Purged::default();
     for folder in folders {
         if cancellation.requested() {
             break;
         }
-        let Some(Ok(parent)) = folder.parent().map(HeldFolder::open) else {
+        match fs::symlink_metadata(folder) {
+            // A linked report location was already reported as skipped.
+            Ok(meta) if is_reparse_point_or_symlink(&meta) => continue,
+            Ok(_) => {}
+            Err(error) => {
+                totals.add(not_removed(&error));
+                continue;
+            }
+        }
+        let Some(parent) = folder.parent() else {
             continue;
         };
-        let Ok(_guard) = parent.guard() else {
-            continue;
-        };
-        if is_real_dir_no_reparse(folder) {
-            let _ = fs::remove_dir(folder);
+        match hold_and_guard(parent) {
+            Ok(_held) => {
+                if let Err(error) = fs::remove_dir(folder) {
+                    let mut kept = not_removed(&error);
+                    if kept != Purged::default() {
+                        kept.left_alone = Some(LeftAlone::ReportName);
+                    }
+                    totals.add(kept);
+                }
+            }
+            Err(error) => totals.add(left_alone(&error)),
         }
     }
+    totals
 }
 
 fn crash_dump_paths() -> Vec<PathBuf> {
@@ -972,6 +990,12 @@ fn not_the_reviewed_folder() -> std::io::Error {
     std::io::Error::other("folder is a link or is not where it was expected")
 }
 
+/// Where the system says an open handle is. A failure here means the folder is
+/// skipped, and must never look like a folder that is already gone.
+fn real_location(file: &fs::File) -> std::io::Result<PathBuf> {
+    file.path().map_err(|_| not_the_reviewed_folder())
+}
+
 /// A folder that cleanup may empty.
 ///
 /// An elevated cleanup walks folders such as `C:\Windows\Temp`, where a
@@ -1015,7 +1039,7 @@ impl HeldFolder {
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(&current)?;
             require_real_directory(&folder)?;
-            let real = folder.path()?;
+            let real = real_location(&folder)?;
             if above.is_some_and(|above| real.parent() != Some(above.as_path())) {
                 return Err(not_the_reviewed_folder());
             }
@@ -1027,7 +1051,7 @@ impl HeldFolder {
     /// Hold a folder that must lie directly in the real folder `parent`.
     fn open_in(parent: &Path, path: &Path) -> std::io::Result<Self> {
         let pin = pin_directory(path)?;
-        let real = pin.path()?;
+        let real = real_location(&pin)?;
         if real.parent() != Some(parent) {
             return Err(not_the_reviewed_folder());
         }
@@ -1069,10 +1093,14 @@ impl HeldFolder {
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 => {
                     attempts += 1;
                 }
+                // The folder is held, so it is there, yet it was not cleaned.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(not_the_reviewed_folder());
+                }
                 Err(e) => return Err(e),
             }
         };
-        if file.path()? != self.real.join(&name) {
+        if real_location(&file)? != self.real.join(&name) {
             return Err(not_the_reviewed_folder());
         }
         // The folder can no longer change, so this answer stays true.
@@ -1087,6 +1115,80 @@ const GUARD_PREFIX: &str = ".privr-hold-";
 struct Guard {
     name: String,
     _file: fs::File,
+}
+
+/// Hold and guard a folder in which a single entry is to be removed.
+fn hold_and_guard(path: &Path) -> std::io::Result<(Guard, HeldFolder)> {
+    let folder = HeldFolder::open(path)?;
+    let guard = folder.guard()?;
+    Ok((guard, folder))
+}
+
+/// Why cleanup left a whole folder alone. The most useful reason sorts last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum LeftAlone {
+    ReportName,
+    NotHeld,
+    DiskFull,
+}
+
+impl LeftAlone {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::ReportName => {
+                "skipped: an error report folder could not be removed, so its name remains"
+            }
+            Self::NotHeld => {
+                "skipped: a folder could not be held safely in place, so it was left alone"
+            }
+            Self::DiskFull => {
+                "skipped: the disk is full, so the empty file that holds a folder safely in place could not be created; free a little space and run cleanup again"
+            }
+        }
+    }
+}
+
+fn skip_reason(linked: bool, left_alone: Option<LeftAlone>) -> Option<String> {
+    let linked = linked.then_some(crate::model::residue::LINKED_ROOT_SKIPPED);
+    let reasons: Vec<_> = linked
+        .into_iter()
+        .chain(left_alone.map(LeftAlone::reason))
+        .collect();
+    (!reasons.is_empty()).then(|| reasons.join("; also "))
+}
+
+/// What a cleanup removed, and what it did not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Purged {
+    removed: usize,
+    bytes: u64,
+    retained: usize,
+    denied: usize,
+    left_alone: Option<LeftAlone>,
+}
+
+impl Purged {
+    fn retained() -> Self {
+        Self {
+            retained: 1,
+            ..Self::default()
+        }
+    }
+
+    fn denied() -> Self {
+        Self {
+            denied: 1,
+            ..Self::default()
+        }
+    }
+
+    fn add(&mut self, more: Self) {
+        self.removed += more.removed;
+        self.bytes = self.bytes.saturating_add(more.bytes);
+        self.retained += more.retained;
+        self.denied += more.denied;
+        self.left_alone = self.left_alone.max(more.left_alone);
+    }
 }
 
 /// A guard that survived a power loss. Never counted or shown.
@@ -1281,8 +1383,8 @@ fn purge_roots(
     filter: Option<FileFilter>,
     recurse_filter: Option<fn(&Path) -> bool>,
     cancellation: &crate::platform::cancellation::Cancellation,
-) -> ((usize, u64, usize, usize), bool) {
-    let mut totals = (0usize, 0u64, 0usize, 0usize);
+) -> (Purged, bool) {
+    let mut totals = Purged::default();
     let mut linked = false;
     for p in paths {
         if cancellation.requested() {
@@ -1292,12 +1394,14 @@ fn purge_roots(
             linked = true;
             continue;
         }
-        let (rem, b, ret, den) =
-            purge_path(&p, filter, recurse_filter, true, MAX_DEPTH, cancellation);
-        totals.0 += rem;
-        totals.1 = totals.1.saturating_add(b);
-        totals.2 += ret;
-        totals.3 += den;
+        totals.add(purge_path(
+            &p,
+            filter,
+            recurse_filter,
+            true,
+            MAX_DEPTH,
+            cancellation,
+        ));
     }
     (totals, linked)
 }
@@ -1351,12 +1455,16 @@ fn purge_path(
     is_target_root: bool,
     max_depth: usize,
     cancellation: &crate::platform::cancellation::Cancellation,
-) -> (usize, u64, usize, usize) {
-    if cancellation.requested() || path_has_reparse_component(path) {
-        return (0, 0, 0, 0);
+) -> Purged {
+    if cancellation.requested() {
+        return Purged::default();
+    }
+    // `purge_roots` reports links it finds, so this one appeared since.
+    if path_has_reparse_component(path) {
+        return left_alone(&not_the_reviewed_folder());
     }
     if max_depth == 0 {
-        return (0, 0, 1, 0);
+        return Purged::retained();
     }
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -1373,55 +1481,65 @@ fn purge_path(
                 max_depth,
                 cancellation,
             ),
-            Err(error) => not_removed(&error),
+            Err(error) => left_alone(&error),
         };
     }
     if !meta.is_file() {
-        return (0, 0, 0, 0);
+        return left_alone(&not_the_reviewed_folder());
     }
     // A single file, such as a history file. Its folder is held and guarded.
     let Some(parent) = path.parent() else {
-        return (0, 0, 1, 0);
+        return Purged::retained();
     };
-    let guarded = HeldFolder::open(parent).and_then(|folder| {
-        let guard = folder.guard()?;
-        Ok((guard, folder))
-    });
-    match guarded {
+    match hold_and_guard(parent) {
         Ok(_held) => purge_file(path, Path::new(""), filter),
-        Err(error) => not_removed(&error),
+        Err(error) => left_alone(&error),
     }
 }
 
 /// How something that could not be removed is counted.
-fn not_removed(error: &std::io::Error) -> (usize, u64, usize, usize) {
+fn not_removed(error: &std::io::Error) -> Purged {
     match error.kind() {
-        std::io::ErrorKind::NotFound => (0, 0, 0, 0),
-        std::io::ErrorKind::PermissionDenied => (0, 0, 0, 1),
-        _ => (0, 0, 1, 0),
+        std::io::ErrorKind::NotFound => Purged::default(),
+        std::io::ErrorKind::PermissionDenied => Purged::denied(),
+        _ => Purged::retained(),
     }
+}
+
+/// How a folder that could not be held or guarded is counted and explained. Only
+/// one that is already gone counts as nothing.
+fn left_alone(error: &std::io::Error) -> Purged {
+    use std::io::ErrorKind;
+    let mut totals = not_removed(error);
+    totals.left_alone = match error.kind() {
+        ErrorKind::NotFound => None,
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Some(LeftAlone::DiskFull),
+        _ => Some(LeftAlone::NotHeld),
+    };
+    totals
 }
 
 /// Delete one file if it is still a regular file that the filter selects. The
 /// caller holds the guard of its folder.
-fn purge_file(
-    path: &Path,
-    rel_dir: &Path,
-    filter: Option<FileFilter>,
-) -> (usize, u64, usize, usize) {
+fn purge_file(path: &Path, rel_dir: &Path, filter: Option<FileFilter>) -> Purged {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(error) => return not_removed(&error),
     };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if is_reparse_point_or_symlink(&meta)
-        || !meta.is_file()
-        || filter.is_some_and(|f| !f(rel_dir, name, &meta))
-    {
-        return (0, 0, 0, 0);
+    // Links are skipped while listing, so this one appeared since.
+    if is_reparse_point_or_symlink(&meta) {
+        return Purged::retained();
+    }
+    if !meta.is_file() || filter.is_some_and(|f| !f(rel_dir, name, &meta)) {
+        return Purged::default();
     }
     match remove_leaf(&meta, path) {
-        Ok(()) => (1, meta.len(), 0, 0),
+        Ok(()) => Purged {
+            removed: 1,
+            bytes: meta.len(),
+            ..Purged::default()
+        },
         Err(error) => not_removed(&error),
     }
 }
@@ -1437,28 +1555,21 @@ fn purge_folder(
     is_target_root: bool,
     max_depth: usize,
     cancellation: &crate::platform::cancellation::Cancellation,
-) -> (usize, u64, usize, usize) {
+) -> Purged {
     if cancellation.requested() {
-        return (0, 0, 0, 0);
+        return Purged::default();
     }
     if max_depth == 0 {
-        return (0, 0, 1, 0);
+        return Purged::retained();
     }
     let path = folder.path.clone();
     after_pin(&path);
 
-    let mut totals = (0usize, 0u64, 0usize, 0usize);
-    let add = |totals: &mut (usize, u64, usize, usize), more: (usize, u64, usize, usize)| {
-        totals.0 += more.0;
-        totals.1 = totals.1.saturating_add(more.1);
-        totals.2 += more.2;
-        totals.3 += more.3;
-    };
-
+    let mut totals = Purged::default();
     let entries = match fs::read_dir(&path) {
         Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return (0, 0, 0, 1),
-        Err(_) => return (0, 0, 1, 0),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Purged::denied(),
+        Err(_) => return Purged::retained(),
     };
 
     let rel_dir = path.strip_prefix(target_root).unwrap_or(Path::new(""));
@@ -1470,11 +1581,11 @@ fn purge_folder(
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                totals.3 += 1;
+                totals.denied += 1;
                 continue;
             }
             Err(_) => {
-                totals.2 += 1;
+                totals.retained += 1;
                 continue;
             }
         };
@@ -1518,12 +1629,7 @@ fn purge_folder(
             match folder.guard() {
                 Ok(held) => guard = Some(held),
                 Err(error) => {
-                    // Even a folder that is gone by now was not cleaned.
-                    if error.kind() == std::io::ErrorKind::PermissionDenied {
-                        totals.3 += 1;
-                    } else {
-                        totals.2 += 1;
-                    }
+                    totals.add(left_alone(&error));
                     break;
                 }
             }
@@ -1541,11 +1647,11 @@ fn purge_folder(
                     max_depth - 1,
                     cancellation,
                 ),
-                Err(error) => not_removed(&error),
+                Err(error) => left_alone(&error),
             };
-            add(&mut totals, more);
+            totals.add(more);
         } else {
-            add(&mut totals, purge_file(&entry_path, rel_dir, filter));
+            totals.add(purge_file(&entry_path, rel_dir, filter));
         }
     }
 
@@ -1561,8 +1667,8 @@ fn purge_folder(
     if !cancellation.requested()
         && !is_target_root
         && filter.is_none()
-        && totals.2 == 0
-        && totals.3 == 0
+        && totals.retained == 0
+        && totals.denied == 0
     {
         let _ = fs::remove_dir(&path);
     }
@@ -1586,22 +1692,21 @@ pub fn purge_target(
             } else {
                 Vec::new()
             };
-            let ((total_removed, total_bytes, total_retained, total_denied), linked) =
+            let (mut totals, linked) =
                 purge_roots(paths, r.file_filter, r.recurse_filter, cancellation);
-            remove_emptied_reports(&reports, cancellation);
+            totals.add(remove_emptied_reports(&reports, cancellation));
 
             ResiduePurgeItem {
                 id: spec.id.clone(),
                 title: spec.title.clone(),
                 category: spec.category,
                 trade_off: spec.trade_off.clone(),
-                files_removed: total_removed,
-                bytes_reclaimed: total_bytes,
-                files_retained: total_retained,
-                files_denied: total_denied,
+                files_removed: totals.removed,
+                bytes_reclaimed: totals.bytes,
+                files_retained: totals.retained,
+                files_denied: totals.denied,
                 error: None,
-                skipped_reason: linked
-                    .then(|| crate::model::residue::LINKED_ROOT_SKIPPED.to_owned()),
+                skipped_reason: skip_reason(linked, totals.left_alone),
                 risk: spec.risk,
                 sync_warning: spec.sync_warning.clone(),
                 native_handoff: spec.native_handoff.clone(),
@@ -1759,6 +1864,29 @@ pub fn execute_volume_trim(drive_letter: char) -> TrimStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn counts(totals: Purged) -> (usize, u64, usize, usize) {
+        (totals.removed, totals.bytes, totals.retained, totals.denied)
+    }
+
+    /// The counts alone, which is all most tests are about.
+    fn purge_path(
+        path: &Path,
+        filter: Option<FileFilter>,
+        recurse_filter: Option<fn(&Path) -> bool>,
+        is_target_root: bool,
+        max_depth: usize,
+        cancellation: &crate::platform::cancellation::Cancellation,
+    ) -> (usize, u64, usize, usize) {
+        counts(super::purge_path(
+            path,
+            filter,
+            recurse_filter,
+            is_target_root,
+            max_depth,
+            cancellation,
+        ))
+    }
 
     #[test]
     fn thumbnail_and_icon_filters_remove_and_count_only_their_own_files() {
@@ -2259,8 +2387,9 @@ mod tests {
         assert_eq!(removed, 0);
         // The root itself is the junction.
         assert!(path_has_reparse_component(&linked_parent));
-        let (removed, ..) = purge_path(&linked_parent, None, None, true, 8, &no_cancel());
-        assert_eq!(removed, 0);
+        let totals = super::purge_path(&linked_parent, None, None, true, 8, &no_cancel());
+        assert_eq!(counts(totals), (0, 0, 1, 0), "a late link is reported");
+        assert_eq!(totals.left_alone, Some(LeftAlone::NotHeld));
         assert!(outside.join("cache").join("keep.bin").exists());
 
         // A plain folder under a link-free temp path is still cleaned.
@@ -2306,7 +2435,7 @@ mod tests {
             None,
             &no_cancel(),
         );
-        assert_eq!(totals, (1, 5, 0, 0));
+        assert_eq!(counts(totals), (1, 5, 0, 0));
         assert!(skipped, "the junction root is reported as skipped");
         assert!(outside.join("keep.bin").exists());
         assert!(!plain.join("cache.bin").exists());
@@ -2507,7 +2636,8 @@ mod tests {
         // Cleanup skips such a folder and reports it.
         fs::write(there.join("keep.bin"), b"keep").expect("keep");
         let totals = purge_folder(&there, mixed, None, None, true, MAX_DEPTH, &no_cancel());
-        assert_eq!(totals, (0, 0, 1, 0));
+        assert_eq!(counts(totals), (0, 0, 1, 0));
+        assert_eq!(totals.left_alone, Some(LeftAlone::NotHeld));
         assert_eq!(names_in(&there), ["keep.bin", "sub"]);
         // Folders above a held one can neither move nor be swapped.
         let below = HeldFolder::open(&here.join("sub")).expect("held");
@@ -2518,6 +2648,120 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    fn icacls(folder: &Path, change: &[&str]) {
+        let status = std::process::Command::new("icacls")
+            .arg(folder)
+            .args(change)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("icacls");
+        assert!(status.success());
+    }
+
+    /// No new files for anyone. Deleting what is there stays allowed.
+    fn refuse_new_files(folder: &Path) {
+        icacls(folder, &["/deny", "*S-1-1-0:(WD)"]);
+    }
+
+    fn allow_new_files(folder: &Path) {
+        icacls(folder, &["/remove:d", "*S-1-1-0"]);
+    }
+
+    #[test]
+    fn a_single_file_stays_when_its_folder_cannot_be_guarded() {
+        let base = fresh_base("single-no-guard");
+        let file = base.join("history.txt");
+        fs::write(&file, b"history").expect("file");
+        refuse_new_files(&base);
+        let totals = super::purge_path(&file, None, None, true, MAX_DEPTH, &no_cancel());
+        allow_new_files(&base);
+        assert_eq!(counts(totals), (0, 0, 0, 1));
+        assert_eq!(totals.left_alone, Some(LeftAlone::NotHeld));
+        assert!(file.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn report_folders_are_removed_only_under_a_guard_and_counted_if_they_stay() {
+        let base = fresh_base("reports");
+        let (empty, full) = (base.join("empty"), base.join("full"));
+        fs::create_dir_all(&empty).expect("folder");
+        fs::create_dir_all(&full).expect("folder");
+        fs::write(full.join("report.wer"), b"new").expect("file");
+        let reports = [empty.clone(), full.clone(), base.join("gone")];
+
+        refuse_new_files(&base);
+        let totals = remove_emptied_reports(&reports, &no_cancel());
+        allow_new_files(&base);
+        assert_eq!(counts(totals), (0, 0, 0, 2));
+        assert_eq!(totals.left_alone, Some(LeftAlone::NotHeld));
+        assert!(empty.exists());
+
+        let totals = remove_emptied_reports(&reports, &no_cancel());
+        assert_eq!(counts(totals), (0, 0, 1, 0));
+        assert_eq!(totals.left_alone, Some(LeftAlone::ReportName));
+        assert_eq!(names_in(&base), ["full"]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_guard_in_use_is_empty_and_cannot_be_opened_moved_or_deleted() {
+        let base = fresh_base("unshared");
+        let held = HeldFolder::open(&base).expect("held");
+        let guard = held.guard().expect("guard");
+        let path = base.join(&guard.name);
+        assert_eq!(fs::symlink_metadata(&path).expect("guard").len(), 0);
+        assert!(fs::File::open(&path).is_err());
+        assert!(fs::rename(&path, base.join("moved")).is_err());
+        assert!(fs::remove_file(&path).is_err());
+        assert_eq!(names_in(&base), [guard.name.as_str()]);
+        drop((guard, held));
+        assert!(names_in(&base).is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn every_folder_above_must_lie_in_the_one_before_it() {
+        let base = fresh_base("above");
+        fs::create_dir_all(base.join("here")).expect("here");
+        fs::create_dir_all(base.join("there").join("sub")).expect("there");
+        assert!(HeldFolder::open(&base.join("there").join("sub")).is_ok());
+        // Real folders all the way, but the path does not go straight down.
+        let detour = base.join("here").join("..").join("there").join("sub");
+        assert!(detour.is_dir());
+        assert!(HeldFolder::open(&detour).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_folder_that_was_skipped_is_always_counted_and_explained() {
+        let base = fresh_base("explained");
+        // A guard that finds no folder is a skip, not "nothing to remove".
+        let held = HeldFolder::open(&base).expect("held");
+        let missing = HeldFolder {
+            path: base.join("missing"),
+            real: held.real.join("missing"),
+            pin: held.pin.try_clone().expect("handle"),
+        };
+        let error = missing.guard().err().expect("no folder");
+        assert_eq!(counts(left_alone(&error)), (0, 0, 1, 0));
+        drop((held, missing));
+        let _ = fs::remove_dir_all(&base);
+
+        // ERROR_DISK_FULL
+        let full = left_alone(&std::io::Error::from_raw_os_error(112));
+        assert_eq!(counts(full), (0, 0, 1, 0));
+        assert_eq!(full.left_alone, Some(LeftAlone::DiskFull));
+        let reason = skip_reason(false, full.left_alone).expect("reason");
+        assert!(reason.contains("the disk is full"), "{reason}");
+
+        let linked = crate::model::residue::LINKED_ROOT_SKIPPED;
+        assert_eq!(skip_reason(false, None), None);
+        assert_eq!(skip_reason(true, None).as_deref(), Some(linked));
+        let both = skip_reason(true, Some(LeftAlone::NotHeld)).expect("reason");
+        assert!(both.starts_with(linked) && both.contains("left alone"));
+    }
+
     #[test]
     fn a_folder_that_refuses_a_guard_is_kept_and_reported() {
         let base = fresh_base("no-guard");
@@ -2526,21 +2770,12 @@ mod tests {
         fs::create_dir_all(&refusing).expect("folder");
         fs::write(refusing.join("a.bin"), b"cache").expect("cache");
         fs::write(root.join("b.bin"), b"cache").expect("cache");
-        let icacls = |change: &[&str]| {
-            let status = std::process::Command::new("icacls")
-                .arg(&refusing)
-                .args(change)
-                .stdout(std::process::Stdio::null())
-                .status()
-                .expect("icacls");
-            assert!(status.success());
-        };
-        // No new files for anyone. Deleting what is there stays allowed.
-        icacls(&["/deny", "*S-1-1-0:(WD)"]);
-        let totals = purge_path(&root, None, None, true, MAX_DEPTH, &no_cancel());
-        assert_eq!(totals, (1, 5, 0, 1));
+        refuse_new_files(&refusing);
+        let totals = super::purge_path(&root, None, None, true, MAX_DEPTH, &no_cancel());
+        allow_new_files(&refusing);
+        assert_eq!(counts(totals), (1, 5, 0, 1));
+        assert_eq!(totals.left_alone, Some(LeftAlone::NotHeld));
         assert!(refusing.join("a.bin").exists());
-        icacls(&["/remove:d", "*S-1-1-0"]);
         let _ = fs::remove_dir_all(&base);
     }
 

@@ -135,8 +135,8 @@ The [validation plan](docs/VALIDATION_WAVES.md) records what was tried and where
     preview, reopen Chrome and Edge after cleanup, and test approvals with the
     official MCP client.
 18. **0.20.** Stop checks that could pass without the setting in effect, make undo
-    exact, change and undo real settings on hosted machines, and install with one
-    line, Homebrew or Scoop.
+    exact, change and undo real settings on hosted machines, install with one
+    line, Homebrew or Scoop, and speed up previews and Windows cleanup.
 19. **Next.** Expand cleanup one target at a time using the
     [admission criteria and failure matrix](docs/CACHE_PRIVACY_PLAN.md#target-admission-criteria).
     Never automate browser history or site storage with unknown sync scope.

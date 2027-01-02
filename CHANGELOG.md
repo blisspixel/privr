@@ -36,6 +36,9 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 
 ### Improved
 
+- **Windows cleanup is faster.** Version 0.19.1 slowed down folders with many small
+  subfolders. In hosted tests, emptying 10,000 folders of five files took 30 to 36
+  seconds with 0.19.1 and now takes 5 to 8. The protection added in 0.19.1 stays.
 - Cleanup previews on Linux and macOS scan folders in parallel. A cold preview of
   about 175,000 files took a third of the time on ext4 in hosted tests.
 

@@ -56,6 +56,9 @@ results should not be trusted yet.
 Limits in code already on `main`. None of them holds a release
 ([decision 26](docs/DECISIONS.md#26-no-release-waits-for-a-certificate-or-hardware-we-do-not-have)).
 
+- On Windows, cleanup holds each folder in place while emptying it. Disk Cleanup
+  deletes on its own, outside that protection, and the macOS protection is weaker
+  above the folder being cleaned.
 - Windows Home and Pro, a signed-in GNOME or Plasma desktop, and a Mac without
   admin rights have not been tried. See
   [known limits](docs/VALIDATION_WAVES.md#known-limits).

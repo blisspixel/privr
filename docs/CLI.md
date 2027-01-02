@@ -659,6 +659,10 @@ transaction's verified postimage. It refuses overlapping older transactions and
 external changes. `--section` restores one section of a transaction rather than
 all of it.
 
+Undo restores the stored value, not always its spelling. In KDE's
+`PlasmaUserFeedback`, a line such as `FeedbackLevel[$e]=64` comes back as
+`FeedbackLevel=64`, which KDE reads the same way, and repeated lines become one.
+
 Results separate `restored`, `skipped`, `conflict`, `failed`, and
 `manual_recovery` items. A refusal that changes nothing exits `5`. A rollback
 that fails partway exits `4`.

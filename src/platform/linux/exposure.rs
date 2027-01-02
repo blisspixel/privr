@@ -606,8 +606,12 @@ fn kde_force_off(files: &KdeFeedbackFiles) -> Result<Option<ManagementSource>, U
 }
 
 /// Whether a `kdeglobals` file decides the Plasma level, or blocks the files
-/// that would. A lock there always does. An unlocked level only matters when
-/// no `PlasmaUserFeedback` sets one.
+/// that would.
+///
+/// KConfig reads the system `kdeglobals`, the system `PlasmaUserFeedback`, the
+/// user `kdeglobals`, and the user `PlasmaUserFeedback`, in that order. A lock
+/// in `kdeglobals` always matters. An unlocked level matters unless the user
+/// `PlasmaUserFeedback` sets one and no system lock makes KConfig ignore it.
 fn kde_globals_decide(
     files: &KdeFeedbackFiles,
     system: KdeLevel,
@@ -616,7 +620,7 @@ fn kde_globals_decide(
     for layer in &files.globals {
         let global = parse_kde_layer(layer)?;
         if global.global_locked
-            || (global.level.is_some() && system.level.is_none() && user.level.is_none())
+            || (global.level.is_some() && (user.level.is_none() || system.locked))
         {
             return Ok(true);
         }
@@ -5211,6 +5215,21 @@ mod tests {
             (level_off, level_on),
         ] {
             assert_eq!(kde_feedback(&with(user, globals)).state, Some(disabled()));
+        }
+    }
+
+    #[test]
+    fn kde_globals_read_after_the_system_file_never_pass() {
+        // KConfig reads the user kdeglobals after the system
+        // PlasmaUserFeedback, so the system level does not override it.
+        let system_off = b"[Global]\nFeedbackLevel=0\n".as_slice();
+        // A file lock makes it ignore the user PlasmaUserFeedback.
+        let locked = b"[$i]\n".as_slice();
+        for (user, system) in [(b"".as_slice(), system_off), (system_off, locked)] {
+            let mut files = kde_files(user, system, b"", b"");
+            files.globals = vec![kde_layer(b"[Global]\nFeedbackLevel=64\n")];
+            assert_eq!(kde_feedback(&files).state, None);
+            assert!(kde_current_level(&files).is_err());
         }
     }
 

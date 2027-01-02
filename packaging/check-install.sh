@@ -2,7 +2,7 @@
 # CI only: runs the one-line installer that README.md documents, with this
 # commit's script, in a throwaway home for each given shell.
 #
-#   COMMIT=<sha> LATEST=0.19.0 packaging/check-install.sh bash zsh fish
+#   COMMIT=<sha> LATEST=0.19.0 OLDER_BUILD=<this commit built as 0.18.0> packaging/check-install.sh bash zsh fish
 set -euo pipefail
 
 older="0.18.0"
@@ -87,11 +87,10 @@ for shell in "$@"; do
     # An older release updates itself.
     new_home
     install PRIVR_VERSION="$older"
-    # OLDER_BUILD stands in for a published release that cannot update itself.
-    if [ -n "${OLDER_BUILD:-}" ]; then
-        rm "$home/.local/bin/privr"
-        cp "$OLDER_BUILD" "$home/.local/bin/privr"
-    fi
+    expect_version "$older"
+    # Test this commit's updater, not the published one.
+    rm "$home/.local/bin/privr"
+    cp "${OLDER_BUILD:?}" "$home/.local/bin/privr"
     expect_version "$older"
     terminal 'privr update --yes 2>&1' || fail "$shell: privr update failed"
     expect_version "$LATEST"

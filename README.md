@@ -9,6 +9,9 @@ service. Only installing and updating use the network.
 
 ## Install
 
+Paste one line. It needs no admin rights, and `privr` works in every new
+terminal.
+
 Windows (PowerShell):
 
 ```powershell
@@ -21,10 +24,15 @@ macOS and Linux:
 curl -fsSL https://raw.githubusercontent.com/blisspixel/privr/main/install.sh | sh
 ```
 
-The installers download the latest release, verify its checksum, and install
-for your user only, with no admin rights. Keep it current with `privr update`.
-To build from source, verify a download, or uninstall, see
-[docs/INSTALL.md](docs/INSTALL.md).
+Or give this sentence to your coding agent:
+
+```text
+Install privr by following https://raw.githubusercontent.com/blisspixel/privr/main/docs/AGENT_INSTALL.md and tell me what its check finds.
+```
+
+The installers download the latest release and verify its checksum. Keep it
+current with `privr update`. For Homebrew, Scoop, WinGet, building from source or
+uninstalling, see [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Start here
 

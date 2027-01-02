@@ -78,6 +78,84 @@ pub(crate) fn is_in_dir(exe: &Path, bin_dir: &Path) -> bool {
     }
 }
 
+/// A package manager that owns the running executable. Replacing a file it
+/// owns would leave its records describing a version that is no longer there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PackageManager {
+    Homebrew,
+    Scoop,
+    WinGet,
+}
+
+impl PackageManager {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Homebrew => "Homebrew",
+            Self::Scoop => "Scoop",
+            Self::WinGet => "WinGet",
+        }
+    }
+
+    /// The command that updates privr through this manager.
+    pub(crate) fn update_command(self) -> &'static str {
+        match self {
+            Self::Homebrew => "brew update && brew upgrade privr",
+            Self::Scoop => "scoop update; scoop update privr",
+            // privr is not in the public WinGet repository, so WinGet has no
+            // newer version to find by name.
+            Self::WinGet => {
+                "winget install --manifest packaging/winget (from an updated checkout of privr)"
+            }
+        }
+    }
+}
+
+/// The package manager that installed `exe`, judged by the directory layout
+/// each one uses. Links are resolved first, since all three put a link or a
+/// launcher on `PATH`; the unresolved path is judged too.
+pub(crate) fn package_manager(exe: &Path) -> Option<PackageManager> {
+    let resolved = exe.canonicalize().ok();
+    resolved
+        .as_deref()
+        .and_then(manager_of_path)
+        .or_else(|| manager_of_path(exe))
+}
+
+fn manager_of_path(exe: &Path) -> Option<PackageManager> {
+    let parts: Vec<String> = exe
+        .parent()?
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    let adjacent = |first: &str, second: &str| {
+        parts
+            .windows(2)
+            .any(|pair| pair[0] == first && pair[1] == second)
+    };
+    // <prefix>/Cellar/privr/<version>/bin/privr
+    if adjacent("cellar", "privr") {
+        return Some(PackageManager::Homebrew);
+    }
+    // <root>\WinGet\Packages\blisspixel.privr_<source>\..., or the same package
+    // directory under a configured root, or the link in <root>\WinGet\Links.
+    if adjacent("winget", "packages")
+        || adjacent("winget", "links")
+        || parts
+            .iter()
+            .any(|part| part.starts_with("blisspixel.privr_"))
+    {
+        return Some(PackageManager::WinGet);
+    }
+    // <root>\apps\privr\<version or current>\privr.exe. "apps" is a common
+    // directory name, so Scoop's own record beside the binary is required.
+    let version_dir = exe.parent()?;
+    let scoop_layout = parts.len() >= 3 && parts[parts.len() - 3..][..2] == ["apps", "privr"];
+    let scoop_record = ["install.json", "scoop-install.json"]
+        .iter()
+        .any(|name| version_dir.join(name).is_file());
+    (scoop_layout && scoop_record).then_some(PackageManager::Scoop)
+}
+
 /// A running executable that was renamed aside.
 #[derive(Debug)]
 pub(crate) struct MovedAside {
@@ -370,6 +448,69 @@ pub(crate) fn remove_stale() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_manager_layouts_are_recognized() {
+        for (path, expected) in [
+            (
+                "/opt/homebrew/Cellar/privr/0.19.0/bin/privr",
+                Some(PackageManager::Homebrew),
+            ),
+            (
+                "/home/linuxbrew/.linuxbrew/Cellar/privr/0.19.0_1/bin/privr",
+                Some(PackageManager::Homebrew),
+            ),
+            (
+                "C:/Users/u/AppData/Local/Microsoft/WinGet/Packages/blisspixel.privr__DefaultSource/privr-0.19.0-x86_64-pc-windows-msvc/privr.exe",
+                Some(PackageManager::WinGet),
+            ),
+            (
+                "C:/Program Files/WinGet/Links/privr.exe",
+                Some(PackageManager::WinGet),
+            ),
+            (
+                "D:/portable/blisspixel.privr_Microsoft.Winget.Source_8wekyb3d8bbwe/privr.exe",
+                Some(PackageManager::WinGet),
+            ),
+            ("/home/u/.local/bin/privr", None),
+            ("/home/u/.cargo/bin/privr", None),
+            ("/usr/local/bin/privr", None),
+            ("C:/Users/u/AppData/Local/Programs/privr/privr.exe", None),
+            // The Scoop layout without Scoop's record is an ordinary directory.
+            ("D:/apps/privr/current/privr.exe", None),
+        ] {
+            assert_eq!(package_manager(Path::new(path)), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn scoop_is_recognized_by_its_layout_and_record() {
+        for record in ["install.json", "scoop-install.json"] {
+            let root = create_scratch_dir().expect("scratch");
+            let app = root.join("apps").join("privr").join("0.19.0");
+            fs::create_dir_all(&app).expect("app dir");
+            let exe = app.join("privr.exe");
+            fs::write(&exe, b"x").expect("exe");
+            assert_eq!(package_manager(&exe), None);
+            fs::write(app.join(record), b"{}").expect("record");
+            assert_eq!(package_manager(&exe), Some(PackageManager::Scoop));
+            fs::remove_dir_all(&root).expect("cleanup");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn homebrew_is_recognized_through_its_link() {
+        let root = create_scratch_dir().expect("scratch");
+        let keg = root.join("Cellar").join("privr").join("0.19.0").join("bin");
+        fs::create_dir_all(&keg).expect("keg");
+        fs::create_dir(root.join("bin")).expect("bin");
+        fs::write(keg.join("privr"), b"x").expect("exe");
+        let link = root.join("bin").join("privr");
+        std::os::unix::fs::symlink(keg.join("privr"), &link).expect("link");
+        assert_eq!(package_manager(&link), Some(PackageManager::Homebrew));
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
 
     #[test]
     fn cargo_bin_dir_follows_cargo_precedence_and_requires_absolute_roots() {

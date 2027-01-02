@@ -851,11 +851,15 @@ pub(crate) fn run(
         interactive: !no_input && io::stdin().is_terminal() && io::stdout().is_terminal(),
         format,
     };
-    if select_mode(channel, checkout_usable, in_cargo_bin) == Mode::Release {
+    let managed = std::env::current_exe()
+        .ok()
+        .and_then(|exe| self_update::package_manager(&exe));
+    if managed.is_some() || select_mode(channel, checkout_usable, in_cargo_bin) == Mode::Release {
         let running = release::Running {
             version: env!("CARGO_PKG_VERSION"),
             channel,
             target: release::release_target(std::env::consts::OS, std::env::consts::ARCH),
+            managed,
         };
         return release::run(&running, &options, out, err);
     }

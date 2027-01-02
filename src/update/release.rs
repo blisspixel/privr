@@ -1,8 +1,8 @@
 //! Release mode for `privr update`: replace a release-installed binary with
 //! the latest published GitHub release.
 //!
-//! Decisions are pure functions over the release API response, the published
-//! `SHA256SUMS`, and the running version. Every side effect goes through
+//! Decisions are pure functions over the address of the latest release page,
+//! the published `SHA256SUMS`, and the running version. Every side effect goes through
 //! [`ReleaseHost`], so tests use recorded responses and never reach the
 //! network. The live host runs the operating system's `curl` and `tar` with
 //! fixed argument lists; the only variable arguments are URLs built from
@@ -18,16 +18,19 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{Options, SCHEMA, UpdateResult};
 use crate::cli::OutputFormat;
 use crate::platform::self_update::{self, PackageManager, ReplaceFailure};
 
-/// Latest published release of this repository.
-const LATEST_API: &str = "https://api.github.com/repos/blisspixel/privr/releases/latest";
-/// Release downloads are built from this base, never taken from the response.
+/// Redirects to the page of the latest published release. Unlike the API, it has
+/// no small hourly limit shared by everyone behind one address.
+const LATEST_PAGE: &str = "https://github.com/blisspixel/privr/releases/latest";
+/// The only address, up to the version, accepted as that page.
+const TAG_PAGE_BASE: &str = "https://github.com/blisspixel/privr/releases/tag/v";
+/// Release downloads are built from this base, never taken from a response.
 const DOWNLOAD_BASE: &str = "https://github.com/blisspixel/privr/releases/download";
 /// Checksum file published with every release.
 pub(crate) const SUMS: &str = "SHA256SUMS";
@@ -108,53 +111,11 @@ pub(crate) fn binary_member(version: Version, target: &str) -> String {
     format!("privr-{version}-{target}/{binary}")
 }
 
-#[derive(Deserialize)]
-struct ApiRelease {
-    tag_name: String,
-    #[serde(default)]
-    draft: bool,
-    #[serde(default)]
-    prerelease: bool,
-    assets: Vec<ApiAsset>,
-}
-
-#[derive(Deserialize)]
-struct ApiAsset {
-    name: String,
-}
-
-/// The parts of the latest-release response that decisions use.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LatestRelease {
-    pub(crate) version: Version,
-    pub(crate) tag: String,
-    pub(crate) assets: Vec<String>,
-}
-
-impl LatestRelease {
-    fn has_asset(&self, name: &str) -> bool {
-        self.assets.iter().any(|asset| asset == name)
-    }
-}
-
-/// Parse the GitHub "latest release" response. Anything unexpected is an
-/// error, never a default.
-pub(crate) fn parse_latest(body: &str) -> Result<LatestRelease, &'static str> {
-    let release: ApiRelease = serde_json::from_str(body)
-        .map_err(|_| "the release response was not in the expected form")?;
-    if release.draft || release.prerelease {
-        return Err("the latest release is marked draft or pre-release");
-    }
-    let version = release
-        .tag_name
-        .strip_prefix('v')
-        .and_then(Version::parse)
-        .ok_or("the latest release tag is not of the form vMAJOR.MINOR.PATCH")?;
-    Ok(LatestRelease {
-        version,
-        tag: release.tag_name,
-        assets: release.assets.into_iter().map(|asset| asset.name).collect(),
-    })
+/// The version in the address that GitHub's "latest release" page redirected to.
+/// Only this repository's release page for an exact version is accepted, so a
+/// sign-in page, another host or a pre-release tag is never mistaken for one.
+pub(crate) fn parse_latest(address: &str) -> Option<Version> {
+    address.strip_prefix(TAG_PAGE_BASE).and_then(Version::parse)
 }
 
 /// Why a checksum could not be taken from `SHA256SUMS`.
@@ -227,8 +188,11 @@ pub(crate) fn decide(current: Version, latest: Version) -> ReleaseDecision {
 
 /// Side effects of release mode, replaced by recorded responses in tests.
 pub(crate) trait ReleaseHost {
-    /// Body of the latest-release API response.
+    /// Address that the latest-release page redirects to.
     fn fetch_latest(&mut self) -> io::Result<String>;
+    /// Content of the checksum file at `url`. `NotFound` means that GitHub
+    /// answered and has no such file; any other error establishes nothing.
+    fn fetch_sums(&mut self, url: &str) -> io::Result<Vec<u8>>;
     /// Download `url` to the new file `dest`.
     fn download(&mut self, url: &str, dest: &Path) -> io::Result<()>;
     /// Extract only `member` from `archive` into the directory `into`.
@@ -269,7 +233,7 @@ struct ReleaseReport<'a> {
 
 struct Context<'a> {
     running: &'a Running<'a>,
-    latest: &'a LatestRelease,
+    latest: Version,
     decision: ReleaseDecision,
     archive: Option<&'a str>,
     archive_published: bool,
@@ -289,7 +253,7 @@ fn finish(
             mode: "release",
             installed_version: context.running.version,
             build: context.running.channel,
-            latest_version: context.latest.version.to_string(),
+            latest_version: context.latest.to_string(),
             target: context.running.target,
             archive: context.archive,
             archive_published: context.archive_published,
@@ -313,7 +277,7 @@ fn write_status(out: &mut dyn Write, context: &Context) {
         "Installed:      {} ({} build, {target})",
         running.version, running.channel
     );
-    let _ = writeln!(out, "Latest release: {}", context.latest.version);
+    let _ = writeln!(out, "Latest release: {}", context.latest);
     let status = match context.decision {
         ReleaseDecision::UpToDate => "up to date with the latest release",
         ReleaseDecision::AheadOfLatest => {
@@ -369,44 +333,51 @@ pub(crate) fn run_with(
         );
         return 5;
     };
-    let body = match host.fetch_latest() {
-        Ok(body) if body.len() <= TEXT_LIMIT => body,
-        Ok(_) => {
+    let address = match host.fetch_latest() {
+        Ok(address) => address,
+        Err(error) => {
             let _ = writeln!(
                 err,
-                "privr: the release response was unexpectedly large. Nothing was changed."
-            );
-            return 3;
-        }
-        Err(_) => {
-            let _ = writeln!(
-                err,
-                "privr: could not read the latest release from GitHub (is curl available and the network reachable?). Nothing was changed."
+                "privr: could not read the latest release from GitHub (is curl available and the network reachable?): {error}. Nothing was changed."
             );
             return 3;
         }
     };
-    let latest = match parse_latest(&body) {
-        Ok(latest) => latest,
-        Err(reason) => {
-            let _ = writeln!(
-                err,
-                "privr: could not establish update state: {reason}. Nothing was changed."
-            );
-            return 3;
-        }
+    let Some(latest) = parse_latest(&address) else {
+        let _ = writeln!(
+            err,
+            "privr: could not establish update state: GitHub did not lead to a release page of the form vMAJOR.MINOR.PATCH. Nothing was changed."
+        );
+        return 3;
     };
-    let archive = running
-        .target
-        .map(|target| archive_name(latest.version, target));
+    let decision = decide(current, latest);
+    let archive = running.target.map(|target| archive_name(latest, target));
+    // What the release publishes matters only when there is something to
+    // install, and to the JSON report, which always states it.
+    let needs_sums =
+        decision == ReleaseDecision::UpdateAvailable || options.format == OutputFormat::Json;
+    let expected = match archive.as_deref().filter(|_| needs_sums) {
+        None => Err(SumsError::Missing),
+        Some(archive) => match host.fetch_sums(&format!("{DOWNLOAD_BASE}/v{latest}/{SUMS}")) {
+            Ok(sums) => std::str::from_utf8(&sums)
+                .map_err(|_| SumsError::Malformed)
+                .and_then(|sums| expected_sum(sums, archive)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(SumsError::Missing),
+            Err(error) => {
+                let _ = writeln!(
+                    err,
+                    "privr: could not read {SUMS} of release v{latest} from GitHub: {error}. Nothing was changed."
+                );
+                return 3;
+            }
+        },
+    };
     let context = Context {
         running,
-        latest: &latest,
-        decision: decide(current, latest.version),
+        latest,
+        decision,
         archive: archive.as_deref(),
-        archive_published: archive
-            .as_deref()
-            .is_some_and(|archive| latest.has_asset(archive) && latest.has_asset(SUMS)),
+        archive_published: expected.is_ok(),
     };
     let text = options.format == OutputFormat::Text;
     if text {
@@ -414,7 +385,7 @@ pub(crate) fn run_with(
     }
 
     if let Some(expected) = &options.expect_release
-        && Version::parse(expected) != Some(latest.version)
+        && Version::parse(expected) != Some(latest)
     {
         let _ = writeln!(
             err,
@@ -458,14 +429,24 @@ pub(crate) fn run_with(
         );
         return finish(out, options, &context, UpdateResult::Refused, None, 5);
     };
-    if !context.archive_published {
-        let _ = writeln!(
-            err,
-            "privr: refusing to update: release {} does not publish {archive} and {SUMS}. Nothing was changed.",
-            latest.tag
-        );
-        return finish(out, options, &context, UpdateResult::Refused, None, 5);
-    }
+    let expected = match expected {
+        Ok(expected) => expected,
+        Err(SumsError::Missing) => {
+            let _ = writeln!(
+                err,
+                "privr: refusing to update: release v{latest} does not publish {archive} and {SUMS}. Nothing was changed."
+            );
+            return finish(out, options, &context, UpdateResult::Refused, None, 5);
+        }
+        Err(error) => {
+            let _ = writeln!(
+                err,
+                "privr: refusing to install: {}. Nothing was changed.",
+                error.describe()
+            );
+            return finish(out, options, &context, UpdateResult::Refused, None, 4);
+        }
+    };
 
     let executable = host.executable();
     if !options.yes {
@@ -480,7 +461,7 @@ pub(crate) fn run_with(
         let _ = write!(
             prompt,
             "Download privr {} for {target}, verify it, and replace {executable}? [y/N]: ",
-            latest.version
+            latest
         );
         let _ = prompt.flush();
         match crate::app::interpret_confirmation(read_line()) {
@@ -509,17 +490,13 @@ pub(crate) fn run_with(
         }
     };
     let archive_path = scratch.0.join(archive);
-    let sums_path = scratch.0.join(SUMS);
-    for (name, path) in [(archive, &archive_path), (SUMS, &sums_path)] {
-        let url = format!("{DOWNLOAD_BASE}/{}/{name}", latest.tag);
-        if host.download(&url, path).is_err() {
-            let _ = writeln!(
-                err,
-                "privr: could not download {name} from release {}. Nothing was changed.",
-                latest.tag
-            );
-            return finish(out, options, &context, UpdateResult::Failed, None, 3);
-        }
+    let url = format!("{DOWNLOAD_BASE}/v{latest}/{archive}");
+    if let Err(error) = host.download(&url, &archive_path) {
+        let _ = writeln!(
+            err,
+            "privr: could not download {archive} from release v{latest}: {error}. Nothing was changed."
+        );
+        return finish(out, options, &context, UpdateResult::Failed, None, 3);
     }
 
     let verify_failed = |err: &mut dyn Write, out: &mut dyn Write, reason: &str| {
@@ -528,14 +505,6 @@ pub(crate) fn run_with(
             "privr: refusing to install: {reason}. Nothing was changed."
         );
         finish(out, options, &context, UpdateResult::Refused, None, 4)
-    };
-    let sums = fs::File::open(&sums_path).and_then(bounded_text).ok();
-    let Some(sums) = sums else {
-        return verify_failed(err, out, "SHA256SUMS could not be read");
-    };
-    let expected = match expected_sum(&sums, archive) {
-        Ok(expected) => expected,
-        Err(error) => return verify_failed(err, out, error.describe()),
     };
     // `tar` reads the archive from disk, so the bytes hashed here must be the
     // bytes extracted. The scratch directory is private to this user, the
@@ -560,7 +529,7 @@ pub(crate) fn run_with(
         let _ = writeln!(out, "Verified SHA-256 of {archive}.");
     }
 
-    let member = binary_member(latest.version, target);
+    let member = binary_member(latest, target);
     let extracted = scratch.0.join("extract");
     let binary = extracted.join(&member);
     if !archive_matches(&archive_path, &expected) {
@@ -578,7 +547,7 @@ pub(crate) fn run_with(
         return verify_failed(err, out, "the archive does not contain the expected binary");
     }
     let reported = host.binary_version(&binary).unwrap_or_default();
-    if reported.trim() != format!("privr {}", latest.version) {
+    if reported.trim() != format!("privr {}", latest) {
         return verify_failed(
             err,
             out,
@@ -601,7 +570,7 @@ pub(crate) fn run_with(
         let _ = writeln!(
             out,
             "Installed privr {} to {executable}. Run privr version to confirm.",
-            latest.version
+            latest
         );
     }
     finish(
@@ -694,17 +663,73 @@ fn curl() -> io::Result<Command> {
     Ok(command)
 }
 
-/// Enforce the limit even without Content-Length and on older curl builds.
-fn bounded_text(reader: impl io::Read) -> io::Result<String> {
-    use std::io::Read;
-    let mut text = String::new();
-    reader
-        .take(TEXT_LIMIT as u64 + 1)
-        .read_to_string(&mut text)?;
-    if text.len() > TEXT_LIMIT {
-        return Err(io::ErrorKind::InvalidData.into());
+/// Ends the output of [`request`] with a line holding the final status and address.
+const CURL_OUTCOME: &str = "\\n%{http_code} %{url_effective}";
+
+/// Body and final address of a small GET or HEAD request.
+fn request(extra: &[&str]) -> io::Result<(Vec<u8>, String)> {
+    let mut child = curl()?
+        .arg("--max-filesize")
+        .arg(TEXT_LIMIT.to_string())
+        .args(["--max-time", "60", "--write-out", CURL_OUTCOME])
+        .args(extra)
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let output = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing response"))
+        .and_then(bounded_bytes);
+    if output.is_err() {
+        let _ = child.kill();
     }
-    Ok(text)
+    let status = child.wait()?;
+    parse_outcome(output?, status.success(), status.code())
+}
+
+/// Split the line that [`CURL_OUTCOME`] added from the body. `curl` exits 22 for
+/// every HTTP error, so only the status tells a missing file from a refusal.
+fn parse_outcome(
+    mut output: Vec<u8>,
+    success: bool,
+    code: Option<i32>,
+) -> io::Result<(Vec<u8>, String)> {
+    let line = output
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map(|end| output.split_off(end))
+        .and_then(|line| String::from_utf8(line).ok());
+    let (http, address) = line
+        .as_deref()
+        .and_then(|line| line.trim().split_once(' '))
+        .unwrap_or_default();
+    if success && http == "200" {
+        return Ok((output, address.to_owned()));
+    }
+    let code = code.map_or_else(|| "a signal".to_owned(), |code| format!("exit {code}"));
+    Err(match http {
+        "404" => io::Error::new(io::ErrorKind::NotFound, "HTTP status 404"),
+        "" | "000" => io::Error::other(format!("curl ended with {code}")),
+        // Digits only: this is printed.
+        http if http.bytes().all(|byte| byte.is_ascii_digit()) => {
+            io::Error::other(format!("HTTP status {http}, curl {code}"))
+        }
+        _ => io::Error::other("unexpected curl output"),
+    })
+}
+
+/// Enforce the limit even without Content-Length and on older curl builds.
+fn bounded_bytes(reader: impl io::Read) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    reader.take(TEXT_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > TEXT_LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the response was unexpectedly large",
+        ));
+    }
+    Ok(bytes)
 }
 
 /// Stream `reader` into a new file `dest`, refusing and removing `dest` if the
@@ -751,40 +776,15 @@ struct SystemReleaseHost {
 
 impl ReleaseHost for SystemReleaseHost {
     fn fetch_latest(&mut self) -> io::Result<String> {
-        let mut child = curl()?
-            .arg("--max-filesize")
-            .arg(TEXT_LIMIT.to_string())
-            .args([
-                "--max-time",
-                "60",
-                "--header",
-                "Accept: application/vnd.github+json",
-                "--header",
-                "X-GitHub-Api-Version: 2022-11-28",
-                LATEST_API,
-            ])
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let body = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("missing response"))
-            .and_then(bounded_text);
-        if body.is_err() {
-            let _ = child.kill();
-        }
-        if !child.wait()?.success() {
-            return Err(io::Error::other("curl failed"));
-        }
-        body
+        request(&["--head", LATEST_PAGE]).map(|(_, address)| address)
+    }
+
+    fn fetch_sums(&mut self, url: &str) -> io::Result<Vec<u8>> {
+        request(&[url]).map(|(body, _)| body)
     }
 
     fn download(&mut self, url: &str, dest: &Path) -> io::Result<()> {
-        let limit = if dest.ends_with(SUMS) {
-            TEXT_LIMIT as u64
-        } else {
-            MAX_ARCHIVE_BYTES - 1
-        };
+        let limit = MAX_ARCHIVE_BYTES - 1;
         let mut child = curl()?
             .arg("--max-filesize")
             .arg(limit.to_string())
@@ -895,18 +895,8 @@ mod tests {
         Version::parse(text).expect("version")
     }
 
-    fn api(tag: &str, assets: &[&str]) -> String {
-        let assets: Vec<_> = assets
-            .iter()
-            .map(|name| serde_json::json!({ "name": name, "size": 1 }))
-            .collect();
-        serde_json::json!({
-            "tag_name": tag,
-            "draft": false,
-            "prerelease": false,
-            "assets": assets,
-        })
-        .to_string()
+    fn tag_page(tag: &str) -> String {
+        format!("https://github.com/blisspixel/privr/releases/tag/{tag}")
     }
 
     fn sums_for(bytes: &[u8]) -> String {
@@ -920,6 +910,8 @@ mod tests {
     /// Recorded responses and a call log. Nothing reaches the network.
     struct Recorded {
         latest: Option<String>,
+        /// Failure other than 404 for the checksum file.
+        sums_error: Option<&'static str>,
         files: Vec<(String, Vec<u8>)>,
         binary: Option<Vec<u8>>,
         version_output: String,
@@ -933,7 +925,8 @@ mod tests {
         fn default() -> Self {
             let base = format!("{DOWNLOAD_BASE}/v0.2.0");
             Self {
-                latest: Some(api("v0.2.0", &[ARCHIVE, SUMS])),
+                latest: Some(tag_page("v0.2.0")),
+                sums_error: None,
                 files: vec![
                     (format!("{base}/{ARCHIVE}"), ARCHIVE_BYTES.to_vec()),
                     (
@@ -956,11 +949,17 @@ mod tests {
             self.calls.iter().any(|call| call.starts_with(prefix))
         }
 
-        fn with_file(mut self, name: &str, bytes: &[u8]) -> Self {
+        fn without_file(mut self, name: &str) -> Self {
             let url = format!("{DOWNLOAD_BASE}/v0.2.0/{name}");
             self.files.retain(|(known, _)| *known != url);
-            self.files.push((url, bytes.to_vec()));
             self
+        }
+
+        fn with_file(self, name: &str, bytes: &[u8]) -> Self {
+            let url = format!("{DOWNLOAD_BASE}/v0.2.0/{name}");
+            let mut host = self.without_file(name);
+            host.files.push((url, bytes.to_vec()));
+            host
         }
     }
 
@@ -970,6 +969,18 @@ mod tests {
             self.latest
                 .clone()
                 .ok_or_else(|| io::Error::other("offline"))
+        }
+
+        fn fetch_sums(&mut self, url: &str) -> io::Result<Vec<u8>> {
+            self.calls.push(format!("sums {url}"));
+            if let Some(error) = self.sums_error {
+                return Err(io::Error::other(error));
+            }
+            self.files
+                .iter()
+                .find(|(known, _)| known == url)
+                .map(|(_, bytes)| bytes.clone())
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
         }
 
         fn download(&mut self, url: &str, dest: &Path) -> io::Result<()> {
@@ -1123,23 +1134,70 @@ mod tests {
     }
 
     #[test]
-    fn parse_latest_reads_tag_and_assets_and_rejects_anything_unexpected() {
-        let latest = parse_latest(&api("v0.2.0", &[ARCHIVE, SUMS])).expect("parsed");
-        assert_eq!(latest.version, v("0.2.0"));
-        assert_eq!(latest.tag, "v0.2.0");
-        assert!(latest.has_asset(SUMS));
+    fn parse_latest_accepts_only_this_repositorys_exact_version_page() {
+        assert_eq!(parse_latest(&tag_page("v0.2.0")), Some(v("0.2.0")));
+        for bad in [
+            "",
+            "https://github.com/blisspixel/privr/releases",
+            "https://github.com/blisspixel/privr/releases/latest",
+            "https://github.com/blisspixel/privr/releases/tag/",
+            "https://github.com/login?return_to=%2Fblisspixel%2Fprivr%2Freleases%2Ftag%2Fv0.2.0",
+            "http://github.com/blisspixel/privr/releases/tag/v0.2.0",
+            "https://github.com.example.com/blisspixel/privr/releases/tag/v0.2.0",
+            "https://example.com/blisspixel/privr/releases/tag/v0.2.0",
+            "https://github.com/blisspixel/other/releases/tag/v0.2.0",
+            "https://github.com/someone/privr/releases/tag/v0.2.0",
+            "https://github.com/blisspixel/privr/releases/download/v0.2.0",
+            " https://github.com/blisspixel/privr/releases/tag/v0.2.0",
+        ] {
+            assert_eq!(parse_latest(bad), None, "{bad}");
+        }
+        for tag in [
+            "0.2.0",
+            "latest",
+            "v0.2",
+            "v0.2.0-rc.1",
+            "v0.2.0/",
+            "v0.2.0?x=1",
+            "v0.2.0#x",
+            "v0.2.0%20",
+            "v0.2.0/../../x",
+            "v00.2.0",
+            "vv0.2.0",
+            "v0.2.0\n",
+        ] {
+            assert_eq!(parse_latest(&tag_page(tag)), None, "{tag}");
+        }
+    }
 
-        assert!(parse_latest("not json").is_err());
-        assert!(parse_latest("{}").is_err());
-        assert!(parse_latest(r#"{"tag_name":"v0.2.0"}"#).is_err());
-        assert!(parse_latest(r#"{"tag_name":"v0.2.0","assets":[{"size":1}]}"#).is_err());
-        assert!(parse_latest(&api("0.2.0", &[])).is_err());
-        assert!(parse_latest(&api("v0.2.0-rc.1", &[])).is_err());
-        assert!(parse_latest(&api("v0.2.0/../../x", &[])).is_err());
-        let draft = r#"{"tag_name":"v0.2.0","draft":true,"assets":[]}"#;
-        assert!(parse_latest(draft).is_err());
-        let pre = r#"{"tag_name":"v0.2.0","prerelease":true,"assets":[]}"#;
-        assert!(parse_latest(pre).is_err());
+    /// False-pass guard: only a 404 means that a file is not published.
+    #[test]
+    fn curl_outcome_tells_a_missing_file_from_any_other_failure() {
+        let parse =
+            |output: &str, code| parse_outcome(output.as_bytes().to_vec(), code == 0, Some(code));
+        let (body, address) = parse("one\ntwo\n\n200 https://example.com/a", 0).expect("success");
+        assert_eq!(body, b"one\ntwo\n");
+        assert_eq!(address, "https://example.com/a");
+
+        let missing = parse("\n404 https://example.com/a", 22).expect_err("missing");
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        for (output, code, message) in [
+            ("\n403 https://e.com/a", 22, "HTTP status 403, curl exit 22"),
+            ("\n429 https://e.com/a", 22, "HTTP status 429, curl exit 22"),
+            ("\n503 https://e.com/a", 22, "HTTP status 503, curl exit 22"),
+            ("\n000 https://e.com/a", 6, "curl ended with exit 6"),
+            (
+                "part\n200 https://e.com/a",
+                28,
+                "HTTP status 200, curl exit 28",
+            ),
+            ("", 2, "curl ended with exit 2"),
+            ("\nx\u{1b}[0m https://e.com/a", 0, "unexpected curl output"),
+        ] {
+            let error = parse(output, code).expect_err(output);
+            assert_ne!(error.kind(), io::ErrorKind::NotFound, "{output}");
+            assert_eq!(error.to_string(), message);
+        }
     }
 
     #[test]
@@ -1223,7 +1281,8 @@ mod tests {
             assert_eq!(code, 1);
             assert!(stdout.contains(command), "{stdout}");
             assert!(!stdout.contains("Run privr update"), "{stdout}");
-            assert_eq!(host.calls, ["fetch latest"]);
+            assert!(!host.ran("download"));
+            assert!(!host.ran("replace"));
         }
     }
 
@@ -1294,9 +1353,29 @@ mod tests {
             );
             assert_eq!(code, 0);
             assert!(stdout.contains("up to date with the latest release"));
-            assert!(!host.ran("download"));
-            assert!(!host.ran("replace"));
+            assert_eq!(host.calls, ["fetch latest"]);
         }
+    }
+
+    #[test]
+    fn json_states_what_the_release_publishes_even_when_up_to_date() {
+        let args = options(true, false, false, OutputFormat::Json);
+        for (mut host, published) in [
+            (Recorded::default(), true),
+            (Recorded::default().without_file(SUMS), false),
+        ] {
+            let (code, stdout, _) = drive_as(&mut host, "0.2.0", Some(TARGET), &args, "");
+            assert_eq!(code, 0);
+            assert_eq!(json(&stdout)["archive_published"], published);
+            assert_eq!(json(&stdout)["up_to_date"], true);
+        }
+        let mut host = Recorded {
+            sums_error: Some("HTTP status 503"),
+            ..Recorded::default()
+        };
+        let (code, stdout, _) = drive_as(&mut host, "0.2.0", Some(TARGET), &args, "");
+        assert_eq!(code, 3);
+        assert!(stdout.is_empty(), "{stdout}");
     }
 
     /// False-pass guard: an older latest release is never applied.
@@ -1340,12 +1419,14 @@ mod tests {
             .collect();
         assert_eq!(
             order,
-            [
-                "fetch", "download", "download", "extract", "binary", "replace"
-            ]
+            ["fetch", "sums", "download", "extract", "binary", "replace"]
         );
         assert_eq!(
             host.calls[1],
+            "sums https://github.com/blisspixel/privr/releases/download/v0.2.0/SHA256SUMS"
+        );
+        assert_eq!(
+            host.calls[2],
             format!(
                 "download https://github.com/blisspixel/privr/releases/download/v0.2.0/{ARCHIVE}"
             )
@@ -1389,8 +1470,6 @@ mod tests {
     fn unusable_checksum_files_refuse_before_extracting() {
         let hash = sha256_hex(ARCHIVE_BYTES);
         for sums in [
-            String::new(),
-            format!("{hash}  privr-0.2.0-aarch64-apple-darwin.tar.gz\n"),
             format!("{hash}  {ARCHIVE}\n{hash}  {ARCHIVE}\n"),
             format!("{hash}\n"),
             "<html>not found</html>".to_owned(),
@@ -1403,6 +1482,7 @@ mod tests {
             );
             assert_eq!(code, 4, "{sums}");
             assert!(stderr.contains("SHA256SUMS"), "{stderr}");
+            assert!(!host.ran("download"));
             assert!(!host.ran("extract"));
             assert!(!host.ran("replace"));
         }
@@ -1420,11 +1500,15 @@ mod tests {
     /// checksum file is refused before anything is downloaded.
     #[test]
     fn missing_assets_refuse_before_downloading() {
-        for assets in [&[SUMS][..], &[ARCHIVE][..], &[][..]] {
-            let mut host = Recorded {
-                latest: Some(api("v0.2.0", assets)),
-                ..Recorded::default()
-            };
+        let other = format!(
+            "{}  privr-0.2.0-aarch64-apple-darwin.tar.gz\n",
+            sha256_hex(ARCHIVE_BYTES)
+        );
+        for mut host in [
+            Recorded::default().without_file(SUMS),
+            Recorded::default().with_file(SUMS, other.as_bytes()),
+            Recorded::default().with_file(SUMS, b""),
+        ] {
             let (code, stdout, _) = drive(
                 &mut host,
                 &options(true, false, false, OutputFormat::Text),
@@ -1448,6 +1532,25 @@ mod tests {
         }
     }
 
+    /// False-pass guard: an unreadable checksum file is not a missing one.
+    #[test]
+    fn unreachable_checksum_file_exits_three_before_downloading() {
+        for check in [true, false] {
+            for format in [OutputFormat::Text, OutputFormat::Json] {
+                let mut host = Recorded {
+                    sums_error: Some("HTTP status 429"),
+                    ..Recorded::default()
+                };
+                let (code, stdout, stderr) =
+                    drive(&mut host, &options(check, true, false, format), "");
+                assert_eq!(code, 3);
+                assert!(stdout.is_empty(), "{stdout}");
+                assert!(stderr.contains("HTTP status 429. Nothing was changed"));
+                assert!(!host.ran("download"));
+            }
+        }
+    }
+
     #[test]
     fn unsupported_platform_refuses_to_update() {
         let mut host = Recorded::default();
@@ -1463,15 +1566,17 @@ mod tests {
         assert!(!host.ran("download"));
     }
 
-    /// False-pass guard: an unreadable or malformed API response is a failed
+    /// False-pass guard: an unreadable or unexpected address is a failed
     /// observation, never "up to date".
     #[test]
-    fn malformed_or_unreachable_release_api_exits_three() {
+    fn unexpected_or_unreachable_latest_release_exits_three() {
         for latest in [
             None,
-            Some("<html>rate limited</html>".to_owned()),
-            Some(r#"{"message":"Not Found"}"#.to_owned()),
-            Some(api("latest", &[ARCHIVE, SUMS])),
+            Some(String::new()),
+            Some("https://github.com/login".to_owned()),
+            Some("https://github.com/blisspixel/privr/releases".to_owned()),
+            Some(tag_page("latest")),
+            Some(tag_page("v0.3.0-rc.1")),
             Some("x".repeat(TEXT_LIMIT + 1)),
         ] {
             for check in [true, false] {
@@ -1533,8 +1638,7 @@ mod tests {
 
     #[test]
     fn failed_download_exits_three_and_replaces_nothing() {
-        let mut host = Recorded::default();
-        host.files.clear();
+        let mut host = Recorded::default().without_file(ARCHIVE);
         let (code, _, stderr) = drive(
             &mut host,
             &options(false, true, false, OutputFormat::Text),
@@ -1638,14 +1742,13 @@ mod tests {
     fn text_limits_apply_before_buffering_a_whole_response() {
         let mut bytes = vec![b'x'; TEXT_LIMIT];
         assert_eq!(
-            bounded_text(bytes.as_slice()).expect("at limit").len(),
+            bounded_bytes(bytes.as_slice()).expect("at limit").len(),
             TEXT_LIMIT
         );
         bytes.extend_from_slice(b"xx");
         let mut source = bytes.as_slice();
-        assert!(bounded_text(&mut source).is_err());
+        assert!(bounded_bytes(&mut source).is_err());
         assert_eq!(source, b"x");
-        assert!(bounded_text(&[0xff][..]).is_err());
     }
 
     #[test]
@@ -1676,7 +1779,7 @@ mod tests {
             assert!(stdout.is_empty(), "expected empty stdout, got: {stdout}");
             assert_eq!(
                 stderr,
-                "privr: could not read the latest release from GitHub (is curl available and the network reachable?). Nothing was changed.\n"
+                "privr: could not read the latest release from GitHub (is curl available and the network reachable?): offline. Nothing was changed.\n"
             );
             assert_eq!(stderr.lines().count(), 1);
             assert!(!stderr.contains("curl:"));

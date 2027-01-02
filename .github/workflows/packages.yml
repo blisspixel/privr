@@ -69,19 +69,39 @@ jobs:
         if: matrix.runner == 'macos-26'
         run: brew install --quiet fish
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        if: runner.os == 'macOS'
         with:
           toolchain: stable
-      # privr 0.19.0 and older cannot update with the curl that macOS ships, so
-      # test this commit's updater under the older version number.
+      # privr 0.19.1 and older find releases through the anonymous GitHub API,
+      # which refuses shared addresses, and 0.19.0 and older cannot use the curl
+      # that macOS ships. So test this commit's updater under the older version
+      # number. Once a published release has neither problem, OLDER can name it
+      # and this build can go.
       - name: Build this commit as the older release
-        if: runner.os == 'macOS'
+        shell: bash
         run: |
           current="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           sed -i.bak "s/^version = \"$current\"$/version = \"$OLDER\"/" Cargo.toml
           cargo build --bin privr
-          cp target/debug/privr "$RUNNER_TEMP/older"
-          echo "OLDER_BUILD=$RUNNER_TEMP/older" >> "$GITHUB_ENV"
+          built=target/debug/privr
+          [ ! -f "$built.exe" ] || built="$built.exe"
+          cp "$built" "$RUNNER_TEMP/older-${built##*/}"
+          echo "OLDER_BUILD=$RUNNER_TEMP/older-${built##*/}" >> "$GITHUB_ENV"
+      - name: TEMPORARY old API address diagnostic
+        shell: bash
+        run: |
+          tls=--tlsv1.3; [ "$RUNNER_OS" != macOS ] || tls=--tlsv1.2
+          curl=curl; [ "$RUNNER_OS" = Windows ] || curl=/usr/bin/curl
+          for n in 1 2 3; do
+            for url in https://api.github.com/repos/blisspixel/privr/releases/latest https://github.com/blisspixel/privr/releases/latest; do
+              code=0
+              env -u GH_TOKEN -u GITHUB_TOKEN "$curl" --disable --proto =https --proto-redir =https $tls --fail --silent --show-error --location --retry 2 --connect-timeout 30 \
+                --head --write-out '\nstatus %{http_code} address %{url_effective}\n' "$url" > head.txt || code=$?
+              echo "== $n $url curl exit $code"
+              grep -i '^x-ratelimit\|^retry-after\|^HTTP\|^status' head.txt || true
+            done
+          done
+          git checkout -- Cargo.toml Cargo.lock
+          "$OLDER_BUILD" update --check || echo "update --check exited $?"
       - name: Install, repeat, update, uninstall
         if: runner.os != 'Windows'
         env:

@@ -19,6 +19,8 @@ pub mod elevation;
 pub(crate) mod inventory;
 pub(crate) mod self_update;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod unix_scan;
 #[cfg(not(windows))]
 pub(crate) mod xdg;
 

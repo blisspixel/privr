@@ -23,6 +23,19 @@ Reports from anyone who has one are welcome.
 
 **Hosted disposable machines, 2027-01-01.** Scripts and method:
 [platform trials](TESTING.md#platform-trials).
+- Settings on Windows 11 Enterprise ARM64, as an administrator: all 21 settings
+  privr can change there were applied and undone from a stored value and, where
+  that also shares data, from no value. Undo restored presence, type and data,
+  and refused after another number, a deletion or a changed type. A kernel trace
+  found no registry value written by privr outside its plan. An empty key that
+  privr had to create stays after undo. The Copilot setting does not apply to
+  this build and was not written.
+- GNOME and KDE settings on Ubuntu 26.04, in a session bus without a desktop
+  shell: the same sequence, plus administrator defaults and locks.
+- NetworkManager and Avahi on Ubuntu 26.04: check followed the running daemon,
+  not an edited file it had not loaded, and did not start a stopped service.
+- macOS 26: `check --all` attempted no write. None of the 6 settings passed,
+  because none can be established there yet.
 - Chrome and Edge on Windows Server 2025 and macOS 26, headless
   ([#149](https://github.com/blisspixel/privr/issues/149)): after cache cleanup
   each browser reopened with its cookie, site storage, bookmark and history, and

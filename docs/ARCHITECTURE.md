@@ -290,9 +290,17 @@ Each operation journal records:
 - adapter, scope, and schema versions;
 - exact preimage existence, type, bytes, and Registry view where applicable;
 - expected postimage;
+- `created`, when the change had to create the settings file (`file`) or a
+  group in it (`group`), so undo removes only what privr added;
 - `prepared`, `applied`, `failed`, and rollback transitions;
 - verification and restart state;
 - catalogue and policy digests.
+
+The value type is one of `u32`, `u64`, `string`, `expandable_string`,
+`string_list`, `binary`, `bool` or `other` with its raw code.
+`expandable_string` is Windows `REG_EXPAND_SZ`. v0.19.0 and earlier recorded it
+as `string`, and cannot read a journal that contains it. `created` is absent
+from their journals, which stay reversible.
 
 A hash chain can detect accidental corruption. It cannot prove integrity against
 a local administrator who can replace both the journal and program.

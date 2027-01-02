@@ -364,12 +364,21 @@ setting that hides crash prompts is not proof that capture or upload is disabled
   [popularity-contest manual](https://manpages.debian.org/testing/popularity-contest/popularity-contest.8.en.html),
   and [the 1.79 daily job](https://sources.debian.org/src/popularity-contest/1.79/debian/cron.daily/).
 - KDE telemetry is disabled by default, and a user can enable it inside
-  applications. The administrator force-off is `Enabled=false` in
-  `/etc/xdg/KDE/UserFeedback.conf`. Plasma stores `FeedbackLevel` in
-  `PlasmaUserFeedback` (group `Global`, default `NoTelemetry`). The file
-  `~/.config/KDE/UserFeedback.conf` is neither of those, so the control stays
-  unknown:
-  [KDE Kiosk telemetry policy](https://develop.kde.org/docs/administration/kiosk/keys/)
+  applications. The force-off is `Enabled=false` in group `UserFeedback` of
+  `KDE/UserFeedback.conf` or `KDE.conf`. QSettings reads both user copies, in
+  that order, before the two under `/etc/xdg`, so a user `Enabled=true` undoes
+  an administrator force-off, and only an empty value, `0`, or `false` is
+  false.
+  Plasma stores `FeedbackLevel` in `PlasmaUserFeedback` (group `Global`,
+  default `NoTelemetry`) through KConfig, where `[$i]` can lock the file, the
+  group, or the key against user values. KConfig also merges `kdeglobals`, so
+  the check is unknown when that decides or locks the level. It is also unknown
+  when another `XDG_CONFIG_DIRS` directory holds one of the other files:
+  [KDE Kiosk telemetry policy](https://develop.kde.org/docs/administration/kiosk/keys/),
+  [KUserFeedback provider](https://github.com/KDE/kuserfeedback/blob/master/src/provider/core/provider.cpp),
+  [QVariant::toBool](https://doc.qt.io/qt-6/qvariant.html#toBool),
+  [QSettings](https://doc.qt.io/qt-6/qsettings.html),
+  [KConfig parser](https://github.com/KDE/kconfig/blob/master/src/core/kconfigini.cpp),
   and
   [Plasma feedback settings](https://github.com/KDE/plasma-workspace/blob/master/kcms/feedback/feedbacksettings.kcfg).
 
@@ -388,7 +397,9 @@ is false). A vendor or drop-in layer that is present anyway makes the check
 unknown. `systemctl is-active` prints whether the unit is running: `inactive`
 means stopped, and `failed` means the unit failed. A stopped daemon is not
 publishing-off. The check stays unknown unless `disable-publishing` is yes,
-or the daemon is active and the settings leave host records on:
+or the daemon is active and the settings leave host records on. The daemon
+reads `disable-publishing` only when it starts, so an active daemon also needs
+a start time later than the last change to the file:
 [avahi-daemon source](https://github.com/avahi/avahi/blob/master/avahi-daemon/main.c),
 [avahi-daemon.conf](https://manpages.debian.org/testing/avahi-daemon/avahi-daemon.conf.5.en.html)
 and

@@ -1364,8 +1364,8 @@ fn dispatch_tool(
             if purge {
                 settings::purge_tool(allow_apply, elicitation, tool_host)
             } else {
-                match crate::journal::list_transactions() {
-                    Ok(txs) => tool_success(serde_json::to_string_pretty(&txs).unwrap_or_default()),
+                match crate::journal::History::read() {
+                    Ok(history) => history_result(&history),
                     Err(error) => tool_error(error.to_string()),
                 }
             }
@@ -1610,6 +1610,18 @@ fn tool_success(text: String) -> Result<Value, (i64, String)> {
         ],
         "isError": false
     }))
+}
+
+/// The readable transactions, and a second text item naming any others.
+fn history_result(history: &crate::journal::History) -> Result<Value, (i64, String)> {
+    let mut result =
+        tool_success(serde_json::to_string_pretty(&history.transactions).unwrap_or_default())?;
+    if let Some(notice) = history.unreadable_notice()
+        && let Some(content) = result["content"].as_array_mut()
+    {
+        content.push(json!({ "type": "text", "text": notice }));
+    }
+    Ok(result)
 }
 
 fn tool_error(text: String) -> Result<Value, (i64, String)> {

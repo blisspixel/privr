@@ -1122,6 +1122,7 @@ mod tests {
             target_key: format!("synthetic:{N}"),
             preimage: Some(RawValue::u32(values()[N])),
             postimage: RawValue::u32(0),
+            created: None,
         })?;
         if FAILING_WRITE.get() == Some(N) {
             return Err("synthetic write failure".to_owned());
@@ -1287,6 +1288,7 @@ mod tests {
                     preimage: Some(RawValue::u32(1)),
                     postimage: RawValue::u32(0),
                     verified: true,
+                    created: None,
                 })
                 .collect(),
             cleanup: None,
@@ -1780,6 +1782,7 @@ mod tests {
             preimage,
             postimage,
             verified: true,
+            created: None,
         };
         let switch = |on| RawValue::new(ValueKind::Bool, vec![on]);
         assert!(restoration(&op(Some(switch(1)), switch(0))).contains("from off back to on"));

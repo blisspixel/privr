@@ -346,8 +346,10 @@ Required Edge diagnostics remain. On unmanaged Linux in a live unprivileged
 desktop session, verified Tier-0 user-level drift in
 `gnome.crash-reporting.technical-problems`, `gnome.telemetry.software-usage`,
 and `kde.user-feedback.global` is eligible (dconf locks, Kiosk locks, root,
-unconfirmed sessions, and higher-friction controls are refused). macOS checks
-only. A completed cleanup precedes any fixes. A declined or empty plan exits 0.
+unconfirmed sessions, and higher-friction controls are refused). A GNOME change
+also needs the `dconf` command (package `dconf-cli` on Debian and Ubuntu) to
+read your own value apart from an administrator default. Without it, `check`
+still reports the setting and no change is offered. macOS checks only. A completed cleanup precedes any fixes. A declined or empty plan exits 0.
 Success describes the selected work and never certifies the whole device.
 
 When an approved run stops, the message says plainly what changed:
@@ -645,6 +647,10 @@ unknown totals. Neither case is reported as completed.
 With no reversible transaction, `rollback` exits `5` and distinguishes empty
 history from recorded irreversible cleanup. It never restores deleted residue.
 
+Without an ID it reverses the latest change. If a record that may be newer
+cannot be read, because it is damaged or a newer privr wrote it, `rollback`
+names that record, changes nothing and exits `5`. An explicit ID still works.
+
 `rollback` accepts only an internal transaction ID. It never reads a caller-
 selected snapshot file as an elevated mutation request.
 
@@ -652,6 +658,10 @@ Before restoring a value, it confirms that current state still equals the
 transaction's verified postimage. It refuses overlapping older transactions and
 external changes. `--section` restores one section of a transaction rather than
 all of it.
+
+Undo restores the stored value, not always its spelling. In KDE's
+`PlasmaUserFeedback`, a line such as `FeedbackLevel[$e]=64` comes back as
+`FeedbackLevel=64`, which KDE reads the same way, and repeated lines become one.
 
 Results separate `restored`, `skipped`, `conflict`, `failed`, and
 `manual_recovery` items. A refusal that changes nothing exits `5`. A rollback
@@ -665,6 +675,9 @@ History stores mutation transactions, not full audit reports. It contains the
 minimum state required for conflict detection and rollback. Default output shows
 transaction ID, human-readable UTC time, policy digest, control IDs, scope, reversibility,
 and result. Entries are ordered newest first in text output and chronologically in JSON output.
+
+Records that cannot be read are named above the list, or on standard error with
+`--format json`. A purge keeps them.
 
 `history purge` deletes transaction records the operator no longer wants to
 keep. It is the operator's own record and they may destroy it. Purging a

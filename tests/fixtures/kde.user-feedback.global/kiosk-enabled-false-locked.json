@@ -28,7 +28,7 @@
     "kind": "kde_feedback",
     "user": { "state": "present", "content": "[Global]\nFeedbackLevel=64\n" },
     "system_kiosk": { "state": "absent" },
-    "admin_force_off": { "state": "present", "content": "[Global]\nEnabled=false\n" }
+    "admin_force_off": { "state": "present", "content": "[UserFeedback]\nEnabled=false\n" }
   },
   "expected": {
     "state": "disabled",

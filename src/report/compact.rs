@@ -1,19 +1,46 @@
 //! Short terminal summaries. The detailed view and JSON use the same observations.
 use super::{Report, Ui, style, uncertainty_word};
 use crate::catalog;
-use crate::model::outcome::{Exception, Outcome, Remediation};
+use crate::model::outcome::{ControlResult, Exception, Outcome, Remediation};
 use crate::model::posture::FrictionTier;
 use std::fmt::Write;
 
 impl Report {
+    /// Whether the default `privr plan` would offer to change this result.
+    fn plan_offers(&self, result: &ControlResult, controls: &[catalog::Control]) -> bool {
+        self.profile == "strict"
+            && result.outcome == Outcome::Drift
+            && result.remediation == Remediation::Automatic
+            && result.exception != Exception::Active
+            && controls.iter().any(|c| {
+                c.spec.id == result.id
+                    && crate::engine::recommend::is_control_recommended_for_workload(
+                        &c.spec,
+                        crate::model::posture::WorkloadPersona::General,
+                        None,
+                    )
+            })
+    }
+
+    /// How many drifting settings the default `privr plan` would offer to change.
+    pub(crate) fn planned_fixes(&self) -> usize {
+        let controls = catalog::all();
+        self.results
+            .iter()
+            .filter(|r| self.plan_offers(r, &controls))
+            .count()
+    }
+
     /// Group unresolved controls by pane, respecting filters and exceptions.
     /// Viewing a step never changes the report or records a completion flag.
-    fn guided_steps(&self) -> Vec<String> {
+    fn guided_steps(&self, controls: &[catalog::Control]) -> Vec<String> {
         let needs = |id: &str| {
             self.results.iter().any(|r| {
                 r.id == id
                     && r.exception != Exception::Active
                     && !r.management_source.is_external()
+                    // 'privr plan' already offers this one.
+                    && !self.plan_offers(r, controls)
                     && (r.outcome.conceals_state()
                         || matches!(r.outcome, Outcome::Drift | Outcome::Review))
             })
@@ -84,8 +111,12 @@ impl Report {
             self.profile
         );
         let _ = writeln!(out, "{}", ui.paint(style::HEADING, &ui.wrap(&header, 0)));
-        if let Some(warning) = self.management.render(ui) {
-            out.push_str(&warning);
+        // A managed device is warned about before any count. The unknown state
+        // only limits what privr will change, so it follows the results.
+        let management = self.management.render(ui);
+        let unknown_management = self.management.state == super::ManagementState::Unknown;
+        if let Some(warning) = management.as_ref().filter(|_| !unknown_management) {
+            out.push_str(warning);
         }
         let mut counts = vec![format!("{} passing", s.pass)];
         for (n, name) in [
@@ -113,8 +144,9 @@ impl Report {
             );
         }
         let controls = catalog::all();
-        let mut offers = false;
-        for result in &self.results {
+        let mut ordered: Vec<_> = self.results.iter().collect();
+        ordered.sort_by_key(|r| super::action_rank(r.outcome));
+        for result in ordered {
             let show = focused
                 || result.exception != Exception::None
                 || result.outcome == Outcome::Drift
@@ -125,25 +157,19 @@ impl Report {
             let mut tags = Vec::new();
             if result.outcome == Outcome::Drift {
                 if result.remediation != Remediation::Automatic {
-                    tags.push("read-only");
+                    tags.push("report only");
                 } else if let Some(c) = controls.iter().find(|c| c.spec.id == result.id) {
                     if c.spec.requires_elevation {
                         tags.push("admin");
                     }
-                    if !focused && self.profile == "strict" {
-                        if crate::engine::recommend::is_control_recommended_for_workload(
-                            &c.spec,
-                            crate::model::posture::WorkloadPersona::General,
-                            None,
-                        ) && result.exception != Exception::Active
-                        {
-                            offers = true;
-                        } else {
-                            tags.push("optional");
-                        }
+                    if !focused && self.profile == "strict" && !self.plan_offers(result, &controls)
+                    {
+                        tags.push("optional");
                     }
                 }
+                // Impact matters only for a change privr could make.
                 match result.friction {
+                    _ if result.remediation != Remediation::Automatic => {}
                     FrictionTier::Tier3IncompatibleOrTradeoff => tags.push("compatibility risk"),
                     FrictionTier::Tier2WorkflowAltering => tags.push("changes workflow"),
                     _ => {}
@@ -189,16 +215,28 @@ impl Report {
                 .filter(|r| r.outcome == Outcome::Review)
                 .map(|r| r.section.as_str())
                 .collect::<std::collections::BTreeSet<_>>();
+            let first = review.iter().next().copied().unwrap_or_default();
             let line = format!(
-                "Manual checks grouped under {}.",
-                review.into_iter().collect::<Vec<_>>().join(", ")
+                "Needs your own review: {}. Open one with 'privr check {first}'.",
+                review.iter().copied().collect::<Vec<_>>().join(", ")
             );
             let _ = writeln!(out, "{}", ui.paint_lines(style::CAVEAT, &ui.wrap(&line, 0)));
         }
         if !focused {
-            for step in self.guided_steps() {
+            let steps = self.guided_steps(&controls);
+            if !steps.is_empty() {
+                let _ = writeln!(out, "Check these yourself:");
+            }
+            for step in steps {
                 let _ = writeln!(out, "{}", ui.wrap_after(&format!("[ ] {step}"), 4));
             }
+        }
+        if s.drift > 0 {
+            let _ = writeln!(
+                out,
+                "{}",
+                ui.wrap("Drift means the setting differs from the profile.", 0)
+            );
         }
         if s.concealed() > 0 {
             let _ = writeln!(
@@ -220,13 +258,21 @@ impl Report {
                 )
             );
         }
-        if !focused && (s.drift + s.review + s.concealed() > 0) {
-            let hint = if offers {
-                "Preview fixes with 'privr plan'. See evidence with 'privr check --details'."
+        if unknown_management && let Some(note) = management {
+            out.push_str(&note);
+        }
+        if s.drift + s.review + s.concealed() > 0 {
+            let mut hint = match self.planned_fixes() {
+                0 => String::new(),
+                1 => "privr can change 1 of these: 'privr plan' shows it first. ".to_owned(),
+                n => format!("privr can change {n} of these: 'privr plan' shows them first. "),
+            };
+            hint.push_str(if focused {
+                "See sources with 'privr explain <id>'; 'privr check --details' lists IDs."
             } else {
                 "See evidence with 'privr check --details'."
-            };
-            let _ = writeln!(out, "{}", ui.paint_lines(style::MUTED, &ui.wrap(hint, 0)));
+            });
+            let _ = writeln!(out, "{}", ui.paint_lines(style::MUTED, &ui.wrap(&hint, 0)));
         }
         out
     }

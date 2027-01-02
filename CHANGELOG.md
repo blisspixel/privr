@@ -22,6 +22,8 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
     Browsers can follow a separate switch.
 - Changing a GNOME setting now needs the `dconf` command (`dconf-cli` on Debian and
   Ubuntu), so that undo can restore exactly what was there.
+- `privr update` exits 5, not 4, when `SHA256SUMS` does not list this platform's
+  archive. `privr update --check` exits 3 when it needs that file and cannot read it.
 - **Undo before you downgrade.** Versions up to 0.19.1 cannot read some new history
   records and can skip them.
 
@@ -45,6 +47,8 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 - `privr undo` no longer skips a newest record it cannot read and reverses an older
   change. It refuses and names the record.
 - A KDE change that cannot be confirmed puts the settings file back.
+- `privr update` no longer fails where many people share one internet address, such
+  as an office or a VPN. Errors now say what GitHub answered.
 - `privr update` no longer overwrites a copy that Homebrew, Scoop or WinGet
   installed. It prints the command to use.
 - `privr apply --help` now says that `--force` changes nothing. It never skipped a

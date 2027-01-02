@@ -256,7 +256,9 @@ the previous release.
 To offer `privr` in the public WinGet repository, copy `packaging/winget/` to
 `manifests/b/blisspixel/privr/VERSION/` in a fork of `microsoft/winget-pkgs`
 and open a pull request there, once per release. The first one needs the
-Microsoft contributor license agreement.
+Microsoft contributor license agreement. Once it is public there, change the
+WinGet command that `privr update` prints (`PackageManager::update_command`) and
+the ones in [INSTALL.md](INSTALL.md) to `winget upgrade --id blisspixel.privr`.
 
 ## Update ownership
 

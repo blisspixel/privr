@@ -101,7 +101,11 @@ impl PackageManager {
         match self {
             Self::Homebrew => "brew update && brew upgrade privr",
             Self::Scoop => "scoop update; scoop update privr",
-            Self::WinGet => "winget upgrade --id blisspixel.privr",
+            // privr is not in the public WinGet repository, so WinGet has no
+            // newer version to find by name.
+            Self::WinGet => {
+                "winget install --manifest packaging/winget (from an updated checkout of privr)"
+            }
         }
     }
 }

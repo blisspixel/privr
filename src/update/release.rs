@@ -1195,7 +1195,7 @@ mod tests {
             (PackageManager::Scoop, "scoop update privr"),
             (
                 PackageManager::WinGet,
-                "winget upgrade --id blisspixel.privr",
+                "winget install --manifest packaging/winget (from an updated checkout",
             ),
         ] {
             let managed = || Recorded {

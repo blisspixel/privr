@@ -31,7 +31,7 @@ Both scripts are short and readable; review them first if you prefer
 ([install.sh](../install.sh), [install.ps1](../install.ps1)). Each one:
 
 1. detects the operating system and architecture;
-2. asks the GitHub API for the latest release (skipped when `PRIVR_VERSION` is
+2. asks github.com for the latest release (skipped when `PRIVR_VERSION` is
    set);
 3. downloads the archive for this platform and `SHA256SUMS` over HTTPS from
    `github.com`;
@@ -55,8 +55,8 @@ Both scripts are short and readable; review them first if you prefer
    For another shell, or a startup file that is a link or is read-only, it
    changes nothing and prints the line to add.
 
-The scripts contact only `api.github.com` and `github.com`, plus whatever
-`gh attestation verify` contacts when you have `gh` signed in. They send no
+The scripts contact only `github.com`, `api.github.com` when there is no `curl`,
+and whatever `gh attestation verify` contacts when you have `gh` signed in. They send no
 telemetry.
 
 | Variable | Effect |

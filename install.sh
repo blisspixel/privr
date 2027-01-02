@@ -9,8 +9,8 @@
 # available, and copies the binary to ~/.local/bin. When that directory is not
 # on your PATH, it adds one marked line to your shell's startup file and says
 # which file. It never asks for administrator rights and changes nothing else.
-# It contacts only api.github.com and github.com (and, through `gh`, the
-# attestation service).
+# It contacts only github.com (also api.github.com when it has to use wget, and,
+# through `gh`, the attestation service).
 #
 # Environment:
 #   PRIVR_VERSION         install this version (for example 0.2.0), not the latest
@@ -84,7 +84,16 @@ valid_version() {
     printf '%s\n' "$1" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
 }
 
+# The version that github.com/.../releases/latest redirects to. Unlike the API,
+# that page has no small hourly limit shared by everyone behind one address.
 latest_version() {
+    if has curl; then
+        url="$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLI --retry 2 \
+            -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")" ||
+            fail "could not read the latest release from GitHub"
+        printf '%s\n' "${url##*/v}"
+        return 0
+    fi
     api="$1/latest.json"
     fetch "https://api.github.com/repos/$REPO/releases/latest" "$api" ||
         fail "could not read the latest release from GitHub"

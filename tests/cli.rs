@@ -1819,6 +1819,7 @@ fn rollback_refuses_cross_platform_transaction() {
                 vec![0, 0, 0, 0],
             ),
             verified: true,
+            created: None,
         }],
     };
     let content = serde_json::to_string_pretty(&tx).expect("serialize foreign tx");

@@ -1163,7 +1163,7 @@ mod tests {
         use crate::model::outcome::{Exception, Outcome};
         use crate::platform::linux::evidence::Reader;
         use crate::platform::linux::exposure::{
-            ExposureRecords, GSettingsKey, GSettingsRecord, KdeFeedbackFiles, LayerBody,
+            ExposureRecords, GSettingsKey, GSettingsRecord, KdeFeedbackFiles, LayerBody, StoredBool,
         };
         use std::collections::BTreeMap;
 
@@ -1193,6 +1193,10 @@ mod tests {
             BTreeMap::new(),
             BTreeMap::new(),
             ExposureRecords {
+                gsettings_stored: gmap
+                    .keys()
+                    .map(|key| (*key, StoredBool::Value(true)))
+                    .collect(),
                 gsettings: gmap,
                 ..ExposureRecords::default()
             },

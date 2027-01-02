@@ -265,6 +265,7 @@ mod tests {
                         target_key: "test".to_owned(),
                         preimage: None,
                         postimage: crate::model::evidence::RawValue::u32(0),
+                        created: None,
                     })
                 })
             } else {

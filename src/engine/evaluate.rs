@@ -53,6 +53,9 @@ pub enum WriteGuard {
     /// this edition. It could read back exactly as written and change nothing,
     /// so it is not offered and could not be verified.
     UndocumentedForEdition,
+    /// The value to return to cannot be read exactly, so a change could not be
+    /// undone.
+    OriginalUnknown,
 }
 
 /// What an adapter concluded from an observation.
@@ -359,6 +362,9 @@ fn guarded_remediation(
                 _ => RemediationReason::NoSafeWrite,
             }),
         )),
+        WriteGuard::OriginalUnknown => {
+            Some((Remediation::None, Some(RemediationReason::NoExactRollback)))
+        }
     }
 }
 

@@ -233,6 +233,11 @@ jobs:
         if: env.RELEASE_TAG == ''
         with:
           toolchain: stable
+      - name: Download and verify the release whose changes this build must undo
+        shell: bash
+        run: |
+          RELEASE_TAG=v0.19.0 tests/trials/get_privr.sh x86_64-unknown-linux-musl
+          mv trial older
       - name: Build, or download and verify the release
         shell: bash
         run: tests/trials/get_privr.sh x86_64-unknown-linux-musl
@@ -241,7 +246,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends \
             dbus-daemon dconf-cli dconf-gsettings-backend libglib2.0-bin gsettings-desktop-schemas libkf6config-bin
-      - run: python3 tests/trials/settings_linux.py trial/privr --machine
+      - run: python3 tests/trials/settings_linux.py trial/privr --machine --older older/privr
 
   linux-services:
     name: Running services (NetworkManager and Avahi)

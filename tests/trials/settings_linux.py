@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Change and undo the GNOME and KDE settings in a throwaway desktop session.
 
-  settings_linux.py <privr binary> [--machine]
+  settings_linux.py <privr binary> [--machine] [--older <published privr>]
 
 Home, runtime directory and session bus are temporary, so a local run cannot
 reach the real desktop. Real dconf, gsettings and kwriteconfig6 do the seeding
 and reading. --machine also tries system-wide defaults and locks with sudo, and
-only runs on a disposable hosted machine.
+only runs on a disposable hosted machine. --older applies with that release and
+undoes with the binary under test.
 """
 
+import argparse
 import hashlib
 import os
 import pathlib
@@ -46,11 +48,14 @@ def files(home):
 class Dconf:
     """One key in the user's dconf database. None means no stored value."""
 
-    def __init__(self, name):
+    def __init__(self, name, database="user"):
         self.key = name
+        # Only the user's database: a plain read also returns system defaults.
+        self.only = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / f"only-{database}"
+        self.only.write_text(f"user-db:{database}\n")
 
     def read(self):
-        return run("dconf", "read", FOLDER + self.key) or None
+        return run("dconf", "read", FOLDER + self.key, env=os.environ | {"DCONF_PROFILE": str(self.only)}) or None
 
     def write(self, state):
         if state is None:
@@ -114,6 +119,61 @@ def gnome(privr, home):
         target.write(None)
 
 
+def gnome_defaults(privr, home, set_default, database="user"):
+    """An administrator default the user may override is not the user's own value."""
+    def snapshot():
+        own = {key: Dconf(key, database).read() for key in GNOME.values()}
+        return {key: value for key, value in own.items() if value} | files(home)
+
+    on, removed = ("the setting was turned back on", "true"), ("the stored value was removed", None)
+    for control in ("gnome.history.recent-files", "gnome.telemetry.software-usage"):
+        name = GNOME[control]
+        target = Dconf(name, database)
+        set_default(name, "true")
+        cycle(privr, control, f"only an administrator default in {database}", target, None, "false", [on, removed], snapshot)
+        # Removing the stored value here leaves the setting off, as privr left it.
+        set_default(name, "false")
+        cycle(privr, control, f"a stored true over a default of off in {database}", target, "true", "false", [on, removed], snapshot)
+        target.write(None)
+
+
+def gnome_layers(privr, home):
+    """The same without root: dconf accepts a compiled file as a lower layer."""
+    layers = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / "layers"
+    (layers / "source").mkdir(parents=True)
+
+    def set_default(name, value):
+        (layers / "source" / "trial").write_text(f"[{FOLDER.strip('/')}]\n{name}={value}\n")
+        run("dconf", "compile", str(layers / "compiled"), str(layers / "source"))
+
+    def use(first):
+        (layers / "profile").write_text(f"# trial\n\n  {first}  # own\nfile-db:{layers}/compiled\n")
+        os.environ["DCONF_PROFILE"] = privr.env["DCONF_PROFILE"] = str(layers / "profile")
+
+    for database in ("user", "another"):
+        use(f"user-db:{database}")
+        gnome_defaults(privr, home, set_default, database)
+    # Here the user's own value cannot be read apart from the default.
+    control, name = "gnome.history.recent-files", "remember-recent-files"
+    use("service-db:keyfile/user")
+    set_default(name, "true")
+    refused(privr, control, lambda: files(home), "a setting whose stored value cannot be told apart")
+    del os.environ["DCONF_PROFILE"], privr.env["DCONF_PROFILE"]
+
+
+def older_journal(privr, older, control, target, states):
+    """A change applied by a published release is undone by this one."""
+    published = Privr(older, privr.env)
+    for seed, applied, restored in states:
+        target.write(seed)
+        code, report, error = published("apply", "--control", control, "--profile", "restrictive", "--yes", "--force", "--accept-risk", control)
+        need(code == 0 and target.read() == applied, f"{control}: the older release applies, got {code} {report} {error}")
+        code, report, error = privr("undo", "--yes")
+        need(code == 0 and report["restored_changes"] == 1, f"{control}: undo of an older change, got {code} {report} {error}")
+        check(target.read() == restored, f"{control}: a change by an older release from {seed} is undone to {restored}")
+        target.write(None)
+
+
 def kde(privr, home):
     target = Kde(home)
     for name, value in (("SurveyInterval", "7"), ("FeedbackLevel", "16")):
@@ -140,6 +200,10 @@ def kde_machine(privr, home):
     need(not target.path.exists(), "undo removed the file it had to create")
     target.path.write_text("[Other]\nKeep=1\n")
     cycle(privr, KDE, "a system-wide level beside other settings", target, None, "0", tampers, lambda: files(home))
+    for text in ("", "[Global]\n"):
+        target.path.write_text(text)
+        cycle(privr, KDE, f"a file holding only {text!r}", target, None, "0", tampers, lambda: files(home))
+    target.path.unlink()
     sudo_write(system, "[Global][$i]\nFeedbackLevel=32\n")
     refused(privr, KDE, lambda: files(home), "a locked system-wide level")
     subprocess.run(["sudo", "rm", system], check=True)
@@ -149,14 +213,22 @@ def refused(privr, control, snapshot, label):
     before = snapshot()
     _, result = privr.outcome(control)
     need(result["outcome"] == "drift", f"{control}: {label} still sharing is drift, got {result}")
-    _, report, _ = privr("apply", "--control", control, "--profile", "restrictive", "--yes", "--force", "--accept-risk", control)
-    need(not report or report["applied_changes"] == 0, f"{control}: {label} is not changed, got {report}")
+    # Nothing could be changed, which is a successful apply of zero changes.
+    code, report, error = privr("apply", "--control", control, "--profile", "restrictive", "--yes", "--force", "--accept-risk", control)
+    need(code == 0 and report and report["applied_changes"] == 0 and report["unautomated_drift"] == 1,
+         f"{control}: {label} is withheld, got {code} {report} {error}")
     check(not difference(before, snapshot()), f"{control}: {label} is reported as sharing and left alone")
 
 
 def gnome_machine(privr, home):
     control, name = "gnome.history.recent-files", "remember-recent-files"
     sudo_write("/etc/dconf/profile/user", "user-db:user\nsystem-db:trial\n")
+
+    def set_default(key, value):
+        sudo_write("/etc/dconf/db/trial.d/00-trial", f"[{FOLDER.strip('/')}]\n{key}={value}\n")
+        subprocess.run(["sudo", "dconf", "update"], check=True)
+
+    gnome_defaults(privr, home, set_default)
     for value in ("true", "false"):
         sudo_write("/etc/dconf/db/trial.d/00-trial", f"[{FOLDER.strip('/')}]\n{name}={value}\n")
         sudo_write("/etc/dconf/db/trial.d/locks/trial", f"{FOLDER}{name}\n")
@@ -171,7 +243,7 @@ def gnome_machine(privr, home):
     subprocess.run(["sudo", "rm", "-r", "/etc/dconf/db/trial.d", "/etc/dconf/db/trial", "/etc/dconf/profile/user"], check=True)
 
 
-def session(binary, machine):
+def session(binary, machine, older):
     home = pathlib.Path(os.environ["HOME"])
     desktop = os.environ["XDG_CURRENT_DESKTOP"]
     privr = Privr(binary, dict(os.environ))
@@ -180,16 +252,22 @@ def session(binary, machine):
     check(offered == GNOME.keys() | {KDE}, f"this trial covers all {len(offered)} settings privr can change")
     if desktop == "GNOME":
         gnome(privr, home)
+        gnome_layers(privr, home)
+        if older:
+            # v0.19.0 and earlier recorded the value in effect, so undo stores it.
+            older_journal(privr, older, "gnome.history.recent-files", Dconf("remember-recent-files"),
+                          [("true", "false", "true"), (None, "false", "true")])
         if machine:
             gnome_machine(privr, home)
     else:
         kde(privr, home)
+        if older:
+            older_journal(privr, older, KDE, Kde(home), [("16", "0", "16")])
         if machine:
             kde_machine(privr, home)
 
 
-def main():
-    machine = "--machine" in sys.argv[2:]
+def main(_binary, machine, _older):
     if machine:
         need(os.environ.get("GITHUB_ACTIONS") == "true", "--machine changes /etc: only on a disposable hosted runner")
     for desktop in ("GNOME", "KDE"):
@@ -204,7 +282,7 @@ def main():
                 "GITHUB_ACTIONS": os.environ.get("GITHUB_ACTIONS", ""), "PRIVR_TRIAL_SESSION": str(root),
             }
             done = subprocess.run(
-                ["dbus-run-session", "--", sys.executable, __file__, str(pathlib.Path(sys.argv[1]).resolve()), *sys.argv[2:]],
+                ["dbus-run-session", "--", sys.executable, __file__, *sys.argv[1:]],
                 env=env, stderr=subprocess.PIPE, text=True)
             if done.returncode:
                 raise SystemExit(f"{done.stderr}\n{desktop} settings trial failed.")
@@ -212,7 +290,11 @@ def main():
 
 
 if __name__ == "__main__":
-    if os.environ.get("PRIVR_TRIAL_SESSION") and os.environ["HOME"].startswith(os.environ["PRIVR_TRIAL_SESSION"]):
-        session(sys.argv[1], "--machine" in sys.argv[2:])
-    else:
-        main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("privr", type=lambda path: str(pathlib.Path(path).resolve()))
+    parser.add_argument("--machine", action="store_true")
+    parser.add_argument("--older", type=lambda path: str(pathlib.Path(path).resolve()))
+    chosen = parser.parse_args()
+    inside = os.environ.get("PRIVR_TRIAL_SESSION")
+    run_trial = session if inside and os.environ["HOME"].startswith(inside) else main
+    run_trial(chosen.privr, chosen.machine, chosen.older)

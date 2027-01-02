@@ -468,12 +468,54 @@ fn error_reporting_on_home_uses_the_documented_setting_and_undoes_it_exactly() {
         preimage: op.preimage,
         postimage: op.postimage,
         verified: true,
+        created: None,
     };
     assert_eq!(control.rollback(&ctx, &journal), Some(Ok(true)));
     assert!(matches!(
         registry.read(&ERROR_REPORTING_SETTING.target, ManagementSource::User),
         Evidence::Absent { .. }
     ));
+}
+
+#[test]
+fn an_unfinished_older_change_over_an_expandable_string_is_a_no_op() {
+    use crate::model::evidence::ValueKind;
+    let host = home();
+    // v0.19.0 and earlier recorded REG_EXPAND_SZ as a plain string.
+    let original = RawValue::string_utf16("%ProgramFiles%");
+    let stored = RawValue::new(ValueKind::ExpandableString, original.bytes.clone());
+    let undo = |target: &Target, rollback: &dyn Fn(&Context, &_) -> _| {
+        let registry = Registry::Sandbox(std::sync::Mutex::new(BTreeMap::from([(
+            key(target),
+            Evidence::Present {
+                source: ManagementSource::User,
+                value: stored.clone(),
+            },
+        )])));
+        let op = crate::journal::OperationJournal {
+            control_id: "test".to_owned(),
+            target_key: key(target),
+            preimage: Some(original.clone()),
+            postimage: RawValue::string_utf16("Deny"),
+            verified: false,
+            created: None,
+        };
+        let result = rollback(&context(&host, &registry), &op);
+        assert!(matches!(
+            registry.read(target, ManagementSource::User),
+            Evidence::Present { value, .. } if value == stored
+        ));
+        result
+    };
+    assert_eq!(
+        undo(&WIFI_DATA_ACCESS.target, &|ctx, op| WIFI_DATA_ACCESS
+            .rollback(ctx, op)),
+        Ok(false)
+    );
+    assert_eq!(
+        undo(&WEB_SEARCH.target, &|ctx, op| WEB_SEARCH.rollback(ctx, op)),
+        Ok(false)
+    );
 }
 
 #[test]

@@ -148,8 +148,8 @@ pub struct ExposureRecords {
     pub thumbnails: Option<ThumbnailRecord>,
     pub popcon: Option<PopconFiles>,
     pub gsettings: BTreeMap<GSettingsKey, GSettingsRecord>,
-    /// Keys with no stored user value, where the schema default is in effect.
-    pub gsettings_unset: BTreeSet<GSettingsKey>,
+    /// What the user stored, apart from any default. A missing key is unknown.
+    pub gsettings_stored: BTreeMap<GSettingsKey, StoredBool>,
     pub kde_feedback: Option<KdeFeedbackFiles>,
 }
 
@@ -257,7 +257,14 @@ pub fn gsettings(
         }) => {
             let state = if is_enabled { enabled() } else { disabled() };
             if writable {
-                Resolution::determined(state, ManagementSource::User)
+                let res = Resolution::determined(state, ManagementSource::User);
+                if is_enabled && reader.gsettings_stored(key).is_none() {
+                    let mut res = noted(res, STORED_VALUE_UNKNOWN);
+                    res.write_guard = Some(crate::engine::evaluate::WriteGuard::OriginalUnknown);
+                    res
+                } else {
+                    res
+                }
             } else {
                 let mut res = noted(
                     Resolution::determined(state, ManagementSource::LocalPolicy),
@@ -270,6 +277,16 @@ pub fn gsettings(
         }
     }
 }
+
+/// What the user's own settings database holds for a boolean key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoredBool {
+    /// Nothing, so a default is in effect.
+    Unset,
+    Value(bool),
+}
+
+const STORED_VALUE_UNKNOWN: &str = "cannot tell your own stored value from a default, so a change could not be undone exactly. This needs the dconf command (package dconf-cli on Debian and Ubuntu) and a dconf profile whose first entry is a user database.";
 
 /// Apply a user-scope GNOME privacy GSettings toggle (`false`) with preimage
 /// journaling and out-of-band readback verification.
@@ -311,12 +328,23 @@ pub fn apply_gsettings(
     if !matches!(reader, Reader::Live) {
         return Err("Refused: cannot write to a recorded GSettings fixture.".to_owned());
     }
+    let preimage = match reader
+        .gsettings_stored(key)
+        .ok_or_else(|| format!("Refused: {STORED_VALUE_UNKNOWN}"))?
+    {
+        StoredBool::Unset => None,
+        StoredBool::Value(true) => Some(RawValue::new(ValueKind::Bool, vec![1])),
+        StoredBool::Value(false) => {
+            return Err("Refused: your stored value is off but is not in effect.".to_owned());
+        }
+    };
     prepare(crate::catalog::AppliedOp {
         target_key: format!("gsettings:{schema}:{name}"),
-        preimage: (!reader.gsettings_unset(key)).then(|| RawValue::new(ValueKind::Bool, vec![1])),
+        preimage,
         postimage: RawValue::new(ValueKind::Bool, vec![0]),
+        created: None,
     })?;
-    write_live_gsettings_bool(schema, name, Some(false), false)
+    write_live_gsettings_bool(key, StoredBool::Value(false))
 }
 
 /// Restore a user-scope GNOME privacy GSettings toggle only when current state
@@ -343,48 +371,49 @@ pub fn rollback_gsettings(
     }
     let expected_post = decode_bool_value(&op.postimage)
         .ok_or_else(|| "Refused: journal postimage is not a boolean.".to_owned())?;
-    // No preimage means no value was stored, so the default was in effect.
-    // Undo removes the stored value instead of pinning that default.
-    let stored = op
-        .preimage
-        .as_ref()
-        .map(|value| {
+    // No preimage means no value was stored, so a default was in effect. Undo
+    // removes the stored value instead of pinning that default.
+    let original = match &op.preimage {
+        Some(value) => StoredBool::Value(
             decode_bool_value(value)
-                .ok_or_else(|| "Refused: journal preimage is not a boolean.".to_owned())
-        })
-        .transpose()?;
-    let restore_to = stored.unwrap_or(!expected_post);
-    match reader.gsettings(key, host) {
-        Some(GSettingsRecord::Value { enabled, .. }) if !op.verified && enabled == restore_to => {
-            // An unverified operation that never took effect needs no write
-            // and must not block rolling back earlier operations in the same
-            // transaction.
-            return Ok(false);
-        }
-        Some(GSettingsRecord::Value {
-            enabled,
-            writable: true,
-        }) if enabled == expected_post && !reader.gsettings_unset(key) => {}
-        Some(GSettingsRecord::Value {
-            writable: false, ..
-        }) => {
-            return Err(
-                "Conflict: setting is now locked by dconf administrator policy.".to_owned(),
-            );
-        }
-        Some(GSettingsRecord::Value { .. }) => {
-            return Err(
-                "Conflict: setting was modified externally since privr changed it.".to_owned(),
-            );
-        }
+                .ok_or_else(|| "Refused: journal preimage is not a boolean.".to_owned())?,
+        ),
+        None => StoredBool::Unset,
+    };
+    let (enabled, writable) = match reader.gsettings(key, host) {
+        Some(GSettingsRecord::Value { enabled, writable }) => (enabled, writable),
         _ => {
             return Err("Refused: could not read current GSettings state for rollback.".to_owned());
+        }
+    };
+    let stored = reader.gsettings_stored(key);
+    // An unverified operation that never took effect needs no write and must
+    // not block rolling back earlier operations in the same transaction.
+    if !op.verified && (stored == Some(original) || enabled != expected_post) {
+        return Ok(false);
+    }
+    if !writable {
+        return Err("Conflict: setting is now locked by dconf administrator policy.".to_owned());
+    }
+    let conflict =
+        || Err("Conflict: setting was modified externally since privr changed it.".to_owned());
+    if enabled != expected_post {
+        return conflict();
+    }
+    match stored {
+        Some(stored) if stored == StoredBool::Value(expected_post) => {}
+        Some(_) => return conflict(),
+        None => {
+            return Err(
+                "Refused: cannot tell whether privr's change is still stored. This needs the dconf command (package dconf-cli on Debian and Ubuntu) and a dconf profile whose first entry is a user database."
+                    .to_owned(),
+            );
         }
     }
     if !matches!(reader, Reader::Live) {
         return Err("Refused: cannot write to a recorded GSettings fixture.".to_owned());
     }
-    write_live_gsettings_bool(schema, name, stored, restore_to)?;
+    write_live_gsettings_bool(key, original)?;
     Ok(true)
 }
 
@@ -399,14 +428,10 @@ fn decode_bool_value(value: &RawValue) -> Option<bool> {
     }
 }
 
-/// Store `value`, or remove the stored value when it is `None`, and confirm
-/// that `effective` is then in force.
-fn write_live_gsettings_bool(
-    schema: &str,
-    key: &str,
-    value: Option<bool>,
-    effective: bool,
-) -> Result<(), String> {
+/// Store `value`, or remove the stored value, and confirm it. A stored value
+/// must also be in force. After a removal whichever default applies is.
+fn write_live_gsettings_bool(key: GSettingsKey, value: StoredBool) -> Result<(), String> {
+    let (schema, name) = key.schema_and_key();
     let Some(binary) = ["/usr/bin/gsettings", "/bin/gsettings"]
         .into_iter()
         .find(|path| Path::new(path).is_file())
@@ -414,9 +439,9 @@ fn write_live_gsettings_bool(
         return Err("Cannot locate gsettings binary.".to_owned());
     };
     let arguments: &[&str] = match value {
-        Some(true) => &["set", schema, key, "true"],
-        Some(false) => &["set", schema, key, "false"],
-        None => &["reset", schema, key],
+        StoredBool::Value(true) => &["set", schema, name, "true"],
+        StoredBool::Value(false) => &["set", schema, name, "false"],
+        StoredBool::Unset => &["reset", schema, name],
     };
     // Capture stdout/stderr so GLib/dconf diagnostics never leak into JSON or
     // MCP stdio streams.
@@ -427,8 +452,14 @@ fn write_live_gsettings_bool(
     if !output.status.success() {
         return Err("gsettings returned a non-zero exit status.".to_owned());
     }
+    if read_live_gsettings_stored(key) != Some(value) {
+        return Err("The stored GSettings value did not match after writing.".to_owned());
+    }
+    let StoredBool::Value(effective) = value else {
+        return Ok(());
+    };
     let readback = Command::new(binary)
-        .args(["get", schema, key])
+        .args(["get", schema, name])
         .output()
         .map_err(|_| "Failed to verify GSettings value after writing.".to_owned())?;
     if !readback.status.success() || readback.stdout.len() > MAX_COMMAND_BYTES {
@@ -569,6 +600,29 @@ fn kde_user_level_stored(files: &KdeFeedbackFiles) -> bool {
     matches!(parse_kde_layer(&files.user), Ok(Some(_)))
 }
 
+fn is_kde_global_header(line: &str) -> bool {
+    line.trim()
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .is_some_and(|header| header.trim() == "Global")
+}
+
+/// What storing a level has to create in the user's file, if anything.
+fn kde_created(user: &LayerBody) -> Option<crate::journal::Created> {
+    use crate::journal::Created;
+    match user {
+        LayerBody::Absent | LayerBody::File(ConfigurationFile::Absent) => Some(Created::File),
+        LayerBody::File(ConfigurationFile::Regular(text))
+            if !String::from_utf8_lossy(&text.bytes)
+                .lines()
+                .any(is_kde_global_header) =>
+        {
+            Some(Created::Group)
+        }
+        _ => None,
+    }
+}
+
 /// Update `[Global]\nFeedbackLevel=<level>` while preserving unrelated
 /// sections, keys, and comments.
 fn set_kde_feedback_level(existing: &str, level: u32) -> String {
@@ -620,9 +674,9 @@ fn set_kde_feedback_level(existing: &str, level: u32) -> String {
     rendered
 }
 
-/// Remove `FeedbackLevel` from `[Global]`, and the group too when that leaves
-/// it empty, as KConfig does.
-fn remove_kde_feedback_level(existing: &str) -> String {
+/// Remove `FeedbackLevel` from `[Global]`, and with `drop_group` the group too
+/// when that leaves it empty.
+fn remove_kde_feedback_level(existing: &str, drop_group: bool) -> String {
     let header = |line: &str| line.trim().starts_with('[') && line.trim().ends_with(']');
     let lines: Vec<&str> = existing.lines().collect();
     let mut out: Vec<&str> = Vec::new();
@@ -632,7 +686,7 @@ fn remove_kde_feedback_level(existing: &str) -> String {
             .find(|&index| header(lines[index]))
             .unwrap_or(lines.len());
         let group = &lines[start..end];
-        if group[0].trim() == "[Global]" {
+        if is_kde_global_header(group[0]) {
             let kept: Vec<&str> = group
                 .iter()
                 .copied()
@@ -641,7 +695,7 @@ fn remove_kde_feedback_level(existing: &str) -> String {
                         .is_none_or(|(key, _)| key.trim() != "FeedbackLevel")
                 })
                 .collect();
-            if kept[1..].iter().any(|line| !line.trim().is_empty()) {
+            if !drop_group || kept[1..].iter().any(|line| !line.trim().is_empty()) {
                 out.extend(kept);
             } else if end == lines.len() && out.last().is_some_and(|line| line.is_empty()) {
                 // The blank line that separated the group from the one before.
@@ -679,20 +733,16 @@ fn live_kde_user_config_path() -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn write_live_kde_feedback_level(level: Option<u32>) -> Result<(), String> {
-    let path = live_kde_user_config_path()?;
-    match level {
-        Some(level) => write_kde_feedback_level_at(&path, level),
-        None => remove_kde_feedback_level_at(&path),
-    }
-}
-
-/// Undo a level privr added where the user had none.
-fn remove_kde_feedback_level_at(path: &Path) -> Result<(), String> {
+/// Undo a level privr added where the user had none, along with the file or
+/// group privr `created` for it, unless something else is in them now.
+fn remove_kde_feedback_level_at(
+    path: &Path,
+    created: Option<crate::journal::Created>,
+) -> Result<(), String> {
     let existing = std::fs::read_to_string(path)
         .map_err(|_| "Failed to read existing PlasmaUserFeedback.".to_owned())?;
-    let updated = remove_kde_feedback_level(&existing);
-    if updated.is_empty() {
+    let updated = remove_kde_feedback_level(&existing, created.is_some());
+    if updated.is_empty() && created == Some(crate::journal::Created::File) {
         return std::fs::remove_file(path)
             .map_err(|_| "Failed to remove PlasmaUserFeedback.".to_owned());
     }
@@ -813,8 +863,9 @@ pub fn apply_kde_feedback(
         target_key: KDE_TARGET_KEY.to_owned(),
         preimage: kde_user_level_stored(&files).then(|| RawValue::u32(level)),
         postimage: RawValue::u32(0),
+        created: kde_created(&files.user),
     })?;
-    write_live_kde_feedback_level(Some(0))
+    write_kde_feedback_level_at(&live_kde_user_config_path()?, 0)
 }
 
 /// Restore user-scope `FeedbackLevel` only when current state still matches
@@ -872,7 +923,11 @@ pub fn rollback_kde_feedback(
     if !matches!(reader, Reader::Live) {
         return Err("Refused: cannot write to a recorded KDE feedback fixture.".to_owned());
     }
-    write_live_kde_feedback_level(restore_to)?;
+    let path = live_kde_user_config_path()?;
+    match restore_to {
+        Some(level) => write_kde_feedback_level_at(&path, level)?,
+        None => remove_kde_feedback_level_at(&path, op.created)?,
+    }
     Ok(true)
 }
 
@@ -2119,25 +2174,104 @@ pub fn read_live_gsettings(
     Some(GSettingsRecord::Value { enabled, writable })
 }
 
-/// Whether the user has no stored value for `key`.
+/// The user's own stored value for `key`, apart from any administrator default.
 ///
-/// gsettings cannot tell a stored value from a default, so this asks dconf.
-/// Without a clear answer the value counts as stored, and undo writes it back.
-pub fn read_live_gsettings_unset(key: GSettingsKey) -> bool {
+/// gsettings and a plain dconf read both return the value in effect, whoever
+/// set it. This asks dconf with a profile that holds only the database the
+/// active profile writes to. `None` means that could not be established.
+pub fn read_live_gsettings_stored(key: GSettingsKey) -> Option<StoredBool> {
+    use std::io::Write as _;
+    use std::os::unix::fs::MetadataExt as _;
+    use std::process::Stdio;
     if std::env::var_os("GSETTINGS_BACKEND").is_some_and(|backend| backend != "dconf") {
-        return false;
+        return None;
     }
-    let Some(binary) = ["/usr/bin/dconf", "/bin/dconf"]
+    let binary = ["/usr/bin/dconf", "/bin/dconf"]
         .into_iter()
-        .find(|path| Path::new(path).is_file())
-    else {
-        return false;
-    };
+        .find(|path| Path::new(path).is_file())?;
+    let uid = std::fs::metadata("/proc/self").ok()?.uid();
+    let database =
+        dconf_user_database(
+            uid,
+            &|name| std::env::var_os(name),
+            &|path| match std::fs::read(path) {
+                Ok(bytes) => Ok(Some(String::from_utf8(bytes).map_err(|_| ())?)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(_) => Err(()),
+            },
+        )?;
     let (schema, name) = key.schema_and_key();
-    Command::new(binary)
+    let mut child = Command::new(binary)
         .args(["read", &format!("/{}/{name}", schema.replace('.', "/"))])
-        .output()
-        .is_ok_and(|out| out.status.success() && out.stdout.is_empty() && out.stderr.is_empty())
+        .env("DCONF_PROFILE", "/dev/stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let sent = child
+        .stdin
+        .take()
+        .is_some_and(|mut stdin| writeln!(stdin, "user-db:{database}").is_ok());
+    let out = child.wait_with_output().ok()?;
+    // dconf reports a profile it could not use on stderr and still exits 0.
+    if !sent || !out.status.success() || !out.stderr.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    if text.trim().is_empty() {
+        return Some(StoredBool::Unset);
+    }
+    parse_gsettings_bool(&text).map(StoredBool::Value)
+}
+
+/// The user database the active dconf profile writes to, following the search
+/// order in dconf's `dconf-engine-profile.c`. `read` gives `Ok(None)` for a
+/// missing file.
+///
+/// `None` when the first source is not a user database, when nothing is
+/// writable, or when a file cannot be read.
+fn dconf_user_database(
+    uid: u32,
+    variable: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    read: &dyn Fn(&Path) -> Result<Option<String>, ()>,
+) -> Option<String> {
+    // A mandatory profile outranks DCONF_PROFILE, so nothing can look past it.
+    if read(Path::new(&format!("/run/dconf/user/{uid}"))) != Ok(None) {
+        return None;
+    }
+    let named = |name: &std::ffi::OsStr| {
+        let data = variable("XDG_DATA_DIRS")
+            .filter(|dirs| !dirs.is_empty())
+            .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        std::iter::once(PathBuf::from("/etc"))
+            .chain(std::env::split_paths(&data).filter(|dir| dir.is_absolute()))
+            .map(|root| read(&root.join("dconf/profile").join(name)))
+            .find(|found| *found != Ok(None))
+            .unwrap_or(Ok(None))
+    };
+    let profile = match variable("DCONF_PROFILE") {
+        // A profile that was asked for and is missing leaves nothing writable.
+        Some(name) if Path::new(&name).is_absolute() => read(Path::new(&name)).ok()??,
+        Some(name) => named(&name).ok()??,
+        None => {
+            let runtime = PathBuf::from(variable("XDG_RUNTIME_DIR")?).join("dconf/profile");
+            match read(&runtime).ok()? {
+                Some(profile) => profile,
+                None => match named("user".as_ref()).ok()? {
+                    Some(profile) => profile,
+                    None => return Some("user".to_owned()),
+                },
+            }
+        }
+    };
+    let first = profile
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or_default().trim())
+        .find(|line| !line.is_empty())?;
+    let name = first.strip_prefix("user-db:")?;
+    (!name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\0']))
+        .then(|| name.to_owned())
 }
 
 pub fn read_live_kde_feedback() -> Option<KdeFeedbackFiles> {
@@ -3651,15 +3785,21 @@ mod tests {
         for original in [
             "",
             "[Other]\nKeep=1\n",
+            "[Global]\n",
+            "[Global]\n\n[Other]\nKeep=1\n",
             "[Global]\nSurveyInterval=7\n\n[Other]\nKeep=1\n",
         ] {
             let applied = set_kde_feedback_level(original, 0);
             assert!(applied.contains("FeedbackLevel=0"));
-            assert_eq!(remove_kde_feedback_level(&applied), original);
+            let created = kde_created(&text_file(original.as_bytes()));
+            assert_eq!(
+                remove_kde_feedback_level(&applied, created.is_some()),
+                original
+            );
         }
         // KConfig sorts groups when another program saves the file.
         assert_eq!(
-            remove_kde_feedback_level("[Global]\nFeedbackLevel=0\n\n[Other]\nKeep=1\n"),
+            remove_kde_feedback_level("[Global]\nFeedbackLevel=0\n\n[Other]\nKeep=1\n", true),
             "[Other]\nKeep=1\n"
         );
 
@@ -3668,12 +3808,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let file = base.join("PlasmaUserFeedback");
-        write_kde_feedback_level_at(&file, 0).unwrap();
-        remove_kde_feedback_level_at(&file).unwrap();
-        assert!(!file.exists());
-        std::fs::write(&file, "[Other]\nKeep=1\n").unwrap();
-        write_kde_feedback_level_at(&file, 0).unwrap();
-        remove_kde_feedback_level_at(&file).unwrap();
+        for original in [
+            None,
+            Some(""),
+            Some("[Global]\n"),
+            Some("[Other]\nKeep=1\n"),
+        ] {
+            let layer = original.map_or(LayerBody::Absent, |text| text_file(text.as_bytes()));
+            if let Some(text) = original {
+                std::fs::write(&file, text).unwrap();
+            }
+            write_kde_feedback_level_at(&file, 0).unwrap();
+            remove_kde_feedback_level_at(&file, kde_created(&layer)).unwrap();
+            assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), original);
+            let _ = std::fs::remove_file(&file);
+        }
+        // A file that gained something else since is kept.
+        std::fs::write(&file, "[Global]\nFeedbackLevel=0\n[Other]\nKeep=1\n").unwrap();
+        remove_kde_feedback_level_at(&file, Some(crate::journal::Created::File)).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "[Other]\nKeep=1\n");
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -3695,7 +3847,7 @@ mod tests {
                         writable: true,
                     },
                 )]),
-                gsettings_unset: BTreeSet::from([key]),
+                gsettings_stored: BTreeMap::from([(key, StoredBool::Unset)]),
                 kde_feedback: Some(KdeFeedbackFiles {
                     user: LayerBody::Absent,
                     system_kiosk: LayerBody::Absent,
@@ -3710,6 +3862,7 @@ mod tests {
             preimage,
             postimage,
             verified: true,
+            created: None,
         };
         let bool_value = |value| RawValue::new(ValueKind::Bool, vec![value]);
         for preimage in [Some(bool_value(1)), None] {
@@ -3730,6 +3883,187 @@ mod tests {
                 rollback_kde_feedback(&reader, &host, &op)
                     .unwrap_err()
                     .contains("Conflict")
+            );
+        }
+    }
+
+    #[test]
+    fn gnome_undo_compares_the_users_own_value_not_the_one_in_effect() {
+        let mut host = crate::test_context::host("ubuntu", "gnome");
+        host.elevated = crate::model::host::Fact::Known(false);
+        let key = GSettingsKey::RememberRecentFiles;
+        let try_undo = |enabled, stored: Option<StoredBool>, preimage: Option<u8>, verified| {
+            let reader = Reader::recorded_with_exposure(
+                BTreeMap::new(),
+                BTreeMap::new(),
+                ExposureRecords {
+                    gsettings: BTreeMap::from([(
+                        key,
+                        GSettingsRecord::Value {
+                            enabled,
+                            writable: true,
+                        },
+                    )]),
+                    gsettings_stored: stored.map(|stored| (key, stored)).into_iter().collect(),
+                    ..ExposureRecords::default()
+                },
+            );
+            let op = crate::journal::OperationJournal {
+                control_id: "test".to_owned(),
+                target_key: "gsettings:org.gnome.desktop.privacy:remember-recent-files".to_owned(),
+                preimage: preimage.map(|value| RawValue::new(ValueKind::Bool, vec![value])),
+                postimage: RawValue::new(ValueKind::Bool, vec![0]),
+                verified,
+                created: None,
+            };
+            rollback_gsettings(&reader, &host, key, &op)
+        };
+        let refused = |result: Result<bool, String>, reason: &str| {
+            let error = result.unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        };
+        let (on, off) = (StoredBool::Value(true), StoredBool::Value(false));
+        for preimage in [Some(1), None] {
+            // Off because an administrator default says so, not because of privr.
+            refused(
+                try_undo(false, Some(StoredBool::Unset), preimage, true),
+                "Conflict",
+            );
+            refused(try_undo(true, Some(on), preimage, true), "Conflict");
+            refused(try_undo(false, None, preimage, true), "cannot tell");
+            refused(try_undo(false, None, preimage, false), "cannot tell");
+            // Only what privr stored gets as far as the write.
+            refused(try_undo(false, Some(off), preimage, true), "recorded");
+            refused(try_undo(false, Some(off), preimage, false), "recorded");
+            // An unfinished change that never took effect.
+            assert_eq!(try_undo(true, None, preimage, false), Ok(false));
+        }
+        assert_eq!(
+            try_undo(false, Some(StoredBool::Unset), None, false),
+            Ok(false)
+        );
+        refused(
+            try_undo(false, Some(StoredBool::Unset), Some(1), false),
+            "Conflict",
+        );
+    }
+
+    #[test]
+    fn a_gnome_change_that_could_not_be_undone_exactly_is_not_offered() {
+        use crate::engine::evaluate::WriteGuard;
+        let host = crate::test_context::host("ubuntu", "gnome");
+        let key = GSettingsKey::RememberRecentFiles;
+        for (enabled, stored, guard) in [
+            (true, None, Some(WriteGuard::OriginalUnknown)),
+            (true, Some(StoredBool::Unset), None),
+            (true, Some(StoredBool::Value(true)), None),
+            (false, None, None),
+        ] {
+            let reader = Reader::recorded_with_exposure(
+                BTreeMap::new(),
+                BTreeMap::new(),
+                ExposureRecords {
+                    gsettings: BTreeMap::from([(
+                        key,
+                        GSettingsRecord::Value {
+                            enabled,
+                            writable: true,
+                        },
+                    )]),
+                    gsettings_stored: stored.map(|stored| (key, stored)).into_iter().collect(),
+                    ..ExposureRecords::default()
+                },
+            );
+            let found = gsettings(&reader, &host, key);
+            assert_eq!(found.write_guard, guard);
+            assert_eq!(found.note.is_some(), guard.is_some());
+            assert_eq!(
+                found.state,
+                Some(if enabled { self::enabled() } else { disabled() })
+            );
+        }
+    }
+
+    #[test]
+    fn the_dconf_user_database_follows_the_active_profile_or_is_unknown() {
+        type Files<'a> = &'a [(&'a str, &'a str)];
+        let find = |variables: Files, files: Files| {
+            let lookup = |list: Files, name: &str| {
+                list.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            };
+            dconf_user_database(
+                1000,
+                &|name| match lookup(variables, name) {
+                    None if name == "XDG_RUNTIME_DIR" => Some("/run/user/1000".into()),
+                    found => found.map(Into::into),
+                },
+                &|path| match lookup(files, path.to_str().unwrap()) {
+                    Some(text) if text == "unreadable" => Err(()),
+                    found => Ok(found),
+                },
+            )
+        };
+        let (etc, usr) = ("/etc/dconf/profile/user", "/usr/share/dconf/profile/user");
+        let named = ("DCONF_PROFILE", "kiosk");
+        let kiosk = "/etc/dconf/profile/kiosk";
+        for (variables, files, expected) in [
+            (&[][..], &[][..], Some("user")),
+            (
+                &[],
+                &[(etc, "user-db:mine\nsystem-db:local\n")],
+                Some("mine"),
+            ),
+            (
+                &[],
+                &[(etc, "# note\n\n  user-db:mine # x\n")],
+                Some("mine"),
+            ),
+            (
+                &[],
+                &[(usr, "user-db:vendor\n"), (etc, "user-db:mine\n")],
+                Some("mine"),
+            ),
+            (&[], &[(usr, "user-db:vendor\n")], Some("vendor")),
+            (
+                &[],
+                &[
+                    (etc, "user-db:mine\n"),
+                    ("/run/user/1000/dconf/profile", "user-db:session"),
+                ],
+                Some("session"),
+            ),
+            (
+                &[named],
+                &[(kiosk, "user-db:kiosk\n"), (etc, "user-db:mine\n")],
+                Some("kiosk"),
+            ),
+            (
+                &[("DCONF_PROFILE", "/x/p")],
+                &[("/x/p", "user-db:own\n")],
+                Some("own"),
+            ),
+            // Nothing below can be told apart, so nothing is guessed.
+            (&[named], &[(etc, "user-db:mine\n")], None),
+            (&[("DCONF_PROFILE", "")], &[], None),
+            (&[("DCONF_PROFILE", "/x/p")], &[], None),
+            (&[], &[("/run/dconf/user/1000", "user-db:user\n")], None),
+            (&[], &[(etc, "unreadable"), (usr, "user-db:vendor\n")], None),
+            (
+                &[],
+                &[(etc, "service-db:keyfile/user\nuser-db:user\n")],
+                None,
+            ),
+            (&[], &[(etc, "system-db:local\n")], None),
+            (&[], &[(etc, "")], None),
+            (&[], &[(etc, "user-db:\n")], None),
+            (&[], &[(etc, "user-db:../other\n")], None),
+        ] {
+            assert_eq!(
+                find(variables, files).as_deref(),
+                expected,
+                "{variables:?} {files:?}"
             );
         }
     }
@@ -3956,6 +4290,7 @@ mod tests {
             preimage: Some(RawValue::new(ValueKind::Bool, vec![1])),
             postimage: RawValue::new(ValueKind::Bool, vec![0]),
             verified: true,
+            created: None,
         };
         assert!(
             rollback_gsettings(
@@ -4074,6 +4409,7 @@ mod tests {
             preimage: Some(RawValue::u32(32)),
             postimage: RawValue::u32(0),
             verified: true,
+            created: None,
         };
         assert!(
             rollback_kde_feedback(&drifted, &user_host, &op)

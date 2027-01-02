@@ -640,19 +640,19 @@ fn archive_matches(path: &Path, expected: &str) -> bool {
     sha256_hex(&bytes) == expected
 }
 
-/// Fixed HTTPS-only, TLS 1.3 minimum `curl` arguments for release fetches.
+/// Fixed HTTPS-only `curl` arguments for release fetches.
 ///
 /// `--disable` must come first: it stops curl reading a user config file that
-/// could weaken transport security or add arguments. `--tlsv1.3` prevents
-/// downgrade to TLS 1.2; HTTPS alone still does not prove negotiated hybrid
-/// post-quantum key exchange.
+/// could weaken transport security or add arguments. The TLS minimum is 1.3,
+/// or 1.2 where the system `curl` cannot require 1.3. HTTPS alone still does
+/// not prove negotiated hybrid post-quantum key exchange.
 pub(crate) const CURL_BASE_ARGS: &[&str] = &[
     "--disable",
     "--proto",
     "=https",
     "--proto-redir",
     "=https",
-    "--tlsv1.3",
+    self_update::TLS_MINIMUM.0,
     "--fail",
     "--silent",
     "--location",
@@ -662,7 +662,7 @@ pub(crate) const CURL_BASE_ARGS: &[&str] = &[
     "30",
 ];
 
-/// The operating system's `curl` with fixed, HTTPS-only, TLS 1.3 minimum arguments.
+/// The operating system's `curl` with fixed, HTTPS-only arguments.
 fn curl() -> io::Result<Command> {
     let mut command = Command::new(self_update::system_tool("curl")?);
     command
@@ -1676,10 +1676,13 @@ mod tests {
     }
 
     #[test]
-    fn curl_enforces_https_only_and_tls13_minimum() {
+    fn curl_enforces_https_only_and_the_platform_tls_minimum() {
         assert_eq!(CURL_BASE_ARGS.first(), Some(&"--disable"));
-        assert!(CURL_BASE_ARGS.contains(&"--tlsv1.3"));
-        assert!(!CURL_BASE_ARGS.contains(&"--tlsv1.2"));
+        // The curl that macOS ships rejects --tlsv1.3; no other platform may
+        // accept less.
+        let macos = cfg!(target_os = "macos");
+        assert_eq!(CURL_BASE_ARGS.contains(&"--tlsv1.3"), !macos);
+        assert_eq!(CURL_BASE_ARGS.contains(&"--tlsv1.2"), macos);
         assert!(
             CURL_BASE_ARGS
                 .windows(2)

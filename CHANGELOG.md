@@ -31,10 +31,12 @@ What is planned lives in [ROADMAP.md](ROADMAP.md); this file records what shippe
 - `privr undo` lists the settings it will restore. `privr history` no longer
   implies that an undone change can be reversed again.
 
-### Known issue
+### Fixed
 
-- On a Mac, `privr update` fails when `curl` is the one macOS includes. Run the
-  install command from the README again instead.
+- **`privr update` works on a Mac with the `curl` that macOS includes.** Mac users on
+  0.19.0 or earlier must run the install command from the README once, because their
+  copy cannot update itself. On macOS the minimum is now TLS 1.2. Windows and Linux
+  still require TLS 1.3, and every download must still match its checksum.
 
 ## 0.19.0 - 2027-01-01
 

@@ -3151,47 +3151,97 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::type_complexity)]
     fn bench_steps() {
-        let base = fresh_base("steps");
-        fill(&base, 4000, 0);
-        let held = HeldFolder::open(&base).expect("held");
-        let steps: [(&str, fn(&HeldFolder, &Path)); 4] = [
-            ("pin", |_, path| drop(pin_directory(path).unwrap())),
-            ("pin and real location", |held, path| {
-                drop(HeldFolder::open_in(&held.real, path).unwrap())
-            }),
-            ("pin and plain file", |_, path| {
-                let _pin = pin_directory(path).unwrap();
-                fs::write(path.join("x"), b"").unwrap();
-                fs::remove_file(path.join("x")).unwrap();
-            }),
-            ("pin, real location and guard", |held, path| {
-                let folder = HeldFolder::open_in(&held.real, path).unwrap();
-                drop(folder.guard().unwrap());
-            }),
-        ];
-        for (name, step) in steps {
-            for threads in [1, 2, 4] {
-                let next = AtomicUsize::new(0);
-                let start = std::time::Instant::now();
-                std::thread::scope(|scope| {
-                    for _ in 0..threads {
-                        scope.spawn(|| {
-                            loop {
-                                let n = next.fetch_add(1, Ordering::Relaxed);
-                                if n >= 4000 {
-                                    break;
-                                }
-                                step(&held, &base.join(format!("d{n}")));
-                            }
-                        });
-                    }
-                });
-                let each = start.elapsed().as_secs_f64() * 1e6 / 4000.0;
-                println!("STEP {name}, {threads} threads: {each:.0} us a folder");
+        fn empty(path: &Path) {
+            for n in 0..5 {
+                purge_file(&path.join(format!("{n}.bin")), Path::new(""), None);
             }
         }
-        drop(held);
-        let _ = fs::remove_dir_all(&base);
+        fn list(path: &Path) -> usize {
+            fs::read_dir(path).unwrap().count()
+        }
+        let steps: [(&str, fn(&HeldFolder, &Path)); 7] = [
+            ("pin, list, empty", |_, path| {
+                let _pin = pin_directory(path).unwrap();
+                list(path);
+                empty(path);
+            }),
+            ("hold, list, empty", |held, path| {
+                let _held = HeldFolder::open_in(&held.real, path).unwrap();
+                list(path);
+                empty(path);
+            }),
+            ("hold, list, guard, no emptying", |held, path| {
+                let folder = HeldFolder::open_in(&held.real, path).unwrap();
+                list(path);
+                let _guard = folder.guard().unwrap();
+            }),
+            ("hold, list, guard, empty", |held, path| {
+                let folder = HeldFolder::open_in(&held.real, path).unwrap();
+                list(path);
+                let _guard = folder.guard().unwrap();
+                empty(path);
+            }),
+            ("hold, guard while listing, empty", |held, path| {
+                let folder = HeldFolder::open_in(&held.real, path).unwrap();
+                let mut listing = fs::read_dir(path).unwrap();
+                listing.next();
+                let _guard = folder.guard().unwrap();
+                empty(path);
+                drop(listing);
+            }),
+            (
+                "hold, list, plain file with a long name, empty",
+                |held, path| {
+                    let _held = HeldFolder::open_in(&held.real, path).unwrap();
+                    list(path);
+                    let long = path.join(".privr-plain-1234-5678");
+                    fs::write(&long, b"").unwrap();
+                    empty(path);
+                    fs::remove_file(&long).unwrap();
+                },
+            ),
+            (
+                "hold, list, plain file with a short name, empty",
+                |held, path| {
+                    let _held = HeldFolder::open_in(&held.real, path).unwrap();
+                    list(path);
+                    fs::write(path.join("g"), b"").unwrap();
+                    empty(path);
+                    fs::remove_file(path.join("g")).unwrap();
+                },
+            ),
+        ];
+        let run = |name: &str, threads: usize, step: &(dyn Fn(&HeldFolder, &Path) + Sync)| {
+            let base = fresh_base("steps");
+            fill(&base, 3000, 5);
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let held = HeldFolder::open(&base).expect("held");
+            let next = AtomicUsize::new(0);
+            let start = std::time::Instant::now();
+            std::thread::scope(|scope| {
+                for _ in 0..threads {
+                    scope.spawn(|| {
+                        loop {
+                            let n = next.fetch_add(1, Ordering::Relaxed);
+                            if n >= 3000 {
+                                break;
+                            }
+                            step(&held, &base.join(format!("d{n}")));
+                        }
+                    });
+                }
+            });
+            let each = start.elapsed().as_secs_f64() * 1e6 / 3000.0;
+            println!("STEP {name}, {threads} threads: {each:.0} us a folder");
+            drop(held);
+            let _ = fs::remove_dir_all(&base);
+        };
+        for (name, step) in &steps {
+            for threads in [1, 4] {
+                run(name, threads, step);
+            }
+        }
     }
 }

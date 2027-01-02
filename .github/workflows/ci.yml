@@ -1,7 +1,10 @@
 name: CI
 
+# A pull request already runs every check on the merged result, so a branch does
+# not run them a second time. Open a draft pull request to test early.
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:

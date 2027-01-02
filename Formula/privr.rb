@@ -2,28 +2,28 @@
 class Privr < Formula
   desc "Privacy-first settings audit, drift detection, remediation and rollback"
   homepage "https://github.com/blisspixel/privr"
-  version "0.19.0"
+  version "0.19.1"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/blisspixel/privr/releases/download/v0.19.0/privr-0.19.0-aarch64-apple-darwin.tar.gz"
-      sha256 "c15b0483b59493b2ebe9be37502cdb00c0dc451b0fa13e7b3dfdcc34b507e2bd"
+      url "https://github.com/blisspixel/privr/releases/download/v0.19.1/privr-0.19.1-aarch64-apple-darwin.tar.gz"
+      sha256 "7b20c5a3ecbf19f76e11c1d120b6c80c6b228fd07fc20eab95a6815c1f7ff522"
     end
     on_intel do
-      url "https://github.com/blisspixel/privr/releases/download/v0.19.0/privr-0.19.0-x86_64-apple-darwin.tar.gz"
-      sha256 "e720995538881c6e829f36746f15d8c39a3ba0a8f11d6017318b7135aeba09ea"
+      url "https://github.com/blisspixel/privr/releases/download/v0.19.1/privr-0.19.1-x86_64-apple-darwin.tar.gz"
+      sha256 "f9f51e6e4a8faaa28b68e3345911a4010ee0b73baa2ac487e33d988ae071c05b"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/blisspixel/privr/releases/download/v0.19.0/privr-0.19.0-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "6f5ec3ac0f1e57c95a717a4899b2e4d48e06ec5eaa241a1f2d584fff7167cd97"
+      url "https://github.com/blisspixel/privr/releases/download/v0.19.1/privr-0.19.1-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "b7e6cf4abdd4dba6f2b2b1ee15dfd83806806ed36d55e2062adbb2d29e9add9f"
     end
     on_intel do
-      url "https://github.com/blisspixel/privr/releases/download/v0.19.0/privr-0.19.0-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "7d6e809156bdfc0ad093745e30c117524cde88fd647e63fa75d8344ed8d22c7f"
+      url "https://github.com/blisspixel/privr/releases/download/v0.19.1/privr-0.19.1-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "672666a25763596428bd3b27b77f69b3de66349ebc98658fad42e7c47b76c524"
     end
   end
 

@@ -121,10 +121,12 @@ impl Verdict {
         lost_visibility: usize,
         removed: usize,
         regressions: usize,
+        new_drift: usize,
         unchanged_drift: usize,
     ) -> Self {
         if !complete || lost_visibility > 0 || removed > 0 {
-            let statement = if lost_visibility > 0 && (regressions > 0 || unchanged_drift > 0) {
+            let statement = if lost_visibility > 0 && regressions + new_drift + unchanged_drift > 0
+            {
                 "The comparison is incomplete: visibility was lost for previously evaluated controls and drift remains."
             } else if lost_visibility > 0 {
                 "The comparison is incomplete: visibility was lost for previously evaluated controls."
@@ -140,9 +142,11 @@ impl Verdict {
             };
         }
 
-        if regressions > 0 || unchanged_drift > 0 {
+        if regressions + new_drift + unchanged_drift > 0 {
             let statement = if regressions > 0 {
                 "The comparison found policy regressions in evaluated controls."
+            } else if new_drift > 0 {
+                "The comparison found policy drift in controls the prior report had not established."
             } else {
                 "The comparison found ongoing policy drift in evaluated controls."
             };
@@ -170,10 +174,12 @@ impl Verdict {
         lost_visibility: usize,
         removed: usize,
         regressions: usize,
+        new_drift: usize,
         unchanged_drift: usize,
     ) -> Self {
         if !complete || lost_visibility > 0 || removed > 0 {
-            let statement = if lost_visibility > 0 && (regressions > 0 || unchanged_drift > 0) {
+            let statement = if lost_visibility > 0 && regressions + new_drift + unchanged_drift > 0
+            {
                 "The baseline comparison is incomplete: visibility was lost for previously evaluated controls and drift remains."
             } else if lost_visibility > 0 {
                 "The baseline comparison is incomplete: visibility was lost for previously evaluated controls."
@@ -194,6 +200,14 @@ impl Verdict {
                 status: ReportStatus::Drift,
                 statement: "The check found new policy regressions since the saved baseline.",
                 next: "Review proposed changes with 'privr plan' or inspect regressed controls with 'privr explain <id>'.",
+            };
+        }
+
+        if new_drift > 0 {
+            return Self {
+                status: ReportStatus::Drift,
+                statement: "The check found policy drift in controls the saved baseline had not established.",
+                next: "Review proposed changes with 'privr plan' or inspect findings with 'privr explain <id>'.",
             };
         }
 
